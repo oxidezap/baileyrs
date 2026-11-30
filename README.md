@@ -137,6 +137,9 @@ every matching row in `bridge-mutation-mac`, including historical rows missing
 from the index. `useLegacyMultiFileAuthState` supplies both methods. Keep
 persisting `creds.update` with your loader's `saveCreds`.
 
+The adapter stores status-scoped Signal sessions and identities in the
+`bridge-native-*` records. Include these records in auth backups.
+
 For an existing upstream JSON directory, use `useLegacyMultiFileAuthState`.
 `useMultiFileAuthState` uses native binary storage and does not import upstream JSON.
 

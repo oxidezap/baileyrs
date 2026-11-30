@@ -19,7 +19,13 @@ import {
 } from './common.ts'
 import { createLegacyCodecs } from './codecs/index.ts'
 import { createDeviceProjection, parseDeviceRecordKey } from './device.ts'
-import { isProjectedStoreName, legacyKey, parseNativeStoreName, resolveRoute } from './routing.ts'
+import {
+	isProjectedStoreName,
+	isStatusSignalAddress,
+	legacyKey,
+	parseNativeStoreName,
+	resolveRoute
+} from './routing.ts'
 import {
 	NATIVE_ONLY_PROJECTION,
 	type LegacyKeysStore,
@@ -35,6 +41,12 @@ type AtomicSelection = { store: string; keys: string[] } | { store: typeof Nativ
 const emptyBucket = (): Record<string, unknown> => Object.create(null) as Record<string, unknown>
 const ownValue = (bucket: Record<string, unknown>, key: string): unknown =>
 	Object.prototype.hasOwnProperty.call(bucket, key) ? bucket[key] : null
+
+// The pinned Baileys store has no key for the SDK's separate status Signal scope.
+const projectionKey = (store: ProjectedStoreName, key: string): string | null =>
+	(store === NativeStore.SESSION || store === NativeStore.IDENTITY) && isStatusSignalAddress(key)
+		? null
+		: legacyKey(store, key)
 
 function uniqueKeys(keys: readonly string[], label: string): void {
 	const seen = new Set<string>()
@@ -136,24 +148,23 @@ export async function wrapLegacyStore(
 		const route = resolveRoute(store)
 		if (route.kind !== RouteKind.PROJECTED) throw new TypeError(`${store} is not a projected store`)
 
-		const translated = requested.map(key => [key, legacyKey(store, key)] as const)
-		uniqueKeys(
-			translated.map(([, key]) => key),
-			`${store} legacy-key projection`
-		)
+		const translated = requested.map(key => [key, projectionKey(store, key)] as const)
+		const legacyIds = translated.map(([, key]) => key).filter(key => key !== null)
+		uniqueKeys(legacyIds, `${store} legacy-key projection`)
 		const [nativeBucket, legacyBucket] = await Promise.all([
 			readBucket(route.nativeType, requested),
-			readBucket(
-				route.legacyType,
-				translated.map(([, key]) => key)
-			)
+			readBucket(route.legacyType, legacyIds)
 		])
 		const mirrorUpdates = emptyBucket()
 		const imported = new Map<string, Uint8Array | null>()
 
 		for (const [nativeKey, translatedKey] of translated) {
-			const legacyValue = ownValue(legacyBucket, translatedKey)
 			const envelope = decodeNativeEnvelope(ownValue(nativeBucket, nativeKey))
+			if (translatedKey === null) {
+				imported.set(nativeKey, envelope?.payload ?? null)
+				continue
+			}
+			const legacyValue = ownValue(legacyBucket, translatedKey)
 			if (envelope && envelopeMatchesLegacy(envelope, legacyValue)) {
 				imported.set(nativeKey, envelope.payload)
 				continue
@@ -228,26 +239,23 @@ export async function wrapLegacyStore(
 		if (route.kind !== RouteKind.PROJECTED) throw new TypeError(`${store} is not a projected store`)
 		const nativeBucket = emptyBucket()
 		const legacyBucket = emptyBucket()
-		const projected = entries.map(([key, value]) => ({
-			key,
-			value,
-			translatedKey: legacyKey(store, key),
-			legacyValue: codecs[store].toLegacy(key, value)
-		}))
-		uniqueKeys(
-			projected.map(({ translatedKey }) => translatedKey),
-			`${store} legacy-key projection`
+		const projected = entries.map(([key, value]) => {
+			const translatedKey = projectionKey(store, key)
+			const legacyValue = translatedKey === null ? NATIVE_ONLY_PROJECTION : codecs[store].toLegacy(key, value)
+			return { key, value, translatedKey, legacyValue }
+		})
+		const legacyIds = projected.map(({ translatedKey }) => translatedKey).filter(key => key !== null)
+		uniqueKeys(legacyIds, `${store} legacy-key projection`)
+		const nativeOnly = projected.flatMap(({ legacyValue, translatedKey }) =>
+			legacyValue === NATIVE_ONLY_PROJECTION && translatedKey !== null ? [translatedKey] : []
 		)
-		const nativeOnly = projected.filter(({ legacyValue }) => legacyValue === NATIVE_ONLY_PROJECTION)
-		const existingLegacy =
-			nativeOnly.length === 0
-				? emptyBucket()
-				: await readBucket(
-						route.legacyType,
-						nativeOnly.map(({ translatedKey }) => translatedKey)
-					)
+		const existingLegacy = await readBucket(route.legacyType, nativeOnly)
 
 		for (const { key, value, translatedKey, legacyValue } of projected) {
+			if (translatedKey === null) {
+				nativeBucket[key] = encodeNativeOnlyEnvelope(value, null)
+				continue
+			}
 			if (legacyValue === NATIVE_ONLY_PROJECTION) {
 				nativeBucket[key] = encodeNativeOnlyEnvelope(value, ownValue(existingLegacy, translatedKey))
 				continue
@@ -312,11 +320,13 @@ export async function wrapLegacyStore(
 		if (route.kind !== RouteKind.PROJECTED) throw new TypeError(`${store} is not a projected store`)
 		const nativeBucket = emptyBucket()
 		const legacyBucket = emptyBucket()
-		const translated = requested.map(key => legacyKey(store, key))
+		const translated = requested.map(key => projectionKey(store, key)).filter(key => key !== null)
 		uniqueKeys(translated, `${store} legacy-key projection`)
 		for (const key of requested) nativeBucket[key] = null
 		for (const key of translated) legacyBucket[key] = null
-		await persist({ [route.nativeType]: nativeBucket, [route.legacyType]: legacyBucket })
+		const updates = { [route.nativeType]: nativeBucket }
+		if (translated.length > 0) updates[route.legacyType] = legacyBucket
+		await persist(updates)
 	}
 
 	async function removeMany(storeValue: string, requested: string[]): Promise<void> {
