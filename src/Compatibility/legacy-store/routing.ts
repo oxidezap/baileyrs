@@ -76,6 +76,13 @@ function legacySignalAddress(address: string): string {
 	return `${user}${SignalAddressSyntax.SIGNAL_DEVICE}${parsed.device}`
 }
 
+export function isStatusSignalAddress(address: string): boolean {
+	const suffix = '_status.0'
+	if (!address.endsWith(suffix)) return false
+	const { domainType } = parseBridgeSignalAddress(`${address.slice(0, -suffix.length)}.0`)
+	return domainType === SignalDomainType.PN || domainType === SignalDomainType.LID
+}
+
 /** A sender key is `<chatJid>:<signalAddress>`, and the chat is a group, status
  *  or a broadcast list. Which chats fan out through sender keys is the core's
  *  namespace, so the boundary validates the JID shape, not the domain. No JID

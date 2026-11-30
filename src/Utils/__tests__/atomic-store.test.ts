@@ -22,6 +22,28 @@ const withFolder = async (work: (folder: string) => Promise<void>) => {
 }
 
 for (const backend of ['memory', 'file'] as const) {
+	test(`${backend}: snapshot replaces the exact collection even without a complete index`, () =>
+		withFolder(async folder => {
+			const store = backend === 'memory' ? useMemoryStore() : await useBridgeStore(folder)
+			await store.commitPatch('regular', enc({ version: 1 }), [], [['regular:overlap', enc([1])]], true)
+			await store.set('mutation_mac', 'regular:unindexed', enc([2]))
+			await store.commitPatch('regular_low', enc({ version: 7 }), [], [['regular_low:other', enc([3])]], true)
+			const replacement = enc([4])
+			const commit = store.commitSnapshot('regular', enc({ version: 2 }), [['regular:overlap', replacement]], true)
+			replacement.fill(0)
+			await commit
+			assert.deepEqual(parse(await store.get('sync_version', 'regular')), { version: 2 })
+			assert.deepEqual(parse(await store.get('mutation_mac', 'regular:overlap')), [4])
+			assert.equal(await store.get('mutation_mac', 'regular:unindexed'), null)
+			await store.commitSnapshot('regular', enc({ version: 3 }), [], true)
+			const reopened = backend === 'memory' ? store : await useBridgeStore(folder)
+			assert.deepEqual(parse(await reopened.get('sync_version', 'regular')), { version: 3 })
+			assert.deepEqual(parse(await reopened.get('sync_version', 'regular_low')), { version: 7 })
+			assert.equal(await reopened.get('mutation_mac', 'regular:overlap'), null)
+			assert.deepEqual(parse(await reopened.get('mutation_mac', 'regular_low:other')), [3])
+			assert.deepEqual(parse(await reopened.get('meta', 'mutation_mac_keys')), ['regular_low:other'])
+		}))
+
 	test(`${backend}: patch replacement includes MACs, version and index, with removal before addition`, () =>
 		withFolder(async folder => {
 			const store = backend === 'memory' ? useMemoryStore() : await useBridgeStore(folder)
@@ -149,6 +171,9 @@ test('legacy JSON migration: patch and exact i64 token projections survive reope
 		await store.storeReceivedTcToken('jid', new Uint8Array([2]), '13')
 		const version = { version: 2, hash: Array.from({ length: 128 }, () => 0), index_value_map: {} }
 		await store.commitPatch('regular', enc(version), [], [['regular:key', enc([3])]], true)
+		await store.set('mutation_mac', 'regular:unindexed', enc([4]))
+		await store.set('mutation_mac', 'regular_low:other', enc([5]))
+		await store.set('mutation_mac', 'regular-other:keep', enc([7]))
 		const nextAuth = await useLegacyMultiFileAuthState(folder)
 		const reopened = await wrapLegacyStore(nextAuth.state, nextAuth.saveCreds)
 		assert.deepEqual(decodeTokenRow((await reopened.get('tc_token', 'jid'))!), {
@@ -158,17 +183,21 @@ test('legacy JSON migration: patch and exact i64 token projections survive reope
 		})
 		assert.deepEqual(parse(await reopened.get('sync_version', 'regular')), version)
 		assert.deepEqual(parse(await reopened.get('meta', 'mutation_mac_keys')), ['regular:key'])
+		await reopened.commitSnapshot('regular', enc({ ...version, version: 3 }), [['regular:key', enc([6])]], true)
+		assert.equal(await store.get('mutation_mac', 'regular:unindexed'), null)
+		assert.deepEqual(parse(await store.get('mutation_mac', 'regular_low:other')), [5])
+		assert.deepEqual(parse(await store.get('mutation_mac', 'regular-other:keep')), [7])
 		await reopened.set('meta', 'mutation_mac_keys', enc({ invalid: true }))
-		await assert.rejects(reopened.commitPatch('regular', enc({ ...version, version: 3 }), ['regular:key'], [], true))
-		assert.deepEqual(parse(await reopened.get('sync_version', 'regular')), version)
-		assert.deepEqual(parse(await reopened.get('mutation_mac', 'regular:key')), [3])
+		await assert.rejects(reopened.commitSnapshot('regular', enc({ ...version, version: 4 }), [], true))
+		assert.deepEqual(parse(await reopened.get('sync_version', 'regular')), { ...version, version: 3 })
+		assert.deepEqual(parse(await reopened.get('mutation_mac', 'regular:key')), [6])
 		assert.deepEqual(
 			JSON.parse(await readFile(join(folder, 'tctoken-jid.json'), 'utf8'), BufferJSON.reviver).token,
 			Buffer.from([1])
 		)
 	}))
 
-test('file: flush observes an admitted atomic transaction and its durability failure', () =>
+test('file: flush observes the snapshot durability barrier and its failure', () =>
 	withFolder(async folder => {
 		let entered!: () => void
 		let release!: () => void
@@ -187,7 +216,7 @@ test('file: flush observes an admitted atomic transaction and its durability fai
 				}
 			}
 		})
-		const write = store.storeReceivedTcToken('jid', new Uint8Array([1]), '1')
+		const write = store.commitSnapshot('regular', enc({ version: 2 }), [['regular:new', enc([1])]], true)
 		void write.catch(() => {})
 		await arrived
 		const flush = store.flush!()
@@ -195,6 +224,10 @@ test('file: flush observes an admitted atomic transaction and its durability fai
 		release()
 		await assert.rejects(write, /atomic barrier failed/)
 		await assert.rejects(flush, /atomic barrier failed/)
+		const reopened = await useBridgeStore(folder)
+		assert.deepEqual(parse(await reopened.get('sync_version', 'regular')), { version: 2 })
+		assert.deepEqual(parse(await reopened.get('mutation_mac', 'regular:new')), [1])
+		assert.deepEqual(parse(await reopened.get('meta', 'mutation_mac_keys')), ['regular:new'])
 	}))
 
 test('file: a SIGKILL inside a published transaction recovers the exited owner and complete snapshot', () =>
@@ -470,7 +503,28 @@ test('legacy undefined buckets are no-ops and valid mirror reads do not publish 
 		}
 	}))
 
-test('legacy flush waits for admitted atomic transactions and propagates their failure', async () => {
+test('custom legacy snapshot requires enumeration in the transaction view', async () => {
+	const { initAuthCreds } = await import('../generics.ts')
+	const { wrapLegacyStore } = await import('../wrap-legacy-store.ts')
+	let writes = 0
+	const view = {
+		get: async () => ({}),
+		set: async () => {
+			writes++
+		}
+	}
+	const store = await wrapLegacyStore(
+		{
+			creds: initAuthCreds(),
+			keys: { ...view, bridgeTransaction: async work => work(view) }
+		},
+		async () => {}
+	)
+	await assert.rejects(store.commitSnapshot('regular', enc({ version: 2 }), [], true), /require listKeys/)
+	assert.equal(writes, 0)
+})
+
+test('legacy flush waits for the snapshot commit barrier and propagates its failure', async () => {
 	const { initAuthCreds } = await import('../generics.ts')
 	const { wrapLegacyStore } = await import('../wrap-legacy-store.ts')
 	let rejectCommit!: (error: Error) => void
@@ -488,7 +542,7 @@ test('legacy flush waits for admitted atomic transactions and propagates their f
 		},
 		async () => {}
 	)
-	const write = store.touchTcTokenSenderTimestamp('jid', '1')
+	const write = store.commitSnapshot('regular', enc({ version: 2 }), [], true)
 	const writeRejected = assert.rejects(write, /commit barrier failed/)
 	let flushed = false
 	const flush = store.flush().then(() => {

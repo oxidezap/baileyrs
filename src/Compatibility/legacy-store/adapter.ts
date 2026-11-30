@@ -19,7 +19,13 @@ import {
 } from './common.ts'
 import { createLegacyCodecs } from './codecs/index.ts'
 import { createDeviceProjection, parseDeviceRecordKey } from './device.ts'
-import { isProjectedStoreName, legacyKey, parseNativeStoreName, resolveRoute } from './routing.ts'
+import {
+	isProjectedStoreName,
+	isStatusSignalAddress,
+	legacyKey,
+	parseNativeStoreName,
+	resolveRoute
+} from './routing.ts'
 import {
 	NATIVE_ONLY_PROJECTION,
 	type LegacyKeysStore,
@@ -30,10 +36,17 @@ import {
 
 type ByteResult = [key: string, value: Uint8Array]
 type ByteEntry = [key: string, value: Uint8Array]
+type AtomicSelection = { store: string; keys: string[] } | { store: typeof NativeStore.MUTATION_MAC; prefix: string }
 
 const emptyBucket = (): Record<string, unknown> => Object.create(null) as Record<string, unknown>
 const ownValue = (bucket: Record<string, unknown>, key: string): unknown =>
 	Object.prototype.hasOwnProperty.call(bucket, key) ? bucket[key] : null
+
+// The pinned Baileys store has no key for the SDK's separate status Signal scope.
+const projectionKey = (store: ProjectedStoreName, key: string): string | null =>
+	(store === NativeStore.SESSION || store === NativeStore.IDENTITY) && isStatusSignalAddress(key)
+		? null
+		: legacyKey(store, key)
 
 function uniqueKeys(keys: readonly string[], label: string): void {
 	const seen = new Set<string>()
@@ -68,6 +81,7 @@ function withPendingCallbacks(store: WrappedLegacyStore): WrappedLegacyStore {
 		delete: (...args) => track(Promise.resolve(store.delete(...args))),
 		deleteMany: (...args) => track(Promise.resolve(store.deleteMany!(...args))),
 		commitPatch: (...args) => track(Promise.resolve(store.commitPatch(...args))),
+		commitSnapshot: (...args) => track(Promise.resolve(store.commitSnapshot(...args))),
 		storeReceivedTcToken: (...args) => track(Promise.resolve(store.storeReceivedTcToken(...args))),
 		touchTcTokenSenderTimestamp: (...args) => track(Promise.resolve(store.touchTcTokenSenderTimestamp(...args))),
 		async flush() {
@@ -134,24 +148,23 @@ export async function wrapLegacyStore(
 		const route = resolveRoute(store)
 		if (route.kind !== RouteKind.PROJECTED) throw new TypeError(`${store} is not a projected store`)
 
-		const translated = requested.map(key => [key, legacyKey(store, key)] as const)
-		uniqueKeys(
-			translated.map(([, key]) => key),
-			`${store} legacy-key projection`
-		)
+		const translated = requested.map(key => [key, projectionKey(store, key)] as const)
+		const legacyIds = translated.map(([, key]) => key).filter(key => key !== null)
+		uniqueKeys(legacyIds, `${store} legacy-key projection`)
 		const [nativeBucket, legacyBucket] = await Promise.all([
 			readBucket(route.nativeType, requested),
-			readBucket(
-				route.legacyType,
-				translated.map(([, key]) => key)
-			)
+			readBucket(route.legacyType, legacyIds)
 		])
 		const mirrorUpdates = emptyBucket()
 		const imported = new Map<string, Uint8Array | null>()
 
 		for (const [nativeKey, translatedKey] of translated) {
-			const legacyValue = ownValue(legacyBucket, translatedKey)
 			const envelope = decodeNativeEnvelope(ownValue(nativeBucket, nativeKey))
+			if (translatedKey === null) {
+				imported.set(nativeKey, envelope?.payload ?? null)
+				continue
+			}
+			const legacyValue = ownValue(legacyBucket, translatedKey)
 			if (envelope && envelopeMatchesLegacy(envelope, legacyValue)) {
 				imported.set(nativeKey, envelope.payload)
 				continue
@@ -226,26 +239,23 @@ export async function wrapLegacyStore(
 		if (route.kind !== RouteKind.PROJECTED) throw new TypeError(`${store} is not a projected store`)
 		const nativeBucket = emptyBucket()
 		const legacyBucket = emptyBucket()
-		const projected = entries.map(([key, value]) => ({
-			key,
-			value,
-			translatedKey: legacyKey(store, key),
-			legacyValue: codecs[store].toLegacy(key, value)
-		}))
-		uniqueKeys(
-			projected.map(({ translatedKey }) => translatedKey),
-			`${store} legacy-key projection`
+		const projected = entries.map(([key, value]) => {
+			const translatedKey = projectionKey(store, key)
+			const legacyValue = translatedKey === null ? NATIVE_ONLY_PROJECTION : codecs[store].toLegacy(key, value)
+			return { key, value, translatedKey, legacyValue }
+		})
+		const legacyIds = projected.map(({ translatedKey }) => translatedKey).filter(key => key !== null)
+		uniqueKeys(legacyIds, `${store} legacy-key projection`)
+		const nativeOnly = projected.flatMap(({ legacyValue, translatedKey }) =>
+			legacyValue === NATIVE_ONLY_PROJECTION && translatedKey !== null ? [translatedKey] : []
 		)
-		const nativeOnly = projected.filter(({ legacyValue }) => legacyValue === NATIVE_ONLY_PROJECTION)
-		const existingLegacy =
-			nativeOnly.length === 0
-				? emptyBucket()
-				: await readBucket(
-						route.legacyType,
-						nativeOnly.map(({ translatedKey }) => translatedKey)
-					)
+		const existingLegacy = await readBucket(route.legacyType, nativeOnly)
 
 		for (const { key, value, translatedKey, legacyValue } of projected) {
+			if (translatedKey === null) {
+				nativeBucket[key] = encodeNativeOnlyEnvelope(value, null)
+				continue
+			}
 			if (legacyValue === NATIVE_ONLY_PROJECTION) {
 				nativeBucket[key] = encodeNativeOnlyEnvelope(value, ownValue(existingLegacy, translatedKey))
 				continue
@@ -310,11 +320,13 @@ export async function wrapLegacyStore(
 		if (route.kind !== RouteKind.PROJECTED) throw new TypeError(`${store} is not a projected store`)
 		const nativeBucket = emptyBucket()
 		const legacyBucket = emptyBucket()
-		const translated = requested.map(key => legacyKey(store, key))
+		const translated = requested.map(key => projectionKey(store, key)).filter(key => key !== null)
 		uniqueKeys(translated, `${store} legacy-key projection`)
 		for (const key of requested) nativeBucket[key] = null
 		for (const key of translated) legacyBucket[key] = null
-		await persist({ [route.nativeType]: nativeBucket, [route.legacyType]: legacyBucket })
+		const updates = { [route.nativeType]: nativeBucket }
+		if (translated.length > 0) updates[route.legacyType] = legacyBucket
+		await persist(updates)
 	}
 
 	async function removeMany(storeValue: string, requested: string[]): Promise<void> {
@@ -328,7 +340,7 @@ export async function wrapLegacyStore(
 		return deleteProjected(store, requested)
 	}
 
-	const atomic = async (stores: { store: string; keys: string[] }[], change: (rows: AtomicRows) => void) => {
+	const atomic = async (stores: AtomicSelection[], change: (rows: AtomicRows) => void) => {
 		if (!keys.bridgeTransaction)
 			throw new TypeError(
 				'legacy storage requires bridgeTransaction with backend-wide isolation and atomic durable commit'
@@ -347,8 +359,23 @@ export async function wrapLegacyStore(
 					logger
 				)
 				const rows: AtomicRows = new Map()
-				for (const { store, keys: requested } of stores) {
-					for (const [key, value] of await adapter.getMany!(store, requested)) rows.set(rowKey(store, key), value)
+				for (const selection of stores) {
+					const { store } = selection
+					if ('prefix' in selection) {
+						if (typeof transactionalKeys.listKeys !== 'function')
+							throw new TypeError(
+								'legacy app-state snapshots require listKeys(type, prefix) inside keys.bridgeTransaction'
+							)
+						const { prefix } = selection
+						const requested = await transactionalKeys.listKeys(resolveRoute(selection.store).nativeType, prefix)
+						if (!Array.isArray(requested)) throw new TypeError('legacy listKeys must return a key array')
+						for (const key of requested)
+							if (typeof key !== 'string' || !key.startsWith(prefix))
+								throw new TypeError('legacy listKeys returned a MAC key outside the snapshot collection')
+						await adapter.deleteMany!(store, requested)
+						continue
+					}
+					for (const [key, value] of await adapter.getMany!(store, selection.keys)) rows.set(rowKey(store, key), value)
 				}
 				const before = new Map(rows)
 				change(rows)
@@ -368,8 +395,7 @@ export async function wrapLegacyStore(
 				throw error
 			})
 	}
-	const atomicMethods = (stores: { store: string; keys: string[] }[]) =>
-		atomicCallbacks(change => atomic(stores, change))
+	const atomicMethods = (stores: AtomicSelection[]) => atomicCallbacks(change => atomic(stores, change))
 
 	const result: WrappedLegacyStore = {
 		commitPatch(name, stateBytes, removed, added, maintainIndex) {
@@ -378,6 +404,13 @@ export async function wrapLegacyStore(
 				{ store: 'mutation_mac', keys: [...new Set([...removed, ...added.map(([key]) => key)])] },
 				{ store: 'meta', keys: maintainIndex ? ['mutation_mac_keys'] : [] }
 			]).commitPatch(name, stateBytes, removed, added, maintainIndex)
+		},
+		commitSnapshot(name, stateBytes, entries, maintainIndex) {
+			return atomicMethods([
+				{ store: 'sync_version', keys: [name] },
+				{ store: 'mutation_mac', prefix: `${name}:` },
+				{ store: 'meta', keys: maintainIndex ? ['mutation_mac_keys'] : [] }
+			]).commitSnapshot(name, stateBytes, entries, maintainIndex)
 		},
 		touchTcTokenSenderTimestamp(jid, timestamp) {
 			return atomicMethods([

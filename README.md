@@ -100,6 +100,15 @@ Memory storage is temporary. For persistent sessions, supply a byte-preserving
 existing device record, including its registration ID, after a failed read.
 This entrypoint uses no filesystem auth or Node streams.
 
+With bridge `0.27.0`, a custom `JsStoreCallbacks` store must implement
+`commitSnapshot(name, state, entries, maintainIndex)`. In the same transaction
+used for `commitPatch`, replace all `mutation_mac` rows whose keys start with
+`name + ':'`, write `sync_version[name]` and update the matching keys in
+`meta[mutation_mac_keys]` when requested. An empty `entries` array clears the
+collection's MACs. Resolve after persistence and propagate any commit error.
+The built-in memory and file stores implement this callback and can reopen
+their existing auth data.
+
 Standalone AES-backed media retry helpers require `initWasmEngine()` before use
 if no socket has initialized the engine, after `initSync()` on hosts. With a
 custom runtime, pass `makeMediaCryptoRuntime(runtime)` as the final argument to
@@ -122,9 +131,14 @@ URLs for PRs and commits. They are unreleased code with version
 ## Migrating from upstream Baileys
 
 Custom upstream `{ creds, keys }` auth states require `keys.bridgeTransaction`
-with backend-wide isolation and durable atomic commits. Adapter-local upstream
-transactions do not meet this contract. Compatible states are wrapped automatically;
-keep persisting `creds.update` with your loader's `saveCreds`.
+with backend-wide isolation and durable atomic commits. Provide
+`listKeys(type, prefix)` on the transaction view so snapshot commits can find
+every matching row in `bridge-mutation-mac`, including historical rows missing
+from the index. `useLegacyMultiFileAuthState` supplies both methods. Keep
+persisting `creds.update` with your loader's `saveCreds`.
+
+The adapter stores status-scoped Signal sessions and identities in the
+`bridge-native-*` records. Include these records in auth backups.
 
 For an existing upstream JSON directory, use `useLegacyMultiFileAuthState`.
 `useMultiFileAuthState` uses native binary storage and does not import upstream JSON.

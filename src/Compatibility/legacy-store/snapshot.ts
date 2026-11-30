@@ -4,7 +4,8 @@ import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createSnapshotTransactions } from '../../Utils/snapshot-transactions.ts'
 import { defaultSyncDir } from '../../Utils/durable-directory.ts'
-import { rowKey, type AtomicRows } from '../../Utils/atomic-store.ts'
+import { rowKey, rowPrefix, type AtomicRows } from '../../Utils/atomic-store.ts'
+import { LegacyMultiFile } from './constants.ts'
 import { BufferJSON } from '../../Utils/generics.ts'
 import type { LegacyKeysStore } from './types.ts'
 
@@ -38,6 +39,21 @@ export const legacySnapshotKeys = async (
 	const transactionView = (rows: AtomicRows, mutated: () => void): LegacyKeysStore => ({
 		get: async (type, ids) =>
 			Object.fromEntries(ids.map(id => [id, decode(rows.get(rowKey('legacy', fileName(type, id))))])),
+		listKeys: (type, prefix) => {
+			// MAC row keys have the form collection:hex. Their suffix survives legacy filename encoding.
+			const suffixLength = LegacyMultiFile.EXTENSION.length
+			const filenamePrefix = fileName(type, prefix).slice(0, -suffixLength)
+			const encodedPrefix = rowPrefix('legacy', filenamePrefix)
+			const matches: string[] = []
+			for (const key of rows.keys()) {
+				if (!key.startsWith(encodedPrefix)) continue
+				const [, filename]: [string, string] = JSON.parse(key)
+				if (!filename.endsWith(LegacyMultiFile.EXTENSION)) continue
+				const suffix = filename.slice(filenamePrefix.length, -suffixLength)
+				if (!suffix.includes(LegacyMultiFile.COLON_REPLACEMENT)) matches.push(prefix + suffix)
+			}
+			return matches
+		},
 		set: async data => {
 			for (const [type, values] of Object.entries(data))
 				for (const [id, value] of Object.entries(values ?? {})) {

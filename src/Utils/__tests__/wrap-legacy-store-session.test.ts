@@ -39,6 +39,35 @@ const legacyChain = (seed: number, chainType: number, counter = TimeValue.UNKNOW
 })
 
 describe('wrap-legacy-store: session key-name translation', () => {
+	test('status-scoped sessions stay separate across mixed batches and deletes', async () => {
+		const { wrapped, keys } = await makeWrapped()
+		const pnStatus = BRIDGE_SESSION_KEY_PN_DEV.replace(/\.0$/, '_status.0')
+		const lidStatus = BRIDGE_SESSION_KEY_LID.replace(/\.0$/, '_status.0')
+		const ordinary = buildBridgeSessionBytes({ remoteRegistrationId: 11 })
+		const status = buildBridgeSessionBytes({ remoteRegistrationId: 22 })
+		await wrapped.setMany!('session', [
+			[BRIDGE_SESSION_KEY_PN_DEV, ordinary],
+			[pnStatus, status],
+			[lidStatus, status]
+		])
+		expect(Object.keys(keys.raw.session ?? {})).toEqual([UPSTREAM_SESSION_KEY_PN_DEV])
+		expect(await wrapped.getMany!('session', [pnStatus, BRIDGE_SESSION_KEY_PN_DEV, lidStatus])).toEqual([
+			[pnStatus, status],
+			[BRIDGE_SESSION_KEY_PN_DEV, ordinary],
+			[lidStatus, status]
+		])
+		await wrapped.deleteMany!('session', [pnStatus, lidStatus])
+		expect(await wrapped.getMany!('session', [pnStatus, BRIDGE_SESSION_KEY_PN_DEV, lidStatus])).toEqual([
+			[BRIDGE_SESSION_KEY_PN_DEV, ordinary]
+		])
+		const identity = Uint8Array.from(fill(33, 17))
+		await wrapped.set('identity', pnStatus, identity)
+		expect(await wrapped.get('identity', pnStatus)).toEqual(identity)
+		expect(await wrapped.get('identity', BRIDGE_SESSION_KEY_PN_DEV)).toBe(null)
+		await wrapped.delete('identity', pnStatus)
+		expect(await wrapped.get('identity', pnStatus)).toBe(null)
+	})
+
 	test('LID → upstream `_1.deviceId`', async () => {
 		const { wrapped, keys } = await makeWrapped()
 		await wrapped.set('session', BRIDGE_SESSION_KEY_LID, buildBridgeSessionBytes())
