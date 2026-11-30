@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/oxidezap/baileyrs/compare/v0.3.18...v0.4.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** adopt bridge 0.27 for atomic auth snapshots ([#214](https://github.com/oxidezap/baileyrs/issues/214))
+
+### Bug Fixes
+
+* **deps:** adopt bridge 0.27 for atomic auth snapshots ([#214](https://github.com/oxidezap/baileyrs/issues/214)) ([4ccb549](https://github.com/oxidezap/baileyrs/commit/4ccb549263076d2a856fbf9fa059901ad29165fe))
+
 ## [0.3.18](https://github.com/oxidezap/baileyrs/compare/v0.3.17...v0.3.18) (2026-11-26)
 
 
