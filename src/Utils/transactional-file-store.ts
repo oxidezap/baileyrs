@@ -169,6 +169,7 @@ export const transactionalFileStore = async (
 		listKeys: admit(result.listKeys!),
 		deletePrefix: admit(result.deletePrefix!),
 		commitPatch: admit(result.commitPatch),
+		commitSnapshot: admit(result.commitSnapshot),
 		storeReceivedTcToken: admit(result.storeReceivedTcToken),
 		touchTcTokenSenderTimestamp: admit(result.touchTcTokenSenderTimestamp)
 	}

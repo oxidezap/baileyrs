@@ -82,6 +82,7 @@ export async function useLegacyMultiFileAuthState(
 			)
 		},
 		set: data => backend.set(data),
+		...(backend.listKeys ? { listKeys: (type, prefix) => backend.listKeys!(type, prefix) } : {}),
 		...(backend.bridgeTransaction
 			? {
 					bridgeTransaction: <T>(work: (keys: LegacyKeysStore) => Promise<T>) =>

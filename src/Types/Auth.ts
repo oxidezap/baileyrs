@@ -114,6 +114,7 @@ type Awaitable<T> = T | Promise<T>
 export type SignalKeyStore = {
 	/** Backend transaction, isolated against every writer in the device scope.
 	 * Must commit all mutations durably or none, including native mirror rows.
+	 * Snapshot replacement uses the transaction view's `listKeys(type, prefix)`.
 	 * The upstream adapter-local transaction helper does not meet this contract. */
 	bridgeTransaction?<T>(work: (keys: LegacyKeysStore) => Promise<T>): Promise<T>
 	get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]): Awaitable<{ [id: string]: SignalDataTypeMap[T] }>

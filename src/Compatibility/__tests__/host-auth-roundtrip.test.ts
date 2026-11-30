@@ -63,3 +63,17 @@ test('host auth rejects an unmigrated three-callback store before storage I/O', 
 	await assert.rejects(createAuthenticationState(oldStore as unknown as HostStoreCallbacks), /requires commitPatch/)
 	assert.equal(reads, 0)
 })
+
+test('host auth requires the snapshot callback before storage I/O', async () => {
+	let reads = 0
+	const oldStore = {
+		...useMemoryStore(),
+		commitSnapshot: undefined,
+		get: async () => {
+			reads++
+			return null
+		}
+	}
+	await assert.rejects(createAuthenticationState(oldStore as unknown as HostStoreCallbacks), /requires commitSnapshot/)
+	assert.equal(reads, 0)
+})

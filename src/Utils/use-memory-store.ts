@@ -1,4 +1,4 @@
-import { atomicCallbacks, type AtomicRowView } from './atomic-store.ts'
+import { atomicCallbacks, rowKey, rowPrefix, type AtomicRowView } from './atomic-store.ts'
 import type { AuthenticationState } from '../Types/index.ts'
 import { markNativeMemoryStore } from '../Compatibility/internal/native-memory-store.ts'
 
@@ -55,6 +55,13 @@ export function useMemoryStore(options: { native?: boolean } = {}): NonNullable<
 					staged.set(rawKey, undefined)
 					writes.push([rawKey, undefined])
 					return existed
+				},
+				deletePrefix(store, prefix) {
+					const encodedPrefix = rowPrefix(store, prefix)
+					for (const key of staged.keys()) if (key.startsWith(encodedPrefix)) rows.delete(key)
+					for (const key of stores.get(store)?.keys() ?? []) {
+						if (key.startsWith(prefix) && !staged.has(rowKey(store, key))) rows.delete(rowKey(store, key))
+					}
 				}
 			}
 			change(rows)

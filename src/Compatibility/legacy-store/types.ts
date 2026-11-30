@@ -17,6 +17,8 @@ type Awaitable<T> = T | PromiseLike<T>
 export type LegacyKeysStore = {
 	get(type: string, ids: string[]): Awaitable<Record<string, unknown>>
 	set(data: Record<string, Record<string, unknown>>): Awaitable<void>
+	/** Enumerate all matching IDs inside the current transaction for snapshot replacement. */
+	listKeys?(type: string, prefix: string): Awaitable<string[]>
 	bridgeTransaction?<T>(work: (keys: LegacyKeysStore) => Promise<T>): Promise<T>
 }
 
