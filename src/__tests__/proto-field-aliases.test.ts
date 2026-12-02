@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import { proto as upstream } from 'baileys'
+import { FIELD_ALIASES } from '../Compatibility/field-aliases.ts'
+import { PROTO_MESSAGE_SCHEMAS } from '../WAProto/compatibility-schema.ts'
 import { proto as local } from '../WAProto/runtime.ts'
 
 interface Codec {
@@ -185,5 +187,15 @@ it('translates aliases in fromPartial for either insertion order and both spelli
 		const snapshot = structuredClone({ ...input })
 		assert.deepEqual(ours.toObject(ours.fromPartial(input)), theirs.toObject(theirs.fromObject({ deviceID: expected })))
 		assert.deepEqual({ ...input }, snapshot)
+	}
+})
+
+it('keeps generated compatibility schema free of duplicate bridge alias fields', () => {
+	const fieldsByPath = new Map(PROTO_MESSAGE_SCHEMAS.map(([path, fields]) => [path, new Set(fields.map(([f]) => f))]))
+	for (const [path, [publicName, bridgeName]] of Object.entries(FIELD_ALIASES)) {
+		const fieldNames = fieldsByPath.get(path)
+		assert.ok(fieldNames, `${path} missing from PROTO_MESSAGE_SCHEMAS`)
+		assert.equal(fieldNames.has(publicName), true, `${path}.${publicName} missing from schema`)
+		assert.equal(fieldNames.has(bridgeName), false, `${path}.${bridgeName} duplicated in schema`)
 	}
 })

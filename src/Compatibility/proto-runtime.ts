@@ -2,6 +2,7 @@ import type Long from 'long'
 import LongRuntime from '../Runtime/long.ts'
 import { BinaryReader, type Int64 } from '@oxidezap/whatsapp-rust-bridge/host'
 import { base64Decode, base64Encode, publicBytes } from '../Runtime/bytes.ts'
+import { FIELD_ALIASES } from './field-aliases.ts'
 import {
 	PROTO_ENUM_SCHEMAS,
 	PROTO_FIELD_FLAG,
@@ -418,15 +419,6 @@ const schemaIdFor = (path: string): number | undefined => {
 	return lastSchemaId
 }
 
-// Bridge names stay neutral. Both sides put these at the same number and wire type,
-// so only the spelling differs.
-const FIELD_ALIASES: Readonly<Record<string, readonly [string, string]>> = {
-	'SyncActionValue.AgentAction': ['deviceID', 'deviceId'],
-	'SyncActionValue.ChatAssignmentAction': ['deviceAgentID', 'deviceAgentId'],
-	'Message.ExtendedTextMessage': ['faviconMMSMetadata', 'faviconMmsMetadata'],
-	'Message.MessageHistoryMetadata': ['oldestMessageTimestamp', 'oldestMessageTimestampInWindow']
-}
-
 // Indexed by schema id because its readers run per message.
 let aliasBySchema: Array<readonly [string, string] | undefined> | undefined
 const aliasFor = (schemaId: number): readonly [string, string] | undefined =>
@@ -830,6 +822,35 @@ class ProtoCompatibilityRuntime {
 		Object.defineProperty(constructor.prototype, INSTANCE_SCHEMA, { value: schemaId })
 
 		for (const field of fields) {
+			if (field[3] & PROTO_FIELD_FLAG.bridgeAddition && field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map)) {
+				const isRepeated = (field[3] & PROTO_FIELD_FLAG.repeated) !== 0
+				Object.defineProperty(constructor.prototype, field[0], {
+					get(this: DynamicObject): unknown {
+						if (this === constructor.prototype) return isRepeated ? EMPTY_ARRAY : EMPTY_OBJECT
+						const empty = isRepeated ? [] : {}
+						if (Object.isExtensible(this)) {
+							Object.defineProperty(this, field[0], {
+								value: empty,
+								writable: true,
+								enumerable: true,
+								configurable: true
+							})
+						}
+						return empty
+					},
+					set(this: DynamicObject, value: unknown): void {
+						Object.defineProperty(this, field[0], {
+							value,
+							writable: true,
+							enumerable: true,
+							configurable: true
+						})
+					},
+					enumerable: true,
+					configurable: true
+				})
+				continue
+			}
 			Object.defineProperty(constructor.prototype, field[0], {
 				value: this.prototypeDefault(field),
 				writable: true,
@@ -1024,7 +1045,7 @@ class ProtoCompatibilityRuntime {
 		// Without these options the pass below writes nothing; `toJSON` sets none of them.
 		if (options.arrays || options.defaults || options.objects) {
 			for (const field of fields) {
-				if (field[3] & PROTO_FIELD_FLAG.bridgeAddition) continue
+				if (field[3] & PROTO_FIELD_FLAG.bridgeAddition && !hasOwnField(data, field, alias)) continue
 				if (field[3] & PROTO_FIELD_FLAG.repeated) {
 					if (options.arrays || options.defaults) output[field[0]] = []
 				} else if (field[3] & PROTO_FIELD_FLAG.map) {
@@ -1042,6 +1063,7 @@ class ProtoCompatibilityRuntime {
 		// Indexed for the same reason as `fromObject`: no iterator result per field.
 		for (let n = 0; n < count; n++) {
 			const field = fields[positions === undefined ? n : positions[n]!]!
+			if (!hasOwnField(data, field, alias)) continue
 			const value = fieldValue(data, field, alias)
 			if (field[3] & PROTO_FIELD_FLAG.repeated) {
 				if (

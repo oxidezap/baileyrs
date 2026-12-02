@@ -144,14 +144,22 @@ const isPublicProperty = (symbol: ts.Symbol) =>
 		return Boolean(modifiers & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected))
 	})
 
-const isEnumObject = (type: ts.Type): boolean => Boolean(type.symbol && type.symbol.flags & ts.SymbolFlags.Enum)
+const isWAProtoFile = (declaration: ts.Declaration): boolean => {
+	const fileName = declaration.getSourceFile().fileName.replaceAll('\\', '/')
+	return fileName.endsWith('/WAProto/index.d.ts') || fileName.endsWith('/WAProto/runtime.d.ts')
+}
+
+const isWAProtoDeclaration = (type: ts.Type): boolean => Boolean(type.symbol?.declarations?.some(isWAProtoFile))
+
+const isWAProtoEnumObject = (type: ts.Type): boolean =>
+	Boolean(type.symbol && type.symbol.flags & ts.SymbolFlags.Enum && isWAProtoDeclaration(type))
 
 const isWAProtoNamespaceOrClass = (type: ts.Type): boolean =>
 	Boolean(
-		type.symbol?.declarations?.some(declaration => {
-			const fileName = declaration.getSourceFile().fileName.replaceAll('\\', '/')
-			return fileName.endsWith('/WAProto/index.d.ts') || fileName.endsWith('/WAProto/runtime.d.ts')
-		})
+		type.symbol?.declarations?.some(
+			declaration =>
+				(ts.isModuleDeclaration(declaration) || ts.isClassDeclaration(declaration)) && isWAProtoFile(declaration)
+		)
 	)
 
 const isEnumLiteral = (type: ts.Type): boolean => Boolean(type.flags & ts.TypeFlags.EnumLiteral)
@@ -196,7 +204,13 @@ const semanticTypeMatch = (
 	if (expected === actual) return true
 	const expectedEnum = enumUnionParts(expected)
 	const actualEnum = enumUnionParts(actual)
-	if (expectedEnum && actualEnum && expectedEnum.nullishFlags === actualEnum.nullishFlags) {
+	if (
+		expectedEnum &&
+		actualEnum &&
+		expectedEnum.nullishFlags === actualEnum.nullishFlags &&
+		expectedEnum.nonNullish.every(isWAProtoDeclaration) &&
+		actualEnum.nonNullish.every(isWAProtoDeclaration)
+	) {
 		const matchedAll = expectedEnum.nonNullish.every(expectedPart =>
 			actualEnum.nonNullish.some(
 				actualPart =>
@@ -369,7 +383,7 @@ const semanticTypeMatch = (
 	// upstream consumer; a required local-only property can. Additive WAProto
 	// enum members and nested WAProto namespace declarations are also accepted
 	// and reported separately as extras by the surface walker.
-	if (isEnumObject(expected) && isEnumObject(actual)) return true
+	if (isWAProtoEnumObject(expected) && isWAProtoEnumObject(actual)) return true
 	if (isWAProtoNamespaceOrClass(expected) && isWAProtoNamespaceOrClass(actual)) return true
 	return [...actualProperties.values()].every(optionalProperty)
 }

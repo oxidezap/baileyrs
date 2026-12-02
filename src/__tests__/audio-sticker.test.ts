@@ -38,7 +38,9 @@ const makeMockClient = (opts?: { onDownload?: (mediaType: string) => Uint8Array 
 		return opts?.onDownload?.(mediaType) ?? (mediaType === 'audio' ? audioBytes : stickerBytes)
 	}
 	const client = {
-		uploadMedia: async (_buf: Uint8Array, mediaType: string) => {
+		uploadMedia: async (buf: Uint8Array, mediaType: string) => {
+			if (mediaType === 'sticker') assert.deepEqual(Buffer.from(buf), stickerBytes)
+			else if (mediaType === 'audio') assert.deepEqual(Buffer.from(buf), audioBytes)
 			uploadedTypes.push(mediaType)
 			return fakeUpload(mediaType)
 		},
@@ -54,7 +56,8 @@ const makeMockClient = (opts?: { onDownload?: (mediaType: string) => Uint8Array 
 		relayMessageBytesWithOptions: async (_jid: string, bytes: Uint8Array, messageId: string) => {
 			relayed.push(bytes)
 			return messageId
-		}
+		},
+		requestMediaReupload: async (_id: string, _jid: string, mediaKey: Uint8Array) => `/reupload/${mediaKey[0]}`
 	} as unknown as WasmWhatsAppClient
 
 	const noop = () => undefined
@@ -243,5 +246,18 @@ describe('audio sticker high-level support', () => {
 		}
 		assert.deepEqual(normalizeMessageContent(nested), { conversation: 'unwrapped' })
 		assert.deepEqual(extractMessageContent(nested), { conversation: 'unwrapped' })
+	})
+
+	it('refreshes directPath on both stickerMessage and audioMessage in updateMediaMessage', async () => {
+		const { ctx, client } = makeMockClient()
+		const built = await prepareWAMessageMedia({ sticker: stickerBytes, audio: audioBytes }, { waClient: client })
+		const msg: WAMessage = {
+			key: { remoteJid: '15552222222@s.whatsapp.net', id: '3EB0REUPLOAD', fromMe: true },
+			message: built
+		}
+		const updated = await makeMessageMethods(ctx).updateMediaMessage(msg)
+		const inner = updated.message?.audioStickerMessage?.message?.stickerMessage
+		assert.equal(inner?.directPath, '/reupload/1')
+		assert.equal(inner?.audioMessage?.directPath, '/reupload/2')
 	})
 })

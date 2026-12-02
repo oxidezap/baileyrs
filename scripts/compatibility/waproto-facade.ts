@@ -5,6 +5,7 @@ import process from 'node:process'
 import { encodeProto } from '@oxidezap/whatsapp-rust-bridge'
 import protobuf from 'protobufjs'
 import ts from 'typescript-compat-auditor'
+import { FIELD_ALIASES } from '../../src/Compatibility/field-aliases.ts'
 
 const root = resolve(import.meta.dirname, '../..')
 const upstreamDeclaration = resolve(root, 'node_modules/baileys/WAProto/index.d.ts')
@@ -129,14 +130,11 @@ const FIELD_FLAG = Object.freeze({
 
 /**
  * Bridge spellings already translated by `FIELD_ALIASES` in `src/Compatibility/proto-runtime.ts`.
- * Keep them out of the augmented schema so each wire tag retains one canonical field entry.
+ * Derived from the shared `FIELD_ALIASES` table so each wire tag retains one canonical field entry.
  */
-const BRIDGE_ALIASED_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
-	'SyncActionValue.AgentAction': new Set(['deviceId']),
-	'SyncActionValue.ChatAssignmentAction': new Set(['deviceAgentId']),
-	'Message.ExtendedTextMessage': new Set(['faviconMmsMetadata']),
-	'Message.MessageHistoryMetadata': new Set(['oldestMessageTimestampInWindow'])
-}
+const BRIDGE_ALIASED_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = Object.fromEntries(
+	Object.entries(FIELD_ALIASES).map(([path, [, bridgeName]]) => [path, new Set([bridgeName])])
+)
 
 interface BridgeField {
 	name: string
@@ -468,12 +466,10 @@ const generatedContents = (bridge: BridgeSurface): string => {
 		const memberIndent = '    '.repeat(depth + 1)
 		const lastMember = upstreamEnum.members.at(-1)
 		if (lastMember) {
-			const needsComma = upstreamContents.slice(lastMember.getEnd(), upstreamEnum.getEnd()).includes(',')
-			const prefix = needsComma ? '' : ','
 			const lines = additions.map(
 				([name, value], i) => `${memberIndent}${name} = ${value}${i + 1 < additions.length ? ',' : ''}`
 			)
-			addEdit(lastMember.getEnd(), `${prefix}\n${lines.join('\n')}`)
+			addEdit(lastMember.getEnd(), `,\n${lines.join('\n')}`)
 		}
 	}
 

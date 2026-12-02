@@ -78,20 +78,46 @@ describe('generated protobuf runtime facade', () => {
 		assert.equal(checkedUpstreamMessages >= 498, true)
 
 		let checkedUpstreamEnums = 0
-		for (const [path] of PROTO_ENUM_SCHEMAS) {
+		for (const [path, entries] of PROTO_ENUM_SCHEMAS) {
 			const localEnum = lookup(localProto, path) as Record<string, unknown>
 			const upstreamEnum = lookup(upstreamProto, path) as Record<string, unknown> | undefined
 			assert.equal(typeof localEnum, 'object', path)
-			if (!upstreamEnum) {
-				assert.equal(Object.keys(localEnum).length > 0, true, path)
-				continue
+			for (let i = 0; i < entries.length; i += 2) {
+				const member = entries[i] as string
+				const value = entries[i + 1] as number
+				assert.equal(localEnum[member], value, `${path}.${member}`)
 			}
+			if (!upstreamEnum) continue
 			checkedUpstreamEnums++
 			for (const [key, value] of Object.entries(upstreamEnum)) {
 				assert.equal(localEnum[key], value, `${path}.${key}`)
 			}
 		}
 		assert.equal(checkedUpstreamEnums >= 174, true)
+	})
+
+	it('keeps bridge-added collections mutable lazily without leaking empty keys', () => {
+		const fresh = localProto.ContextInfo.create()
+		assert.equal(Object.keys(fresh).includes('experienceIds'), false)
+		fresh.experienceIds!.push(42)
+		assert.deepEqual(localProto.ContextInfo.toObject(fresh).experienceIds, [42])
+		const decoded = localProto.ContextInfo.decode(localProto.ContextInfo.encode(fresh).finish())
+		assert.deepEqual(decoded.experienceIds, [42])
+
+		assert.deepEqual(
+			localProto.ContextInfo.toObject(localProto.ContextInfo.fromObject({ experienceIds: [] }), { arrays: true })
+				.experienceIds,
+			[]
+		)
+		assert.equal(
+			'experienceIds' in localProto.ContextInfo.toObject(localProto.ContextInfo.create(), { arrays: true }),
+			false
+		)
+
+		const history = localProto.HistorySync.create()
+		assert.equal(Object.keys(history).includes('inlineContacts'), false)
+		history.inlineContacts!.push({ pnJid: '15550000000@s.whatsapp.net' })
+		assert.equal(history.inlineContacts!.length, 1)
 	})
 
 	it('normalizes nested messages, maps, bytes, enums, oneofs and conversion options', () => {

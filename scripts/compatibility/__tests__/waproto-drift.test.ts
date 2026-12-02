@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runCompatibilityAudit, strictAuditFailed } from '../audit-core.ts'
@@ -25,5 +27,36 @@ describe('WAProto drift against upstream Baileys', () => {
 				.map(item => `${item.status} ${item.path}: ${item.detail ?? ''} (${item.expected} != ${item.actual})`)
 				.join('\n')
 		)
+	})
+
+	it('still rejects additive non-WAProto enums and required fields on WAProto interfaces', () => {
+		const sandbox = mkdtempSync(join(tmpdir(), 'baileyrs-audit-'))
+		try {
+			const upProtoDir = join(sandbox, 'up', 'WAProto')
+			const loProtoDir = join(sandbox, 'lo', 'WAProto')
+			mkdirSync(upProtoDir, { recursive: true })
+			mkdirSync(loProtoDir, { recursive: true })
+			writeFileSync(join(upProtoDir, 'index.d.ts'), 'export namespace proto { interface IAccount { id?: string } }\n')
+			writeFileSync(
+				join(loProtoDir, 'index.d.ts'),
+				'export namespace proto { interface IAccount { id?: string; requiredExtra: string } }\n'
+			)
+			const upEntry = join(sandbox, 'up', 'entry.d.ts')
+			const loEntry = join(sandbox, 'lo', 'entry.d.ts')
+			writeFileSync(
+				upEntry,
+				'import type { proto } from "./WAProto/index.js"\nexport enum Mode { A = 0, B = 1 }\nexport declare const takeMode: (mode: Mode) => void\nexport declare const takeAccount: (account: proto.IAccount) => void\n'
+			)
+			writeFileSync(
+				loEntry,
+				'import type { proto } from "./WAProto/index.js"\nexport enum Mode { A = 0, B = 1, C = 2 }\nexport declare const takeMode: (mode: Mode) => void\nexport declare const takeAccount: (account: proto.IAccount) => void\n'
+			)
+			const report = runCompatibilityAudit({ localEntry: loEntry, upstreamEntry: upEntry, maxDepth: 4 })
+			const mismatches = new Set(report.items.filter(item => item.status === 'mismatch').map(item => item.path))
+			assert.equal(mismatches.has('takeMode'), true, [...mismatches].join(', '))
+			assert.equal(mismatches.has('takeAccount'), true, [...mismatches].join(', '))
+		} finally {
+			rmSync(sandbox, { recursive: true, force: true })
+		}
 	})
 })

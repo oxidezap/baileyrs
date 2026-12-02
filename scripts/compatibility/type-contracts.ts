@@ -51,9 +51,29 @@ type GroupMetadataUpstreamToLocal = Assert<Assignable<UpstreamGroupMetadata, Loc
 
 // The generated declaration facade extends the upstream WAProto contract with
 // additive whatsapp-rust messages, optional fields, and enum members while
-// preserving every upstream member and type signature for Baileys consumers.
-type ProtoNamespaceBackwardCompat = Assert<Assignable<keyof typeof upstreamProto, keyof typeof localProto>>
+// preserving every upstream member and type signature for Baileys consumers
+// (full structural member parity across all 498 classes/namespaces/enums is
+// also enforced by `waproto-drift.test.ts` via `audit-core`).
+type ProtoNamespaceKeysBackwardCompat = Assert<Assignable<keyof typeof upstreamProto, keyof typeof localProto>>
 type WAMessageBackwardCompat = Assert<Assignable<UpstreamWAMessage, LocalWAMessage>>
+type ProtoCoreInterfacesBackwardCompat = Assert<
+	Assignable<
+		{
+			context: upstreamProto.IContextInfo
+			conversation: upstreamProto.IConversation
+			historySync: upstreamProto.IHistorySync
+			sticker: upstreamProto.Message.IStickerMessage
+			webMessageInfo: upstreamProto.IWebMessageInfo
+		},
+		{
+			context: localProto.IContextInfo
+			conversation: localProto.IConversation
+			historySync: localProto.IHistorySync
+			sticker: localProto.Message.IStickerMessage
+			webMessageInfo: localProto.IWebMessageInfo
+		}
+	>
+>
 
 // Wire schemas intentionally model presence, not every contextual invariant.
 // A raw payment request may omit its receiver in both public proto surfaces.
@@ -156,11 +176,33 @@ type LabelSublistEventExact = Assert<
 >
 type IntendedEventAdditions = (typeof INTENDED_EVENT_ADDITIONS)[number]
 type EventNamesExact = Assert<Exact<Exclude<keyof LocalEventMap, IntendedEventAdditions>, keyof UpstreamEventMap>>
-type AdditiveProtoEventKeys = 'messaging-history.status' | 'chats.upsert' | 'chats.update' | 'settings.update'
-type EventMapUpstreamAccepted = Assert<
+type AdditiveProtoEventKeys =
+	| 'messaging-history.set'
+	| 'messaging-history.status'
+	| 'chats.upsert'
+	| 'chats.update'
+	| 'messages.update'
+	| 'messages.upsert'
+	| 'settings.update'
+// Consumer handler compatibility: emitted payloads stay assignable to upstream
+// handlers (including `call` and all non-proto-enum-widened events). The 7
+// proto-enum-widened events preserve upstream-to-local payload shape here and
+// are verified member-by-member by `audit-core`.
+type EventMapLocalToUpstream = Assert<
 	Assignable<
-		Omit<UpstreamEventMap, 'call' | 'chats.update'>,
-		Omit<LocalEventMap, IntendedEventAdditions | 'call' | 'chats.update'>
+		Pick<LocalEventMap, Exclude<keyof UpstreamEventMap, AdditiveProtoEventKeys>>,
+		Pick<UpstreamEventMap, Exclude<keyof UpstreamEventMap, AdditiveProtoEventKeys>>
+	>
+>
+type AdditiveProtoNonConditionalKeys = Exclude<AdditiveProtoEventKeys, 'chats.update'>
+type AdditiveProtoEventsBackwardCompat = Assert<
+	Assignable<
+		Pick<UpstreamEventMap, AdditiveProtoNonConditionalKeys> & {
+			'chats.update': Array<Omit<UpstreamEventMap['chats.update'][number], 'conditional'>>
+		},
+		Pick<LocalEventMap, AdditiveProtoNonConditionalKeys> & {
+			'chats.update': Array<Omit<LocalEventMap['chats.update'][number], 'conditional'>>
+		}
 	>
 >
 type CallPayloadAdditions = Assert<
@@ -359,8 +401,9 @@ export type CompatibilityTypeAssertions = [
 	GroupParticipantExact,
 	GroupMetadataLocalToUpstream,
 	GroupMetadataUpstreamToLocal,
-	ProtoNamespaceBackwardCompat,
+	ProtoNamespaceKeysBackwardCompat,
 	WAMessageBackwardCompat,
+	ProtoCoreInterfacesBackwardCompat,
 	RawPaymentRequestBackwardCompat,
 	RawPaymentReceiverOptionalExact,
 	RawPaymentReceiverRemainsOptional,
@@ -384,7 +427,8 @@ export type CompatibilityTypeAssertions = [
 	JoinRequestEventExact,
 	EventNamesExact,
 	LabelSublistEventExact,
-	EventMapUpstreamAccepted,
+	EventMapLocalToUpstream,
+	AdditiveProtoEventsBackwardCompat,
 	CallPayloadAdditions,
 	UpsertMessageAdditions,
 	HistoryMessageAdditions,

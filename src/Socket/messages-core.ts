@@ -181,17 +181,26 @@ export const makeMessageMethodsCore = (
 				const key = message.key
 				if (!key.id || !key.remoteJid)
 					throw new Boom('Media message key requires id and remoteJid', { statusCode: 400 })
-				const newDirectPath = await client.requestMediaReupload(
-					key.id,
-					key.remoteJid,
-					mediaKey instanceof Uint8Array ? mediaKey : new Uint8Array(mediaKey),
-					!!key.fromMe,
-					key.participant ?? null
-				)
+				const reuploadTrack = (trackKey: Uint8Array | ArrayLike<number>) =>
+					client.requestMediaReupload(
+						key.id!,
+						key.remoteJid!,
+						trackKey instanceof Uint8Array ? trackKey : new Uint8Array(trackKey),
+						!!key.fromMe,
+						key.participant ?? null
+					)
+				const audioContent = content?.stickerMessage?.audioMessage
+				const [newDirectPath, audioDirectPath] = await Promise.all([
+					reuploadTrack(mediaKey),
+					audioContent?.mediaKey ? reuploadTrack(audioContent.mediaKey) : Promise.resolve(undefined)
+				])
 
 				// Update the message with the new direct path
 				// (download uses directPath via Rust bridge, url is informational)
 				mediaContent.directPath = newDirectPath
+				if (audioContent && audioDirectPath) {
+					audioContent.directPath = audioDirectPath
+				}
 
 				ctx.logger.debug({ directPath: newDirectPath, msgId: key.id }, 'media reupload successful')
 

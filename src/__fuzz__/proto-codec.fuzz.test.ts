@@ -47,9 +47,10 @@ import {
 /** The kinds protobufjs routes through `Long.fromString`, which rejects `''`. */
 const SIXTY_FOUR_BIT_KINDS: ReadonlySet<number> = new Set([PROTO_FIELD_KIND.signed64, PROTO_FIELD_KIND.unsigned64])
 import type { Random } from './harness/random.ts'
-import { PROTO_FIELD_FLAG, PROTO_FIELD_KIND } from '../WAProto/compatibility-schema.ts'
+import { PROTO_ENUM_SCHEMAS, PROTO_FIELD_FLAG, PROTO_FIELD_KIND } from '../WAProto/compatibility-schema.ts'
 import {
 	ALL_PROTO_PATHS,
+	allFieldsOfPath,
 	fieldsOfPath,
 	generateProtoCase,
 	generateProtoObject,
@@ -1345,15 +1346,59 @@ describe('protobuf codec differential — Rust/WASM vs protobufjs', () => {
 	it('resolves and round-trips whatsapp-rust additions through the local WAProto facade', () => {
 		const addedPaths = ALL_PROTO_PATHS.slice(UPSTREAM_PROTO_BOUNDS.messageCount)
 		assert.ok(addedPaths.length > 0, 'expected whatsapp-rust-only proto types to be present')
+		const sampleValue = (field: (typeof PROTO_FIELD_KIND)[keyof typeof PROTO_FIELD_KIND], ref: number): unknown => {
+			switch (field) {
+				case PROTO_FIELD_KIND.message:
+					return {}
+				case PROTO_FIELD_KIND.enum:
+					return PROTO_ENUM_SCHEMAS[ref]?.[1][3] ?? PROTO_ENUM_SCHEMAS[ref]?.[1][1] ?? 0
+				case PROTO_FIELD_KIND.string:
+					return 'v'
+				case PROTO_FIELD_KIND.bool:
+					return true
+				case PROTO_FIELD_KIND.bytes:
+					return Uint8Array.of(1, 2)
+				case PROTO_FIELD_KIND.float:
+					return 1.5
+				case PROTO_FIELD_KIND.signed32:
+					return -7
+				case PROTO_FIELD_KIND.unsigned32:
+					return 7
+				case PROTO_FIELD_KIND.signed64:
+					return '-7'
+				case PROTO_FIELD_KIND.unsigned64:
+					return '7'
+			}
+		}
 		for (const path of addedPaths) {
 			let cursor: unknown = localProto
 			for (const segment of path.split('.')) {
 				cursor = (cursor as Record<string, unknown>)[segment]
 			}
-			const codec = cursor as { encode(m: unknown): { finish(): Uint8Array }; decode(b: Uint8Array): unknown }
+			const codec = cursor as {
+				fromObject(m: unknown): unknown
+				encode(m: unknown): { finish(): Uint8Array }
+				decode(b: Uint8Array): unknown
+				toObject(m: unknown, o?: Record<string, unknown>): Record<string, unknown>
+			}
 			assert.equal(typeof codec?.encode, 'function', `${path} missing localProto codec`)
 			assert.equal(typeof codec?.decode, 'function', `${path} missing localProto decode`)
-			assert.doesNotThrow(() => decodeProto(path, encodeProto(path, {})))
+
+			const sample: Record<string, unknown> = {}
+			const seenOneofs = new Set<string>()
+			for (const [name, kind, ref, flags, oneof] of allFieldsOfPath(path)) {
+				if (oneof) {
+					if (seenOneofs.has(oneof)) continue
+					seenOneofs.add(oneof)
+				}
+				const value = sampleValue(kind as (typeof PROTO_FIELD_KIND)[keyof typeof PROTO_FIELD_KIND], ref)
+				sample[name] =
+					flags & PROTO_FIELD_FLAG.map ? { '1': value } : flags & PROTO_FIELD_FLAG.repeated ? [value] : value
+			}
+			const bytes = codec.encode(codec.fromObject(sample)).finish()
+			const roundTripped = codec.toObject(codec.decode(bytes), { longs: String, enums: Number, bytes: String })
+			const expected = codec.toObject(codec.fromObject(sample), { longs: String, enums: Number, bytes: String })
+			assert.deepEqual(roundTripped, expected, `${path} failed local facade round-trip`)
 		}
 	})
 })
