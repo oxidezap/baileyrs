@@ -248,6 +248,15 @@ describe('audio sticker high-level support', () => {
 		assert.deepEqual(extractMessageContent(nested), { conversation: 'unwrapped' })
 	})
 
+	it('preserves baseline wrapper selection precedence regardless of object key order', () => {
+		const content = {
+			viewOnceMessage: {},
+			ephemeralMessage: { message: { conversation: 'keep' } },
+			audioStickerMessage: { message: { conversation: 'bridge' } }
+		}
+		assert.deepEqual(normalizeMessageContent(content), { conversation: 'keep' })
+	})
+
 	it('refreshes directPath on both stickerMessage and audioMessage in updateMediaMessage', async () => {
 		const { ctx, client } = makeMockClient()
 		const built = await prepareWAMessageMedia({ sticker: stickerBytes, audio: audioBytes }, { waClient: client })
