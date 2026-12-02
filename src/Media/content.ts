@@ -68,61 +68,53 @@ export const getContentType = (content: proto.IMessage | undefined) => {
 	return undefined
 }
 
-const isBaselineFutureProofField = (key: string): boolean => {
-	switch (key) {
-		case 'ephemeralMessage':
-		case 'viewOnceMessage':
-		case 'documentWithCaptionMessage':
-		case 'viewOnceMessageV2':
-		case 'viewOnceMessageV2Extension':
-		case 'editedMessage':
-		case 'associatedChildMessage':
-		case 'groupStatusMessage':
-		case 'groupStatusMessageV2':
-			return true
-		default:
-			return false
-	}
-}
+/** Baileys' 9 baseline FutureProofMessage wrappers (preserves differential fuzz parity on empty `{}` wrappers). */
+const BASELINE_FP_FIELDS: ReadonlySet<string> = new Set([
+	'ephemeralMessage',
+	'viewOnceMessage',
+	'documentWithCaptionMessage',
+	'viewOnceMessageV2',
+	'viewOnceMessageV2Extension',
+	'editedMessage',
+	'associatedChildMessage',
+	'groupStatusMessage',
+	'groupStatusMessageV2'
+])
 
-let futureProofFields: ReadonlySet<string> | undefined
+let bridgeFpFields: ReadonlySet<string> | undefined
 
-/**
- * FutureProofMessage wrapper fields derived from the generated schema:
- * Baileys' baseline wrappers plus every `whatsapp-rust` FutureProofMessage addition.
- */
-const getFutureProofFields = (): ReadonlySet<string> => {
-	if (futureProofFields) {
-		return futureProofFields
+/** Additional `whatsapp-rust` FutureProofMessage wrapper fields on `Message`, derived once from the generated schema. */
+const getBridgeFpFields = (): ReadonlySet<string> => {
+	if (bridgeFpFields) {
+		return bridgeFpFields
 	}
 	const fpSchemaId = PROTO_MESSAGE_SCHEMAS.findIndex(([path]) => path === 'Message.FutureProofMessage')
 	const messageFields = PROTO_MESSAGE_SCHEMAS.find(([path]) => path === 'Message')?.[1] ?? []
-	futureProofFields = new Set(
+	bridgeFpFields = new Set(
 		messageFields
 			.filter(
-				([name, kind, ref, flags]) =>
-					kind === PROTO_FIELD_KIND.message &&
-					ref === fpSchemaId &&
-					((flags & PROTO_FIELD_FLAG.bridgeAddition) !== 0 || isBaselineFutureProofField(name))
+				([, kind, ref, flags]) =>
+					kind === PROTO_FIELD_KIND.message && ref === fpSchemaId && (flags & PROTO_FIELD_FLAG.bridgeAddition) !== 0
 			)
 			.map(([name]) => name)
 	)
-	return futureProofFields
+	return bridgeFpFields
 }
 
 const getFutureProofMessage = (message: WAMessageContent | null | undefined) => {
 	if (!message) {
 		return undefined
 	}
-	const wrappers = getFutureProofFields()
+	const bridgeWrappers = getBridgeFpFields()
 	const keys = Object.keys(message)
 	for (let i = 0; i < keys.length; i++) {
 		const key = keys[i]!
-		if (wrappers.has(key)) {
+		if (BASELINE_FP_FIELDS.has(key)) {
 			const wrapper = (message as Record<string, proto.Message.IFutureProofMessage | null | undefined>)[key]
-			if (wrapper && (isBaselineFutureProofField(key) || wrapper.message)) {
-				return wrapper
-			}
+			if (wrapper) return wrapper
+		} else if (bridgeWrappers.has(key)) {
+			const wrapper = (message as Record<string, proto.Message.IFutureProofMessage | null | undefined>)[key]
+			if (wrapper?.message) return wrapper
 		}
 	}
 	return undefined

@@ -33,55 +33,32 @@ const makeMockClient = (opts?: { onDownload?: (mediaType: string) => Uint8Array 
 	const uploadedTypes: string[] = []
 	const downloadedTypes: string[] = []
 	const relayed: Uint8Array[] = []
+	const downloadedPayload = (mediaType: string) => {
+		downloadedTypes.push(mediaType)
+		return opts?.onDownload?.(mediaType) ?? (mediaType === 'audio' ? audioBytes : stickerBytes)
+	}
 	const client = {
 		uploadMedia: async (_buf: Uint8Array, mediaType: string) => {
 			uploadedTypes.push(mediaType)
 			return fakeUpload(mediaType)
 		},
-		downloadMedia: async (
-			_directPath: string,
-			_mediaKey: Uint8Array,
-			_fileSha256: Uint8Array,
-			_fileEncSha256: Uint8Array,
-			_fileLength: number,
-			mediaType: string
-		) => {
-			downloadedTypes.push(mediaType)
-			return opts?.onDownload?.(mediaType) ?? (mediaType === 'audio' ? audioBytes : stickerBytes)
-		},
-		downloadMediaStream: (
-			_directPath: string,
-			_mediaKey: Uint8Array,
-			_fileSha256: Uint8Array,
-			_fileEncSha256: Uint8Array,
-			_fileLength: number,
-			mediaType: string
-		) => {
-			downloadedTypes.push(mediaType)
-			const payload = opts?.onDownload?.(mediaType) ?? (mediaType === 'audio' ? audioBytes : stickerBytes)
-			return new ReadableStream({
+		downloadMedia: async (_p: string, _k: Uint8Array, _s: Uint8Array, _e: Uint8Array, _l: number, mediaType: string) =>
+			downloadedPayload(mediaType),
+		downloadMediaStream: (_p: string, _k: Uint8Array, _s: Uint8Array, _e: Uint8Array, _l: number, mediaType: string) =>
+			new ReadableStream({
 				start(controller) {
-					controller.enqueue(payload)
+					controller.enqueue(downloadedPayload(mediaType))
 					controller.close()
 				}
-			})
-		},
+			}),
 		relayMessageBytesWithOptions: async (_jid: string, bytes: Uint8Array, messageId: string) => {
 			relayed.push(bytes)
 			return messageId
 		}
 	} as unknown as WasmWhatsAppClient
 
-	const logger = {
-		level: 'silent',
-		child: () => logger,
-		trace: () => undefined,
-		debug: () => undefined,
-		info: () => undefined,
-		warn: () => undefined,
-		error: () => undefined
-	}
-
+	const noop = () => undefined
+	const logger = { level: 'silent', child: () => logger, trace: noop, debug: noop, info: noop, warn: noop, error: noop }
 	const ctx = {
 		ev: Object.assign(new EventEmitter(), {
 			createBufferedFunction: <Args extends unknown[], Result>(work: (...args: Args) => Promise<Result>) => work
@@ -205,36 +182,21 @@ describe('audio sticker high-level support', () => {
 			audioStickerMessage: {
 				message: {
 					stickerMessage: {
-						url: 'https://mmg.whatsapp.net/d/f/sticker.enc',
-						directPath: '/v/t62.sticker/123',
-						mediaKey: new Uint8Array(32).fill(1),
-						fileSha256: new Uint8Array(32).fill(2),
-						fileEncSha256: new Uint8Array(32).fill(3),
-						fileLength: 12,
+						...fakeUpload('sticker'),
 						mimetype: 'image/webp',
-						audioMessage: {
-							url: 'https://mmg.whatsapp.net/d/f/audio.enc',
-							directPath: '/v/t62.audio/123',
-							mediaKey: new Uint8Array(32).fill(4),
-							fileSha256: new Uint8Array(32).fill(5),
-							fileEncSha256: new Uint8Array(32).fill(6),
-							fileLength: 8,
-							mimetype: 'audio/ogg; codecs=opus',
-							seconds: 3
-						}
+						audioMessage: { ...fakeUpload('audio'), mimetype: 'audio/ogg; codecs=opus', seconds: 3 }
 					}
 				}
 			}
 		}
 		const obj = WAProto.Message.fromObject(input)
 		assert.equal(obj.audioStickerMessage?.message?.stickerMessage?.audioMessage?.seconds, 3)
-		const encoded = WAProto.Message.encode(obj).finish()
-		const decoded = WAProto.Message.decode(encoded)
+		const decoded = WAProto.Message.decode(WAProto.Message.encode(obj).finish())
 		assert.equal(decoded.audioStickerMessage?.message?.stickerMessage?.directPath, '/v/t62.sticker/123')
 		assert.equal(decoded.audioStickerMessage?.message?.stickerMessage?.audioMessage?.directPath, '/v/t62.audio/123')
 		assert.equal(decoded.audioStickerMessage?.message?.stickerMessage?.audioMessage?.seconds, 3)
 		const plain = WAProto.Message.toObject(decoded, { longs: Number })
-		assert.equal(plain.audioStickerMessage?.message?.stickerMessage?.audioMessage?.fileLength, 8)
+		assert.equal(plain.audioStickerMessage?.message?.stickerMessage?.audioMessage?.fileLength, audioBytes.length)
 	})
 
 	it('unwraps audioStickerMessage for normalizeMessageContent, extractMessageContent, assertMediaContent, download, and forward', async () => {
