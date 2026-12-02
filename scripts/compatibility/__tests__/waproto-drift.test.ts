@@ -41,8 +41,8 @@ describe('WAProto drift against upstream Baileys', () => {
 				join(loProtoDir, 'index.d.ts'),
 				'export namespace proto { interface IAccount { id?: string; requiredExtra: string } }\n'
 			)
-			const upEntry = join(sandbox, 'up', 'entry.d.ts')
-			const loEntry = join(sandbox, 'lo', 'entry.d.ts')
+			const upEntry = join(sandbox, 'up', 'entry.ts')
+			const loEntry = join(sandbox, 'lo', 'entry.ts')
 			writeFileSync(
 				upEntry,
 				'import type { proto } from "./WAProto/index.js"\nexport enum Mode { A = 0, B = 1 }\nexport declare const takeMode: (mode: Mode) => void\nexport declare const takeAccount: (account: proto.IAccount) => void\n'
@@ -52,6 +52,7 @@ describe('WAProto drift against upstream Baileys', () => {
 				'import type { proto } from "./WAProto/index.js"\nexport enum Mode { A = 0, B = 1, C = 2 }\nexport declare const takeMode: (mode: Mode) => void\nexport declare const takeAccount: (account: proto.IAccount) => void\n'
 			)
 			const report = runCompatibilityAudit({ localEntry: loEntry, upstreamEntry: upEntry, maxDepth: 4 })
+			assert.equal(report.diagnostics.length, 0, report.diagnostics.join('\n'))
 			const mismatches = new Set(report.items.filter(item => item.status === 'mismatch').map(item => item.path))
 			assert.equal(mismatches.has('takeMode'), true, [...mismatches].join(', '))
 			assert.equal(mismatches.has('takeAccount'), true, [...mismatches].join(', '))
