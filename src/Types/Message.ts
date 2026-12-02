@@ -207,6 +207,17 @@ type RequestPhoneNumber = {
 	requestPhoneNumber: boolean
 }
 
+export type StickerAudioContent =
+	| WAMediaUpload
+	| {
+			media: WAMediaUpload
+			mimetype?: string
+			seconds?: number
+			ptt?: boolean
+			waveform?: Uint8Array
+			backgroundArgb?: number
+	  }
+
 export type AnyMediaMessageContent = (
 	| ({
 			image: WAMediaUpload
@@ -235,6 +246,8 @@ export type AnyMediaMessageContent = (
 	| ({
 			sticker: WAMediaUpload
 			isAnimated?: boolean
+			/** Optional audio track to send as an audio sticker (`audioStickerMessage`). */
+			audio?: StickerAudioContent
 	  } & WithDimensions)
 	| ({
 			document: WAMediaUpload

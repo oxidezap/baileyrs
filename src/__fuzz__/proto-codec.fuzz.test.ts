@@ -49,6 +49,7 @@ const SIXTY_FOUR_BIT_KINDS: ReadonlySet<number> = new Set([PROTO_FIELD_KIND.sign
 import type { Random } from './harness/random.ts'
 import { PROTO_FIELD_FLAG, PROTO_FIELD_KIND } from '../WAProto/compatibility-schema.ts'
 import {
+	ALL_PROTO_PATHS,
 	fieldsOfPath,
 	generateProtoCase,
 	generateProtoObject,
@@ -60,6 +61,8 @@ import {
 	PROTO_PATHS,
 	type ProtoCase
 } from './generators/proto.ts'
+import { proto as localProto } from '../WAProto/runtime.ts'
+import { UPSTREAM_PROTO_BOUNDS } from './schema-wire-metadata.ts'
 
 /**
  * Rejects a candidate the shrinker invented that is not a valid case at all.
@@ -1337,6 +1340,21 @@ describe('protobuf codec differential — Rust/WASM vs protobufjs', () => {
 				}
 			}
 		})
+	})
+
+	it('resolves and round-trips whatsapp-rust additions through the local WAProto facade', () => {
+		const addedPaths = ALL_PROTO_PATHS.slice(UPSTREAM_PROTO_BOUNDS.messageCount)
+		assert.ok(addedPaths.length > 0, 'expected whatsapp-rust-only proto types to be present')
+		for (const path of addedPaths) {
+			let cursor: unknown = localProto
+			for (const segment of path.split('.')) {
+				cursor = (cursor as Record<string, unknown>)[segment]
+			}
+			const codec = cursor as { encode(m: unknown): { finish(): Uint8Array }; decode(b: Uint8Array): unknown }
+			assert.equal(typeof codec?.encode, 'function', `${path} missing localProto codec`)
+			assert.equal(typeof codec?.decode, 'function', `${path} missing localProto decode`)
+			assert.doesNotThrow(() => decodeProto(path, encodeProto(path, {})))
+		}
 	})
 })
 

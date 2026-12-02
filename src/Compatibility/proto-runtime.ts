@@ -788,7 +788,7 @@ class ProtoCompatibilityRuntime {
 			if (typeof name !== 'string' || typeof value !== 'number') throw new Error('invalid generated protobuf enum')
 			publicValue[name] = value
 			valuesByName.set(name, value)
-			namesByValue.set(value, name)
+			if (!namesByValue.has(value)) namesByValue.set(value, name)
 		}
 		return { publicValue, valuesByName, namesByValue, firstValue: (entries[1] as number | undefined) ?? 0 }
 	}
@@ -803,7 +803,10 @@ class ProtoCompatibilityRuntime {
 		// Only repeated and map fields get an own value per instance, so the
 		// constructor walks just those, in schema order, instead of every field:
 		// `Message` has 95 fields and none of them is a collection.
-		const collections = fields.filter(field => field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map))
+		const collections = fields.filter(
+			field =>
+				!(field[3] & PROTO_FIELD_FLAG.bridgeAddition) && field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map)
+		)
 		// Indexed loops: these run for every constructed instance and stay on
 		// the megamorphic path at runtime, where V8 does not elide for..of
 		// iterator allocations.
@@ -1021,6 +1024,7 @@ class ProtoCompatibilityRuntime {
 		// Without these options the pass below writes nothing; `toJSON` sets none of them.
 		if (options.arrays || options.defaults || options.objects) {
 			for (const field of fields) {
+				if (field[3] & PROTO_FIELD_FLAG.bridgeAddition) continue
 				if (field[3] & PROTO_FIELD_FLAG.repeated) {
 					if (options.arrays || options.defaults) output[field[0]] = []
 				} else if (field[3] & PROTO_FIELD_FLAG.map) {

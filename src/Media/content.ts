@@ -76,7 +76,8 @@ const getFutureProofMessage = (message: WAMessageContent | null | undefined) =>
 	message?.editedMessage ||
 	message?.associatedChildMessage ||
 	message?.groupStatusMessage ||
-	message?.groupStatusMessageV2
+	message?.groupStatusMessageV2 ||
+	message?.audioStickerMessage
 
 const extractFromTemplateMessage = (
 	msg: proto.Message.TemplateMessage.IHydratedFourRowTemplate | proto.Message.IButtonsMessage

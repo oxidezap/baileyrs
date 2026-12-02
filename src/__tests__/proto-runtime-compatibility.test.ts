@@ -20,7 +20,10 @@ interface RuntimeMessageType {
 
 const lookup = (root: unknown, path: string): unknown => {
 	let value = root
-	for (const segment of path.split('.')) value = (value as Record<string, unknown>)[segment]
+	for (const segment of path.split('.')) {
+		if (value === null || value === undefined) return undefined
+		value = (value as Record<string, unknown>)[segment]
+	}
 	return value
 }
 
@@ -35,10 +38,27 @@ const conversionOptions = [
 
 describe('generated protobuf runtime facade', () => {
 	it('matches constructor, empty-object and enum contracts across the complete pinned surface', () => {
+		let checkedUpstreamMessages = 0
 		for (const [path] of PROTO_MESSAGE_SCHEMAS) {
-			const upstream = messageType(upstreamProto, path)
+			const upstream = lookup(upstreamProto, path) as RuntimeMessageType | undefined
 			const local = messageType(localProto, path)
 			assert.equal(typeof local, 'function', path)
+			if (!upstream) {
+				for (const make of [
+					(type: RuntimeMessageType) => type.create(),
+					(type: RuntimeMessageType) => type.fromObject({})
+				]) {
+					const actual = make(local)
+					assert.equal(actual instanceof local, true, path)
+					for (const options of conversionOptions) {
+						assert.equal(typeof local.toObject(actual, options), 'object', path)
+					}
+				}
+				assert.equal(local.getTypeUrl(), `type.googleapis.com/proto.${path}`, path)
+				continue
+			}
+
+			checkedUpstreamMessages++
 			assert.equal(local.name, upstream.name, path)
 
 			for (const make of [
@@ -55,10 +75,23 @@ describe('generated protobuf runtime facade', () => {
 			}
 			assert.equal(local.getTypeUrl(), upstream.getTypeUrl(), path)
 		}
+		assert.equal(checkedUpstreamMessages >= 498, true)
 
+		let checkedUpstreamEnums = 0
 		for (const [path] of PROTO_ENUM_SCHEMAS) {
-			assert.deepEqual(lookup(localProto, path), lookup(upstreamProto, path), path)
+			const localEnum = lookup(localProto, path) as Record<string, unknown>
+			const upstreamEnum = lookup(upstreamProto, path) as Record<string, unknown> | undefined
+			assert.equal(typeof localEnum, 'object', path)
+			if (!upstreamEnum) {
+				assert.equal(Object.keys(localEnum).length > 0, true, path)
+				continue
+			}
+			checkedUpstreamEnums++
+			for (const [key, value] of Object.entries(upstreamEnum)) {
+				assert.equal(localEnum[key], value, `${path}.${key}`)
+			}
 		}
+		assert.equal(checkedUpstreamEnums >= 174, true)
 	})
 
 	it('normalizes nested messages, maps, bytes, enums, oneofs and conversion options', () => {

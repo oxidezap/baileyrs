@@ -10,6 +10,7 @@ import {
 	PROTO_SCHEMA_SOURCE,
 	type ProtoFieldSchema
 } from '../../src/WAProto/compatibility-schema.ts'
+import { UPSTREAM_PROTO_BOUNDS } from '../../src/__fuzz__/schema-wire-metadata.ts'
 import { proto as localProto, unsupportedProtoCodecs } from '../../src/WAProto/runtime.ts'
 
 interface RuntimeMessageType {
@@ -38,6 +39,7 @@ export interface ProtoRuntimeCompatibilityReport {
 		unexpectedGaps: string[]
 		resolvedKnownGaps: string[]
 	}
+	bridgeAdditions: Coverage & { gaps: string[] }
 }
 
 const KNOWN_UNSUPPORTED_CODECS = ['BotAvatarMetadata'] as const
@@ -138,7 +140,8 @@ const coverage = (matched: number, total: number): Coverage => ({ matched, total
 
 export const runProtoRuntimeCompatibilityAudit = (): ProtoRuntimeCompatibilityReport => {
 	const objectGaps: string[] = []
-	for (const [path] of PROTO_MESSAGE_SCHEMAS) {
+	for (let msgIndex = 0; msgIndex < UPSTREAM_PROTO_BOUNDS.messageCount; msgIndex++) {
+		const [path] = PROTO_MESSAGE_SCHEMAS[msgIndex]!
 		try {
 			const upstream = messageType(upstreamProto, path)
 			const local = messageType(localProto, path)
@@ -162,16 +165,36 @@ export const runProtoRuntimeCompatibilityAudit = (): ProtoRuntimeCompatibilityRe
 	}
 
 	const enumGaps: string[] = []
-	for (const [path] of PROTO_ENUM_SCHEMAS) {
-		if (!isDeepStrictEqual(lookup(localProto, path), lookup(upstreamProto, path))) enumGaps.push(path)
+	for (let enumIndex = 0; enumIndex < UPSTREAM_PROTO_BOUNDS.enumCount; enumIndex++) {
+		const [path, entries] = PROTO_ENUM_SCHEMAS[enumIndex]!
+		const upstreamMemberCount = UPSTREAM_PROTO_BOUNDS.enumMemberCounts[enumIndex] ?? entries.length / 2
+		const upstreamObj = lookup(upstreamProto, path) as Record<string, unknown> | undefined
+		const localObj = lookup(localProto, path) as Record<string, unknown> | undefined
+		if (!upstreamObj || !localObj) {
+			enumGaps.push(path)
+			continue
+		}
+		let mismatch = false
+		for (let i = 0; i < upstreamMemberCount * 2; i += 2) {
+			const name = entries[i] as string
+			const value = entries[i + 1] as number
+			if (localObj[name] !== value || upstreamObj[name] !== value) {
+				mismatch = true
+				break
+			}
+		}
+		if (mismatch) enumGaps.push(path)
 	}
 
 	const wireGaps: string[] = []
 	let fieldCount = 0
-	for (const [path, fields] of PROTO_MESSAGE_SCHEMAS) {
+	for (let msgIndex = 0; msgIndex < UPSTREAM_PROTO_BOUNDS.messageCount; msgIndex++) {
+		const [path, fields] = PROTO_MESSAGE_SCHEMAS[msgIndex]!
+		const upstreamFieldCount = UPSTREAM_PROTO_BOUNDS.messageFieldCounts[msgIndex] ?? fields.length
 		const upstream = messageType(upstreamProto, path)
 		const local = messageType(localProto, path)
-		for (const field of fields) {
+		for (let fieldIndex = 0; fieldIndex < upstreamFieldCount; fieldIndex++) {
+			const field = fields[fieldIndex]!
 			fieldCount++
 			const fixture = fixtureForField(field)
 			try {
@@ -189,24 +212,67 @@ export const runProtoRuntimeCompatibilityAudit = (): ProtoRuntimeCompatibilityRe
 		}
 	}
 
+	// Verify all whatsapp-rust additions (bridge-only messages and added fields) round-trip through localProto.
+	const bridgeAdditionGaps: string[] = []
+	let bridgeAdditionCount = 0
+	for (let msgIndex = 0; msgIndex < PROTO_MESSAGE_SCHEMAS.length; msgIndex++) {
+		const [path, fields] = PROTO_MESSAGE_SCHEMAS[msgIndex]!
+		const startField =
+			msgIndex < UPSTREAM_PROTO_BOUNDS.messageCount
+				? (UPSTREAM_PROTO_BOUNDS.messageFieldCounts[msgIndex] ?? fields.length)
+				: 0
+		if (startField >= fields.length) continue
+		const local = messageType(localProto, path)
+		for (let fieldIndex = startField; fieldIndex < fields.length; fieldIndex++) {
+			const field = fields[fieldIndex]!
+			bridgeAdditionCount++
+			const fixture = fixtureForField(field)
+			try {
+				const encoded = local.encode(local.fromObject(fixture)).finish()
+				const decoded = local.toObject(local.decode(encoded), wireOptions)
+				const expected = local.toObject(local.fromObject(fixture), wireOptions)
+				if (!isDeepStrictEqual(decoded, expected)) {
+					bridgeAdditionGaps.push(`${path}.${field[0]}`)
+				}
+			} catch {
+				bridgeAdditionGaps.push(`${path}.${field[0]}`)
+			}
+		}
+	}
+
+	const upstreamPaths = new Set(PROTO_MESSAGE_SCHEMAS.slice(0, UPSTREAM_PROTO_BOUNDS.messageCount).map(([p]) => p))
+	const upstreamUnsupportedCodecs = unsupportedProtoCodecs.filter(path => upstreamPaths.has(path))
+	const bridgeUnsupportedCodecs = unsupportedProtoCodecs.filter(path => !upstreamPaths.has(path))
+	for (const path of bridgeUnsupportedCodecs) bridgeAdditionGaps.push(`${path}.<codec>`)
+
 	const knownWireGaps = new Set(KNOWN_WIRE_GAPS)
 	const actualWireGaps = new Set(wireGaps)
 	return {
 		schemaSource: PROTO_SCHEMA_SOURCE,
 		objectContracts: {
-			...coverage(PROTO_MESSAGE_SCHEMAS.length - objectGaps.length, PROTO_MESSAGE_SCHEMAS.length),
+			...coverage(UPSTREAM_PROTO_BOUNDS.messageCount - objectGaps.length, UPSTREAM_PROTO_BOUNDS.messageCount),
 			gaps: objectGaps
 		},
-		enums: { ...coverage(PROTO_ENUM_SCHEMAS.length - enumGaps.length, PROTO_ENUM_SCHEMAS.length), gaps: enumGaps },
+		enums: {
+			...coverage(UPSTREAM_PROTO_BOUNDS.enumCount - enumGaps.length, UPSTREAM_PROTO_BOUNDS.enumCount),
+			gaps: enumGaps
+		},
 		codecTypes: {
-			...coverage(PROTO_MESSAGE_SCHEMAS.length - unsupportedProtoCodecs.length, PROTO_MESSAGE_SCHEMAS.length),
-			unsupported: unsupportedProtoCodecs
+			...coverage(
+				UPSTREAM_PROTO_BOUNDS.messageCount - upstreamUnsupportedCodecs.length,
+				UPSTREAM_PROTO_BOUNDS.messageCount
+			),
+			unsupported: upstreamUnsupportedCodecs
 		},
 		wireFields: {
 			...coverage(fieldCount - wireGaps.length, fieldCount),
 			gaps: wireGaps,
 			unexpectedGaps: wireGaps.filter(path => !knownWireGaps.has(path as (typeof KNOWN_WIRE_GAPS)[number])),
 			resolvedKnownGaps: KNOWN_WIRE_GAPS.filter(path => !actualWireGaps.has(path))
+		},
+		bridgeAdditions: {
+			...coverage(bridgeAdditionCount - bridgeAdditionGaps.length, bridgeAdditionCount),
+			gaps: bridgeAdditionGaps
 		}
 	}
 }
@@ -216,7 +282,8 @@ const reportIsStable = (report: ProtoRuntimeCompatibilityReport): boolean =>
 	report.enums.gaps.length === 0 &&
 	isDeepStrictEqual([...report.codecTypes.unsupported].toSorted(), KNOWN_UNSUPPORTED_CODECS.toSorted()) &&
 	report.wireFields.unexpectedGaps.length === 0 &&
-	report.wireFields.resolvedKnownGaps.length === 0
+	report.wireFields.resolvedKnownGaps.length === 0 &&
+	report.bridgeAdditions.gaps.length === 0
 
 const render = (report: ProtoRuntimeCompatibilityReport, details: boolean, onlyMissing: boolean): string => {
 	const lines = [
@@ -225,7 +292,8 @@ const render = (report: ProtoRuntimeCompatibilityReport, details: boolean, onlyM
 		`object contracts: ${report.objectContracts.matched}/${report.objectContracts.total} (${report.objectContracts.coverage.toFixed(2)}%)`,
 		`enum values: ${report.enums.matched}/${report.enums.total} (${report.enums.coverage.toFixed(2)}%)`,
 		`codec types: ${report.codecTypes.matched}/${report.codecTypes.total} (${report.codecTypes.coverage.toFixed(2)}%)`,
-		`wire fields: ${report.wireFields.matched}/${report.wireFields.total} (${report.wireFields.coverage.toFixed(2)}%)`
+		`wire fields: ${report.wireFields.matched}/${report.wireFields.total} (${report.wireFields.coverage.toFixed(2)}%)`,
+		`bridge additions: ${report.bridgeAdditions.matched}/${report.bridgeAdditions.total} (${report.bridgeAdditions.coverage.toFixed(2)}%)`
 	]
 	if (details || onlyMissing) {
 		if (report.codecTypes.unsupported.length)
@@ -238,6 +306,9 @@ const render = (report: ProtoRuntimeCompatibilityReport, details: boolean, onlyM
 		}
 		if (report.wireFields.resolvedKnownGaps.length) {
 			lines.push(`resolved baseline gaps: ${report.wireFields.resolvedKnownGaps.join(', ')}`)
+		}
+		if (report.bridgeAdditions.gaps.length) {
+			lines.push(`bridge addition gaps:\n  ${report.bridgeAdditions.gaps.join('\n  ')}`)
 		}
 	}
 	return `${lines.join('\n')}\n`

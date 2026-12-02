@@ -28,7 +28,8 @@ import { equivalent, normalise, omitsKeysOnly } from './harness/compare.ts'
 import { undoRenames, type Divergence } from './harness/divergence.ts'
 import { fuzz } from './harness/runner.ts'
 import { relayedBytes } from './harness/send-path.ts'
-import { generateProtoObject, textFieldPredicate } from './generators/proto.ts'
+import { PROTO_FIELD_FLAG } from '../WAProto/compatibility-schema.ts'
+import { allFieldsOfPath, fieldsOfPath, generateProtoObject, textFieldPredicate } from './generators/proto.ts'
 import { generateJid } from './generators/jid.ts'
 import type { Random } from './harness/random.ts'
 
@@ -355,6 +356,13 @@ describe('send-path wire fidelity on generated messages', () => {
 					}
 				}
 
+				const addedCollectionDefaults = new Set(
+					allFieldsOfPath('WebMessageInfo')
+						.slice(fieldsOfPath('WebMessageInfo').length)
+						.filter(field => (field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map)) !== 0)
+						.map(field => field[0])
+				)
+
 				const strip = (built: unknown): unknown => {
 					let record: Record<string, unknown>
 					try {
@@ -364,7 +372,11 @@ describe('send-path wire fidelity on generated messages', () => {
 						// runner over; compare what can be read instead.
 						record = { ...(built as Record<string, unknown>) }
 					}
-					// Nothing is stripped. `messageTimestamp` looked like a clock read and
+					for (const key of addedCollectionDefaults) {
+						const val = record[key]
+						if (Array.isArray(val) && val.length === 0) delete record[key]
+					}
+					// Nothing else is stripped. `messageTimestamp` looked like a clock read and
 					// was deleted, but both calls are given the same fixed `timestamp`
 					// option and both honour it — measured, both return 1700000000.
 					// Dropping it meant a builder that ignored, rounded or re-derived the

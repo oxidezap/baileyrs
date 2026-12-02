@@ -130,7 +130,7 @@ export const makeMessageMethodsCore = (
 					}
 				}
 
-				const msgBytes = encode('Message', msg as Record<string, unknown>)
+				const msgBytes = encode('Message', (fullMsg.message ?? msg) as Record<string, unknown>)
 				// The with-options sends are the same core send as the plain ones, with
 				// the stanza id supplied by the caller instead of drawn by the engine.
 				// The id resolves through the same place `relayMessage` resolves it.

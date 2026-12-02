@@ -21,6 +21,7 @@ import type {
 	MessageGenerationOptionsFromContent,
 	MessageUserReceipt,
 	MessageWithContextInfo,
+	StickerAudioContent,
 	WAMediaUpload,
 	WAMessage,
 	WAMessageContent,
@@ -136,10 +137,56 @@ const assertColor = (color: number | string): number => {
 	return parseInt(hex, 16)
 }
 
+const isStickerAudioOptions = (audio: StickerAudioContent): audio is Exclude<StickerAudioContent, WAMediaUpload> =>
+	typeof audio === 'object' && audio !== null && !BufferRuntime.isBuffer(audio) && 'media' in audio
+
+const normalizeStickerAudioUpload = (
+	audio: StickerAudioContent
+): Extract<AnyMediaMessageContent, { audio: WAMediaUpload }> => {
+	if (isStickerAudioOptions(audio)) {
+		const { media, ...rest } = audio
+		return { audio: media, ...rest }
+	}
+	return { audio }
+}
+
 export const prepareWAMessageMedia = async (
 	message: AnyMediaMessageContent,
 	options: MessageContentGenerationOptions
-) => {
+): Promise<proto.Message> => {
+	if (
+		'sticker' in message &&
+		message.sticker !== undefined &&
+		message.sticker !== null &&
+		'audio' in message &&
+		message.audio !== undefined &&
+		message.audio !== null
+	) {
+		const { audio, ...stickerInput } = message
+		const audioOptions = options.mediaTypeOverride ? { ...options, mediaTypeOverride: undefined } : options
+		const [stickerObj, audioObj] = await Promise.all([
+			prepareSingleWAMessageMedia(stickerInput as AnyMediaMessageContent, options),
+			prepareSingleWAMessageMedia(normalizeStickerAudioUpload(audio), audioOptions)
+		])
+		if (stickerObj.stickerMessage && audioObj.audioMessage) {
+			stickerObj.stickerMessage.audioMessage = audioObj.audioMessage
+		}
+		return WAProto.Message.fromObject({
+			audioStickerMessage: {
+				message: {
+					stickerMessage: stickerObj.stickerMessage
+				}
+			}
+		})
+	}
+
+	return prepareSingleWAMessageMedia(message, options)
+}
+
+const prepareSingleWAMessageMedia = async (
+	message: AnyMediaMessageContent,
+	options: MessageContentGenerationOptions
+): Promise<proto.Message> => {
 	const logger = options.logger
 
 	let mediaType: (typeof MEDIA_KEYS)[number] | undefined
@@ -159,6 +206,9 @@ export const prepareWAMessageMedia = async (
 		media: messageRecord[mediaType] as WAMediaUpload
 	}
 	delete (uploadData as Record<string, unknown>)[mediaType]
+	if (mediaType === 'sticker') {
+		delete (uploadData as Record<string, unknown>).audio
+	}
 	// check if cacheable + generate cache key
 	const cacheableKey =
 		typeof uploadData.media === 'object' &&
@@ -379,6 +429,10 @@ export const generateForwardMessageContent = (message: WAMessage, forceForward?:
 		content[key] = { ...nested, contextInfo } as never
 	} else {
 		nested!.contextInfo = contextInfo
+	}
+
+	if (content.stickerMessage?.audioMessage || message.message?.audioStickerMessage) {
+		return { audioStickerMessage: { message: content } }
 	}
 
 	return content
@@ -672,8 +726,9 @@ export const generateWAMessageContent = async (
 		(hasOptionalProperty(message, 'mentions') && message.mentions?.length) ||
 		(hasOptionalProperty(message, 'mentionAll') && message.mentionAll)
 	) {
-		const messageType = Object.keys(m)[0]! as Extract<keyof proto.IMessage, MessageWithContextInfo>
-		const key = m[messageType]
+		const targetContainer = m.audioStickerMessage?.message ?? m
+		const messageType = Object.keys(targetContainer)[0]! as Extract<keyof proto.IMessage, MessageWithContextInfo>
+		const key = targetContainer[messageType]
 		// `contextInfo` is declared by the proto schema but isn't an own
 		// property on freshly-built messages — create-if-absent, then merge.
 		if (key && typeof key === 'object') {
@@ -701,8 +756,9 @@ export const generateWAMessageContent = async (
 	}
 
 	if (hasOptionalProperty(message, 'contextInfo') && !!message.contextInfo) {
-		const messageType = Object.keys(m)[0]! as Extract<keyof proto.IMessage, MessageWithContextInfo>
-		const key = m[messageType]
+		const targetContainer = m.audioStickerMessage?.message ?? m
+		const messageType = Object.keys(targetContainer)[0]! as Extract<keyof proto.IMessage, MessageWithContextInfo>
+		const key = targetContainer[messageType]
 		if (key) {
 			key.contextInfo = key.contextInfo ? Object.assign(key.contextInfo, message.contextInfo) : message.contextInfo
 		}
@@ -881,7 +937,8 @@ const getFutureProofMessage = (message: WAMessageContent | null | undefined) =>
 	message?.editedMessage ||
 	message?.associatedChildMessage ||
 	message?.groupStatusMessage ||
-	message?.groupStatusMessageV2
+	message?.groupStatusMessageV2 ||
+	message?.audioStickerMessage
 
 const extractFromTemplateMessage = (
 	msg: proto.Message.TemplateMessage.IHydratedFourRowTemplate | proto.Message.IButtonsMessage

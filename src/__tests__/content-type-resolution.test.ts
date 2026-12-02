@@ -24,7 +24,9 @@ const NON_CONTENT_FIELDS = [
 	'messageHistoryBundle',
 	'eventCoverImage',
 	'statusAddYours',
-	'messageHistoryNotice'
+	'messageHistoryNotice',
+	'groupRootKeyShare',
+	'statusLinkPreviewMetadata'
 ]
 
 const MESSAGE_FIELDS = PROTO_MESSAGE_SCHEMAS.find(([path]) => path === 'Message')![1].map(field => field[0])
