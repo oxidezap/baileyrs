@@ -12,6 +12,7 @@
 
 import type { WAMessageContent } from '../Types/index.ts'
 import type { proto } from '../WAProto/runtime.ts'
+import { PROTO_FIELD_FLAG, PROTO_FIELD_KIND, PROTO_MESSAGE_SCHEMAS } from '../WAProto/compatibility-schema.ts'
 
 /**
  * The content keys that carry almost every message on a live socket, settled by
@@ -67,17 +68,65 @@ export const getContentType = (content: proto.IMessage | undefined) => {
 	return undefined
 }
 
-const getFutureProofMessage = (message: WAMessageContent | null | undefined) =>
-	message?.ephemeralMessage ||
-	message?.viewOnceMessage ||
-	message?.documentWithCaptionMessage ||
-	message?.viewOnceMessageV2 ||
-	message?.viewOnceMessageV2Extension ||
-	message?.editedMessage ||
-	message?.associatedChildMessage ||
-	message?.groupStatusMessage ||
-	message?.groupStatusMessageV2 ||
-	message?.audioStickerMessage
+const isBaselineFutureProofField = (key: string): boolean => {
+	switch (key) {
+		case 'ephemeralMessage':
+		case 'viewOnceMessage':
+		case 'documentWithCaptionMessage':
+		case 'viewOnceMessageV2':
+		case 'viewOnceMessageV2Extension':
+		case 'editedMessage':
+		case 'associatedChildMessage':
+		case 'groupStatusMessage':
+		case 'groupStatusMessageV2':
+			return true
+		default:
+			return false
+	}
+}
+
+let futureProofFields: ReadonlySet<string> | undefined
+
+/**
+ * FutureProofMessage wrapper fields derived from the generated schema:
+ * Baileys' baseline wrappers plus every `whatsapp-rust` FutureProofMessage addition.
+ */
+const getFutureProofFields = (): ReadonlySet<string> => {
+	if (futureProofFields) {
+		return futureProofFields
+	}
+	const fpSchemaId = PROTO_MESSAGE_SCHEMAS.findIndex(([path]) => path === 'Message.FutureProofMessage')
+	const messageFields = PROTO_MESSAGE_SCHEMAS.find(([path]) => path === 'Message')?.[1] ?? []
+	futureProofFields = new Set(
+		messageFields
+			.filter(
+				([name, kind, ref, flags]) =>
+					kind === PROTO_FIELD_KIND.message &&
+					ref === fpSchemaId &&
+					((flags & PROTO_FIELD_FLAG.bridgeAddition) !== 0 || isBaselineFutureProofField(name))
+			)
+			.map(([name]) => name)
+	)
+	return futureProofFields
+}
+
+const getFutureProofMessage = (message: WAMessageContent | null | undefined) => {
+	if (!message) {
+		return undefined
+	}
+	const wrappers = getFutureProofFields()
+	const keys = Object.keys(message)
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i]!
+		if (wrappers.has(key)) {
+			const wrapper = (message as Record<string, proto.Message.IFutureProofMessage | null | undefined>)[key]
+			if (wrapper && (isBaselineFutureProofField(key) || wrapper.message)) {
+				return wrapper
+			}
+		}
+	}
+	return undefined
+}
 
 const extractFromTemplateMessage = (
 	msg: proto.Message.TemplateMessage.IHydratedFourRowTemplate | proto.Message.IButtonsMessage

@@ -264,4 +264,22 @@ describe('audio sticker high-level support', () => {
 		assert.ok(forwarded.audioStickerMessage?.message?.stickerMessage?.audioMessage)
 		assert.equal(forwarded.audioStickerMessage?.message?.stickerMessage?.contextInfo?.isForwarded, true)
 	})
+
+	it('auto-unwraps FutureProofMessage wrappers derived from the schema', () => {
+		const nested = {
+			ephemeralMessage: {
+				message: {
+					spoilerMessage: {
+						message: {
+							acp2SettingMessage: {
+								message: { conversation: 'unwrapped' }
+							}
+						}
+					}
+				}
+			}
+		}
+		assert.deepEqual(normalizeMessageContent(nested), { conversation: 'unwrapped' })
+		assert.deepEqual(extractMessageContent(nested), { conversation: 'unwrapped' })
+	})
 })

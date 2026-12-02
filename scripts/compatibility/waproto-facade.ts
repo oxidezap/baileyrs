@@ -346,7 +346,7 @@ const renderInterfaceField = (
 
 const renderMessageBlock = (
 	msg: BridgeMessage,
-	nestedChildren: Map<string, string[]>,
+	renderChildren: (nsPath: string, depth: number) => string[],
 	bridge: BridgeSurface,
 	depth: number
 ): string => {
@@ -356,35 +356,27 @@ const renderMessageBlock = (
 	const qualifiedIface = msg.namespacePath ? `proto.${msg.namespacePath}.${ifaceName}` : `proto.${ifaceName}`
 	const qualifiedClass = msg.namespacePath ? `proto.${msg.namespacePath}.${msg.name}` : `proto.${msg.name}`
 
-	const lines: string[] = []
-	lines.push(`${indent}interface ${ifaceName} {`)
-	for (const field of msg.fields) {
-		lines.push(renderInterfaceField(field, bridge, innerIndent, false))
-	}
-	lines.push(`${indent}}`)
-	lines.push('')
-	lines.push(`${indent}class ${msg.name} implements ${ifaceName} {`)
-	lines.push(`${innerIndent}constructor(p?: ${qualifiedIface});`)
-	for (const field of msg.fields) {
-		lines.push(renderInterfaceField(field, bridge, innerIndent, true))
-	}
-	lines.push(`${innerIndent}public static create(properties?: ${qualifiedIface}): ${qualifiedClass};`)
-	lines.push(`${innerIndent}public static encode(m: ${qualifiedIface}, w?: $protobuf.Writer): $protobuf.Writer;`)
-	lines.push(`${innerIndent}public static decode(r: ($protobuf.Reader|Uint8Array), l?: number): ${qualifiedClass};`)
-	lines.push(`${innerIndent}public static fromObject(d: { [k: string]: any }): ${qualifiedClass};`)
-	lines.push(
-		`${innerIndent}public static toObject(m: ${qualifiedClass}, o?: $protobuf.IConversionOptions): { [k: string]: any };`
-	)
-	lines.push(`${innerIndent}public toJSON(): { [k: string]: any };`)
-	lines.push(`${innerIndent}public static getTypeUrl(typeUrlPrefix?: string): string;`)
-	lines.push(`${indent}}`)
+	const lines: string[] = [
+		`${indent}interface ${ifaceName} {`,
+		...msg.fields.map(field => renderInterfaceField(field, bridge, innerIndent, false)),
+		`${indent}}`,
+		'',
+		`${indent}class ${msg.name} implements ${ifaceName} {`,
+		`${innerIndent}constructor(p?: ${qualifiedIface});`,
+		...msg.fields.map(field => renderInterfaceField(field, bridge, innerIndent, true)),
+		`${innerIndent}public static create(properties?: ${qualifiedIface}): ${qualifiedClass};`,
+		`${innerIndent}public static encode(m: ${qualifiedIface}, w?: $protobuf.Writer): $protobuf.Writer;`,
+		`${innerIndent}public static decode(r: ($protobuf.Reader|Uint8Array), l?: number): ${qualifiedClass};`,
+		`${innerIndent}public static fromObject(d: { [k: string]: any }): ${qualifiedClass};`,
+		`${innerIndent}public static toObject(m: ${qualifiedClass}, o?: $protobuf.IConversionOptions): { [k: string]: any };`,
+		`${innerIndent}public toJSON(): { [k: string]: any };`,
+		`${innerIndent}public static getTypeUrl(typeUrlPrefix?: string): string;`,
+		`${indent}}`
+	]
 
-	const children = nestedChildren.get(msg.path)
-	if (children?.length) {
-		lines.push('')
-		lines.push(`${indent}namespace ${msg.name} {`)
-		lines.push(...children)
-		lines.push(`${indent}}`)
+	const children = renderChildren(msg.path, depth + 1)
+	if (children.length) {
+		lines.push('', `${indent}namespace ${msg.name} {`, ...children, `${indent}}`)
 	}
 	return lines.join('\n')
 }
@@ -518,69 +510,47 @@ const generatedContents = (bridge: BridgeSurface): string => {
 		addEdit(classInsertPos, `${classLines}\n`)
 	}
 
-	// 2. Collect bridge-only enums and messages, grouped by nearest existing ancestor namespace/class.
-	const isInUpstream = (nsPath: string, typePath: string, kind: 'enum' | 'message'): boolean => {
-		const container = containers.get(nsPath)
-		if (!container) return false
-		return kind === 'enum' ? container.enums.has(typePath) : container.classes.has(typePath)
-	}
-
+	// 2. Render bridge-only enums and messages into their nearest existing upstream container/class.
 	const newMessagesByParent = new Map<string, BridgeMessage[]>()
 	const newEnumsByParent = new Map<string, BridgeEnum[]>()
-
-	for (const [path, bridgeMsg] of [...bridge.messages.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
-		if (isInUpstream(bridgeMsg.namespacePath, path, 'message')) continue
-		const list = newMessagesByParent.get(bridgeMsg.namespacePath) ?? []
-		list.push(bridgeMsg)
-		newMessagesByParent.set(bridgeMsg.namespacePath, list)
+	const groupByParent = <T extends { namespacePath: string }>(
+		entries: Iterable<[string, T]>,
+		target: Map<string, T[]>,
+		hasUpstream: (container: UpstreamContainer, path: string) => boolean
+	) => {
+		for (const [path, item] of [...entries].toSorted(([a], [b]) => a.localeCompare(b))) {
+			const container = containers.get(item.namespacePath)
+			if (container && hasUpstream(container, path)) continue
+			const list = target.get(item.namespacePath) ?? []
+			list.push(item)
+			target.set(item.namespacePath, list)
+		}
 	}
-	for (const [path, bridgeEnum] of [...bridge.enums.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
-		if (isInUpstream(bridgeEnum.namespacePath, path, 'enum')) continue
-		const list = newEnumsByParent.get(bridgeEnum.namespacePath) ?? []
-		list.push(bridgeEnum)
-		newEnumsByParent.set(bridgeEnum.namespacePath, list)
-	}
+	groupByParent(bridge.messages.entries(), newMessagesByParent, (c, p) => c.classes.has(p))
+	groupByParent(bridge.enums.entries(), newEnumsByParent, (c, p) => c.enums.has(p))
 
-	// Render nested children belonging to brand-new messages (bottom-up by namespace depth).
-	const depthOf = (nsPath: string): number => (nsPath ? nsPath.split('.').length : 0)
-	const renderedChildrenByNewMsg = new Map<string, string[]>()
-	const allNewNamespaces = new Set([...newMessagesByParent.keys(), ...newEnumsByParent.keys()])
-	const sortedNewNamespaces = [...allNewNamespaces].toSorted((a, b) => depthOf(b) - depthOf(a) || a.localeCompare(b))
+	const renderChildren = (nsPath: string, depth: number): string[] => [
+		...(newEnumsByParent.get(nsPath) ?? []).map(e => renderEnumBlock(e, depth)),
+		...(newMessagesByParent.get(nsPath) ?? []).map(m => renderMessageBlock(m, renderChildren, bridge, depth))
+	]
 
-	for (const nsPath of sortedNewNamespaces) {
+	for (const nsPath of new Set([...newMessagesByParent.keys(), ...newEnumsByParent.keys()])) {
+		const parentNs = nsPath.split('.').slice(0, -1).join('.')
 		const existingContainer = containers.get(nsPath)
+		const upstreamParentClass =
+			existingContainer?.blockEnd === undefined && nsPath ? containers.get(parentNs)?.classes.get(nsPath) : undefined
+		if (existingContainer?.blockEnd === undefined && !upstreamParentClass) continue
 		const depth = nsPath ? nsPath.split('.').length + 1 : 1
-		const blocks: string[] = []
-		for (const enumDef of newEnumsByParent.get(nsPath) ?? []) {
-			blocks.push(renderEnumBlock(enumDef, depth))
-		}
-		for (const msgDef of newMessagesByParent.get(nsPath) ?? []) {
-			blocks.push(renderMessageBlock(msgDef, renderedChildrenByNewMsg, bridge, depth))
-		}
+		const blocks = renderChildren(nsPath, depth)
 		if (!blocks.length) continue
-
+		const indent = '    '.repeat(depth - 1)
 		if (existingContainer?.blockEnd !== undefined) {
-			addEdit(existingContainer.blockEnd, `\n${blocks.join('\n\n')}\n${'    '.repeat(depth - 1)}`)
-		} else if (nsPath) {
-			// Namespace belongs to an existing upstream class that had no `namespace` block yet, or a new message.
-			if (
-				bridge.messages.has(nsPath) &&
-				!containers.get(nsPath.split('.').slice(0, -1).join('.'))?.classes.has(nsPath)
-			) {
-				renderedChildrenByNewMsg.set(nsPath, blocks)
-			} else {
-				const parentNs = nsPath.split('.').slice(0, -1).join('.')
-				const parentClass = containers.get(parentNs)?.classes.get(nsPath)
-				if (parentClass) {
-					const indent = '    '.repeat(depth - 1)
-					addEdit(
-						parentClass.getEnd(),
-						`\n\n${indent}namespace ${nsPath.split('.').at(-1)!} {\n${blocks.join('\n\n')}\n${indent}}`
-					)
-				} else {
-					renderedChildrenByNewMsg.set(nsPath, blocks)
-				}
-			}
+			addEdit(existingContainer.blockEnd, `\n${blocks.join('\n\n')}\n${indent}`)
+		} else if (upstreamParentClass) {
+			addEdit(
+				upstreamParentClass.getEnd(),
+				`\n\n${indent}namespace ${nsPath.split('.').at(-1)!} {\n${blocks.join('\n\n')}\n${indent}}`
+			)
 		}
 	}
 
