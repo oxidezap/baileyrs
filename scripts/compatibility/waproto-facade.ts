@@ -767,6 +767,16 @@ const generatedSchemaContents = (bridge: BridgeSurface): { schemaContents: strin
 		])
 	}
 
+	const futureProofId = messageIds.get('Message.FutureProofMessage')
+	const messageFields = messageSchemas[messageIds.get('Message')!]?.[1]
+	if (futureProofId === undefined || messageFields === undefined) {
+		throw new Error('Missing WAProto Message or Message.FutureProofMessage')
+	}
+	const futureProofFields = messageFields.filter(([, kind, ref]) => kind === FIELD_KIND.message && ref === futureProofId)
+	const bridgeFutureProofFields = futureProofFields
+		.filter(([, , , flags]) => flags & FIELD_FLAG.bridgeAddition)
+		.map(([name]) => name)
+
 	const upstreamEnumMemberCounts: number[] = []
 	const enumSchemas: Array<[string, Array<string | number>]> = upstreamEnums.map(enumType => {
 		const path = schemaPath(enumType)
@@ -856,6 +866,8 @@ const generatedSchemaContents = (bridge: BridgeSurface): { schemaContents: strin
 		`export type ProtoEnumSchema = readonly [path: string, entries: readonly (string | number)[]]\n` +
 		`export const PROTO_FIELD_KIND = ${JSON.stringify(FIELD_KIND)} as const\n` +
 		`export const PROTO_FIELD_FLAG = ${JSON.stringify(FIELD_FLAG)} as const\n` +
+		`export const MESSAGE_FUTURE_PROOF_FIELDS = ${JSON.stringify(futureProofFields.map(([name]) => name))} as const\n` +
+		`export const BRIDGE_FUTURE_PROOF_FIELDS = ${JSON.stringify(bridgeFutureProofFields)} as const\n` +
 		`export const PROTO_SCHEMA_SOURCE = '${source}'\n` +
 		`const decodeMessages = (data: string): readonly ProtoMessageSchema[] =>\n` +
 		`\tdata.split(';').map(row => {\n` +

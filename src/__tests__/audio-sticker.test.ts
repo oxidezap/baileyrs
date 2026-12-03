@@ -257,6 +257,16 @@ describe('audio sticker high-level support', () => {
 		assert.deepEqual(normalizeMessageContent(content), { conversation: 'keep' })
 	})
 
+	it('unwraps non-enumerable fields and fields on custom prototypes', () => {
+		const message = { conversation: 'wrapped' }
+		const envelope = { conversation: 'outer' }
+		Object.defineProperty(envelope, 'audioStickerMessage', { value: { message } })
+		assert.equal(normalizeMessageContent(envelope), message)
+		const inherited = {}
+		Object.setPrototypeOf(inherited, envelope)
+		assert.equal(normalizeMessageContent(inherited), message)
+	})
+
 	it('refreshes directPath on both stickerMessage and audioMessage in updateMediaMessage', async () => {
 		const { ctx, client } = makeMockClient()
 		const built = await prepareWAMessageMedia({ sticker: stickerBytes, audio: audioBytes }, { waClient: client })

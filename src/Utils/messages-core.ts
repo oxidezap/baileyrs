@@ -765,9 +765,9 @@ export const generateWAMessageFromContent = (
 	message: WAMessageContent,
 	options: MessageGenerationOptionsFromContent & RuntimeLongOptions
 ) => {
-	const innerMessage = normalizeMessageContent(message)!
 	const timestamp = unixTimestampSeconds(options.timestamp)
-	const { quoted, userJid } = options
+	const { quoted, ephemeralExpiration, userJid } = options
+	const innerMessage = quoted || ephemeralExpiration ? normalizeMessageContent(message)! : message
 	// Only the quote and ephemeral branches read the content key, and a plain
 	// send takes neither, so resolve it on demand instead of on every send.
 	let key: Exclude<keyof proto.IMessage, 'conversation'> | undefined
@@ -809,7 +809,7 @@ export const generateWAMessageFromContent = (
 
 	if (
 		// if we want to send a disappearing message
-		!!options?.ephemeralExpiration &&
+		!!ephemeralExpiration &&
 		// newsletters don't support ephemeral messages
 		!isJidNewsletter(jid)
 	) {
@@ -820,7 +820,7 @@ export const generateWAMessageFromContent = (
 			/* @ts-ignore */
 			innerMessage[contentKey].contextInfo = {
 				...((innerMessage[contentKey] as Record<string, unknown>).contextInfo as Record<string, unknown>),
-				expiration: options.ephemeralExpiration || WA_DEFAULT_EPHEMERAL
+				expiration: ephemeralExpiration || WA_DEFAULT_EPHEMERAL
 				//ephemeralSettingTimestamp: options.ephemeralOptions.eph_setting_ts?.toString()
 			}
 		}

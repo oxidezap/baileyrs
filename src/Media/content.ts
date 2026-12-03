@@ -12,7 +12,7 @@
 
 import type { WAMessageContent } from '../Types/index.ts'
 import type { proto } from '../WAProto/runtime.ts'
-import { PROTO_FIELD_FLAG, PROTO_FIELD_KIND, PROTO_MESSAGE_SCHEMAS } from '../WAProto/compatibility-schema.ts'
+import { BRIDGE_FUTURE_PROOF_FIELDS, MESSAGE_FUTURE_PROOF_FIELDS } from '../WAProto/compatibility-schema.ts'
 
 /**
  * The content keys that carry almost every message on a live socket, settled by
@@ -68,50 +68,36 @@ export const getContentType = (content: proto.IMessage | undefined) => {
 	return undefined
 }
 
-/** Baileys' 9 baseline FutureProofMessage wrappers in exact upstream precedence order (preserves differential fuzz parity). */
-const BASELINE_FP_FIELDS: readonly (keyof WAMessageContent)[] = [
-	'ephemeralMessage',
-	'viewOnceMessage',
-	'documentWithCaptionMessage',
-	'viewOnceMessageV2',
-	'viewOnceMessageV2Extension',
-	'editedMessage',
-	'associatedChildMessage',
-	'groupStatusMessage',
-	'groupStatusMessageV2'
-]
+const futureProofFields = new Set<string>(MESSAGE_FUTURE_PROOF_FIELDS)
 
-let bridgeFpFields: readonly string[] | undefined
-
-/** Additional `whatsapp-rust` FutureProofMessage wrapper fields on `Message`, derived once from the generated schema. */
-const getBridgeFpFields = (): readonly string[] => {
-	if (bridgeFpFields) {
-		return bridgeFpFields
+const hasOwnFutureProofField = (message: WAMessageContent) => {
+	const keys = Object.getOwnPropertyNames(message)
+	for (let i = 0; i < keys.length; i++) {
+		if (futureProofFields.has(keys[i]!)) return true
 	}
-	const fpSchemaId = PROTO_MESSAGE_SCHEMAS.findIndex(([path]) => path === 'Message.FutureProofMessage')
-	const messageFields = PROTO_MESSAGE_SCHEMAS.find(([path]) => path === 'Message')?.[1] ?? []
-	bridgeFpFields = messageFields
-		.filter(
-			([, kind, ref, flags]) =>
-				kind === PROTO_FIELD_KIND.message && ref === fpSchemaId && (flags & PROTO_FIELD_FLAG.bridgeAddition) !== 0
-		)
-		.map(([name]) => name)
-	return bridgeFpFields
+	return false
 }
 
 const getFutureProofMessage = (message: WAMessageContent | null | undefined) => {
-	if (!message) {
+	// Plain messages carry their fields directly. Keep property lookup for custom prototypes.
+	if (!message || (Object.getPrototypeOf(message) === Object.prototype && !hasOwnFutureProofField(message))) {
 		return undefined
 	}
-	for (let i = 0; i < BASELINE_FP_FIELDS.length; i++) {
-		const wrapper = message[BASELINE_FP_FIELDS[i]!] as proto.Message.IFutureProofMessage | null | undefined
-		if (wrapper) return wrapper
-	}
-	const bridgeWrappers = getBridgeFpFields()
-	for (let i = 0; i < bridgeWrappers.length; i++) {
-		const wrapper = (message as Record<string, proto.Message.IFutureProofMessage | null | undefined>)[
-			bridgeWrappers[i]!
-		]
+
+	const baseline =
+		message.ephemeralMessage ||
+		message.viewOnceMessage ||
+		message.documentWithCaptionMessage ||
+		message.viewOnceMessageV2 ||
+		message.viewOnceMessageV2Extension ||
+		message.editedMessage ||
+		message.associatedChildMessage ||
+		message.groupStatusMessage ||
+		message.groupStatusMessageV2
+	if (baseline) return baseline
+
+	for (let i = 0; i < BRIDGE_FUTURE_PROOF_FIELDS.length; i++) {
+		const wrapper = message[BRIDGE_FUTURE_PROOF_FIELDS[i]!]
 		if (wrapper?.message) return wrapper
 	}
 	return undefined
