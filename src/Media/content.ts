@@ -15,6 +15,7 @@ import type { proto } from '../WAProto/runtime.ts'
 import {
 	BASELINE_FUTURE_PROOF_FIELDS,
 	BRIDGE_FUTURE_PROOF_FIELDS,
+	PROTO_INSTANCE_SCHEMA,
 	getOrderedFutureProofMessage
 } from '../WAProto/compatibility-schema.ts'
 
@@ -72,7 +73,7 @@ export const getContentType = (content: proto.IMessage | undefined) => {
 	return undefined
 }
 
-const { getOwnPropertyNames, getPrototypeOf } = Object
+const { getOwnPropertyNames, getPrototypeOf, hasOwn } = Object
 const objectPrototype = Object.prototype
 const wrapperFields = [...BASELINE_FUTURE_PROOF_FIELDS, ...BRIDGE_FUTURE_PROOF_FIELDS] as const
 type FutureProofField = (typeof wrapperFields)[number]
@@ -110,8 +111,9 @@ export const normalizeMessageContent = (content: WAMessageContent | null | undef
 	// set max iterations to prevent an infinite loop
 	for (let i = 0; i < 5; i++) {
 		let inner: proto.Message.IFutureProofMessage | null | undefined
-		if (getPrototypeOf(content) === objectPrototype) {
-			// Plain objects store their message fields as own properties.
+		const prototype: object | null = getPrototypeOf(content)
+		if (prototype === objectPrototype || (prototype !== null && hasOwn(prototype, PROTO_INSTANCE_SCHEMA))) {
+			// Plain objects and facade instances store message fields as own properties.
 			const keys = getOwnPropertyNames(content)
 			if (keys.length === 1) {
 				const field = keys[0] as FutureProofField
@@ -146,21 +148,9 @@ export const normalizeMessageContent = (content: WAMessageContent | null | undef
 export const extractMessageContent = (content: WAMessageContent | undefined | null): WAMessageContent | undefined => {
 	content = normalizeMessageContent(content)
 
-	if (content?.buttonsMessage) {
-		return extractFromTemplateMessage(content.buttonsMessage)
-	}
-
-	if (content?.templateMessage?.hydratedFourRowTemplate) {
-		return extractFromTemplateMessage(content?.templateMessage?.hydratedFourRowTemplate)
-	}
-
-	if (content?.templateMessage?.hydratedTemplate) {
-		return extractFromTemplateMessage(content?.templateMessage?.hydratedTemplate)
-	}
-
-	if (content?.templateMessage?.fourRowTemplate) {
-		return extractFromTemplateMessage(content?.templateMessage?.fourRowTemplate)
-	}
-
-	return content
+	const buttons = content?.buttonsMessage
+	if (buttons) return extractFromTemplateMessage(buttons)
+	const template = content?.templateMessage
+	const hydrated = template?.hydratedFourRowTemplate || template?.hydratedTemplate || template?.fourRowTemplate
+	return hydrated ? extractFromTemplateMessage(hydrated) : content
 }

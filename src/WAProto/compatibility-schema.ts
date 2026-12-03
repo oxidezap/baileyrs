@@ -6,6 +6,7 @@ export type ProtoMessageSchema = readonly [path: string, fields: readonly ProtoF
 export type ProtoEnumSchema = readonly [path: string, entries: readonly (string | number)[]]
 export const PROTO_FIELD_KIND = {"message":0,"enum":1,"string":2,"bool":3,"bytes":4,"float":5,"signed32":6,"unsigned32":7,"signed64":8,"unsigned64":9} as const
 export const PROTO_FIELD_FLAG = {"repeated":1,"map":2,"proto3Optional":4,"oneof":8,"bridgeAddition":16} as const
+export const PROTO_INSTANCE_SCHEMA = Symbol('proto compatibility schema')
 export const BASELINE_FUTURE_PROOF_FIELDS = ["ephemeralMessage","viewOnceMessage","documentWithCaptionMessage","viewOnceMessageV2","viewOnceMessageV2Extension","editedMessage","associatedChildMessage","groupStatusMessage","groupStatusMessageV2"] as const
 export const BRIDGE_FUTURE_PROOF_FIELDS = ["newsletterAdminProfileMessage","spoilerMessage","newsletterAdminProfileStatusMessage","botPlatformRegistrationSuccessMessage","newsletterScheduledMessage","acp2SettingMessage","audioStickerMessage","botGroupParticipantMessage"] as const
 export const getOrderedFutureProofMessage = (message: proto.IMessage) => {

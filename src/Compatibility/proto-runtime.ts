@@ -7,6 +7,7 @@ import {
 	PROTO_ENUM_SCHEMAS,
 	PROTO_FIELD_FLAG,
 	PROTO_FIELD_KIND,
+	PROTO_INSTANCE_SCHEMA as INSTANCE_SCHEMA,
 	PROTO_MESSAGE_SCHEMAS,
 	type ProtoFieldSchema
 } from '../WAProto/compatibility-schema.ts'
@@ -69,7 +70,6 @@ interface AppendableWriter {
 	raw?: (value: Uint8Array) => unknown
 }
 
-const INSTANCE_SCHEMA = Symbol('proto compatibility schema')
 const EMPTY_ARRAY = Object.freeze([]) as readonly unknown[]
 const EMPTY_OBJECT = Object.freeze({}) as Readonly<Record<string, never>>
 const JSON_OPTIONS = Object.freeze({ longs: String, enums: String, bytes: String, json: true })

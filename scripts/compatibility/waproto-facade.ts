@@ -890,6 +890,7 @@ const generatedSchemaContents = (bridge: BridgeSurface): { schemaContents: strin
 		`export type ProtoEnumSchema = readonly [path: string, entries: readonly (string | number)[]]\n` +
 		`export const PROTO_FIELD_KIND = ${JSON.stringify(FIELD_KIND)} as const\n` +
 		`export const PROTO_FIELD_FLAG = ${JSON.stringify(FIELD_FLAG)} as const\n` +
+		`export const PROTO_INSTANCE_SCHEMA = Symbol('proto compatibility schema')\n` +
 		`export const BASELINE_FUTURE_PROOF_FIELDS = ${JSON.stringify(baselineFutureProofFields)} as const\n` +
 		`export const BRIDGE_FUTURE_PROOF_FIELDS = ${JSON.stringify(bridgeFutureProofFields)} as const\n` +
 		orderedFutureProofLookup +
