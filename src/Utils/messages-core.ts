@@ -21,6 +21,7 @@ import type {
 	MessageGenerationOptionsFromContent,
 	MessageUserReceipt,
 	MessageWithContextInfo,
+	StickerAudioContent,
 	WAMediaUpload,
 	WAMessage,
 	WAMessageContent,
@@ -42,6 +43,7 @@ import {
 	hexEncode
 } from '../Runtime/bytes.ts'
 import { readableFromWeb } from '../Runtime/stream.ts'
+import { extractMessageContent, getContentType, normalizeMessageContent } from '../Media/content.ts'
 import type { ILogger } from './logger.ts'
 import {
 	generateThumbnail,
@@ -136,10 +138,42 @@ const assertColor = (color: number | string): number => {
 	return parseInt(hex, 16)
 }
 
+const toAudioUploadContent = (
+	audio: StickerAudioContent
+): Extract<AnyMediaMessageContent, { audio: WAMediaUpload }> => {
+	if (typeof audio === 'object' && audio !== null && !BufferRuntime.isBuffer(audio) && 'media' in audio) {
+		const { media, ...rest } = audio
+		return { audio: media, ...rest }
+	}
+	return { audio }
+}
+
 export const prepareWAMessageMedia = async (
 	message: AnyMediaMessageContent,
 	options: MessageContentGenerationOptions
-) => {
+): Promise<proto.Message> => {
+	if ('sticker' in message && message.sticker != null && 'audio' in message && message.audio != null) {
+		const { audio, ...stickerInput } = message
+		const audioOptions = options.mediaTypeOverride ? { ...options, mediaTypeOverride: undefined } : options
+		const [stickerObj, audioObj] = await Promise.all([
+			prepareSingleWAMessageMedia(stickerInput as AnyMediaMessageContent, options),
+			prepareSingleWAMessageMedia(toAudioUploadContent(audio), audioOptions)
+		])
+		if (stickerObj.stickerMessage && audioObj.audioMessage) {
+			stickerObj.stickerMessage.audioMessage = audioObj.audioMessage
+		}
+		return WAProto.Message.fromObject({
+			audioStickerMessage: { message: { stickerMessage: stickerObj.stickerMessage } }
+		})
+	}
+
+	return prepareSingleWAMessageMedia(message, options)
+}
+
+const prepareSingleWAMessageMedia = async (
+	message: AnyMediaMessageContent,
+	options: MessageContentGenerationOptions
+): Promise<proto.Message> => {
 	const logger = options.logger
 
 	let mediaType: (typeof MEDIA_KEYS)[number] | undefined
@@ -159,6 +193,9 @@ export const prepareWAMessageMedia = async (
 		media: messageRecord[mediaType] as WAMediaUpload
 	}
 	delete (uploadData as Record<string, unknown>)[mediaType]
+	if (mediaType === 'sticker') {
+		delete (uploadData as Record<string, unknown>).audio
+	}
 	// check if cacheable + generate cache key
 	const cacheableKey =
 		typeof uploadData.media === 'object' &&
@@ -281,7 +318,8 @@ async function extractBuiltInMetadata(
 		const requiresThumbnailComputation =
 			(mediaType === 'image' || mediaType === 'video') && typeof uploadData.jpegThumbnail === 'undefined'
 		const requiresDurationComputation = mediaType === 'audio' && typeof uploadData.seconds === 'undefined'
-		const requiresWaveformProcessing = mediaType === 'audio' && uploadData.ptt === true
+		const requiresWaveformProcessing =
+			mediaType === 'audio' && uploadData.ptt === true && uploadData.waveform === undefined
 		const requiresAudioBackground = options.backgroundColor && mediaType === 'audio' && uploadData.ptt === true
 
 		if (requiresThumbnailComputation) {
@@ -379,6 +417,10 @@ export const generateForwardMessageContent = (message: WAMessage, forceForward?:
 		content[key] = { ...nested, contextInfo } as never
 	} else {
 		nested!.contextInfo = contextInfo
+	}
+
+	if (content.stickerMessage?.audioMessage) {
+		return { audioStickerMessage: { message: content } }
 	}
 
 	return content
@@ -668,16 +710,23 @@ export const generateWAMessageContent = async (
 		m = { viewOnceMessage: { message: m } }
 	}
 
+	const resolveContextTarget = (): { contextInfo?: proto.IContextInfo } | undefined => {
+		const targetContainer = normalizeMessageContent(m) ?? m
+		const messageType = Object.keys(targetContainer)[0] as
+			| Extract<keyof proto.IMessage, MessageWithContextInfo>
+			| undefined
+		const target = messageType ? targetContainer[messageType] : undefined
+		return target && typeof target === 'object' ? (target as { contextInfo?: proto.IContextInfo }) : undefined
+	}
+
 	if (
 		(hasOptionalProperty(message, 'mentions') && message.mentions?.length) ||
 		(hasOptionalProperty(message, 'mentionAll') && message.mentionAll)
 	) {
-		const messageType = Object.keys(m)[0]! as Extract<keyof proto.IMessage, MessageWithContextInfo>
-		const key = m[messageType]
+		const target = resolveContextTarget()
 		// `contextInfo` is declared by the proto schema but isn't an own
 		// property on freshly-built messages — create-if-absent, then merge.
-		if (key && typeof key === 'object') {
-			const target = key as { contextInfo?: proto.IContextInfo }
+		if (target) {
 			const ci = (target.contextInfo ??= {})
 			if (message.mentions?.length) {
 				ci.mentionedJid = message.mentions
@@ -701,10 +750,11 @@ export const generateWAMessageContent = async (
 	}
 
 	if (hasOptionalProperty(message, 'contextInfo') && !!message.contextInfo) {
-		const messageType = Object.keys(m)[0]! as Extract<keyof proto.IMessage, MessageWithContextInfo>
-		const key = m[messageType]
-		if (key) {
-			key.contextInfo = key.contextInfo ? Object.assign(key.contextInfo, message.contextInfo) : message.contextInfo
+		const target = resolveContextTarget()
+		if (target) {
+			target.contextInfo = target.contextInfo
+				? Object.assign(target.contextInfo, message.contextInfo)
+				: message.contextInfo
 		}
 	}
 
@@ -716,9 +766,9 @@ export const generateWAMessageFromContent = (
 	message: WAMessageContent,
 	options: MessageGenerationOptionsFromContent & RuntimeLongOptions
 ) => {
-	const innerMessage = normalizeMessageContent(message)!
 	const timestamp = unixTimestampSeconds(options.timestamp)
-	const { quoted, userJid } = options
+	const { quoted, ephemeralExpiration, userJid } = options
+	const innerMessage = quoted || ephemeralExpiration ? normalizeMessageContent(message)! : message
 	// Only the quote and ephemeral branches read the content key, and a plain
 	// send takes neither, so resolve it on demand instead of on every send.
 	let key: Exclude<keyof proto.IMessage, 'conversation'> | undefined
@@ -760,7 +810,7 @@ export const generateWAMessageFromContent = (
 
 	if (
 		// if we want to send a disappearing message
-		!!options?.ephemeralExpiration &&
+		!!ephemeralExpiration &&
 		// newsletters don't support ephemeral messages
 		!isJidNewsletter(jid)
 	) {
@@ -771,7 +821,7 @@ export const generateWAMessageFromContent = (
 			/* @ts-ignore */
 			innerMessage[contentKey].contextInfo = {
 				...((innerMessage[contentKey] as Record<string, unknown>).contextInfo as Record<string, unknown>),
-				expiration: options.ephemeralExpiration || WA_DEFAULT_EPHEMERAL
+				expiration: ephemeralExpiration || WA_DEFAULT_EPHEMERAL
 				//ephemeralSettingTimestamp: options.ephemeralOptions.eph_setting_ts?.toString()
 			}
 		}
@@ -818,138 +868,7 @@ export const generateWAMessage = async (
 	return generateWAMessageFromContent(jid, await generateWAMessageContent(content, contentOptions), options)
 }
 
-/**
- * The content keys that carry almost every message on a live socket, settled by
- * identity before the structural predicate runs. Every name here already
- * satisfies that predicate, so this only shortcuts the substring scan; it never
- * changes which key wins.
- */
-const isCommonContentKey = (key: string) => {
-	switch (key) {
-		case 'conversation':
-		case 'extendedTextMessage':
-		case 'imageMessage':
-		case 'videoMessage':
-		case 'audioMessage':
-		case 'stickerMessage':
-		case 'documentMessage':
-		case 'reactionMessage':
-		case 'protocolMessage':
-		case 'pollCreationMessage':
-			return true
-		default:
-			return false
-	}
-}
-
-/** Get the key to access the true type of content */
-export const getContentType = (content: proto.IMessage | undefined) => {
-	if (!content) {
-		return undefined
-	}
-
-	// The answer stays positional (the first own key naming content wins), but
-	// the scan is an indexed loop with an early return instead of `Array.find`,
-	// so no closure is allocated and the common keys never reach `includes`.
-	//
-	// Deliberately still `Object.keys` and not `for..in`: a decoded
-	// `WAProto.Message` inherits a default for every field of the schema, so
-	// `for..in` would enumerate ~100 prototype keys per call (and would have to
-	// filter them back out with `hasOwn` to stay positional) where `Object.keys`
-	// yields only the handful that were actually set.
-	const keys = Object.keys(content)
-	for (let i = 0; i < keys.length; i++) {
-		const key = keys[i]!
-		if (isCommonContentKey(key)) {
-			return key as keyof typeof content
-		}
-
-		if (key.includes('Message') && key !== 'senderKeyDistributionMessage') {
-			return key as keyof typeof content
-		}
-	}
-
-	return undefined
-}
-
-const getFutureProofMessage = (message: WAMessageContent | null | undefined) =>
-	message?.ephemeralMessage ||
-	message?.viewOnceMessage ||
-	message?.documentWithCaptionMessage ||
-	message?.viewOnceMessageV2 ||
-	message?.viewOnceMessageV2Extension ||
-	message?.editedMessage ||
-	message?.associatedChildMessage ||
-	message?.groupStatusMessage ||
-	message?.groupStatusMessageV2
-
-const extractFromTemplateMessage = (
-	msg: proto.Message.TemplateMessage.IHydratedFourRowTemplate | proto.Message.IButtonsMessage
-) => {
-	if (msg.imageMessage) {
-		return { imageMessage: msg.imageMessage }
-	} else if (msg.documentMessage) {
-		return { documentMessage: msg.documentMessage }
-	} else if (msg.videoMessage) {
-		return { videoMessage: msg.videoMessage }
-	} else if (msg.locationMessage) {
-		return { locationMessage: msg.locationMessage }
-	} else {
-		return {
-			conversation: 'contentText' in msg ? msg.contentText : 'hydratedContentText' in msg ? msg.hydratedContentText : ''
-		}
-	}
-}
-
-/**
- * Normalizes ephemeral, view once messages to regular message content
- * Eg. image messages in ephemeral messages, in view once messages etc.
- * @param content
- * @returns
- */
-export const normalizeMessageContent = (content: WAMessageContent | null | undefined): WAMessageContent | undefined => {
-	if (!content) {
-		return undefined
-	}
-
-	// set max iterations to prevent an infinite loop
-	for (let i = 0; i < 5; i++) {
-		const inner = getFutureProofMessage(content)
-		if (!inner) {
-			break
-		}
-
-		content = inner.message
-	}
-
-	return content!
-}
-
-/**
- * Extract the true message content from a message
- * Eg. extracts the inner message from a disappearing message/view once message
- */
-export const extractMessageContent = (content: WAMessageContent | undefined | null): WAMessageContent | undefined => {
-	content = normalizeMessageContent(content)
-
-	if (content?.buttonsMessage) {
-		return extractFromTemplateMessage(content.buttonsMessage)
-	}
-
-	if (content?.templateMessage?.hydratedFourRowTemplate) {
-		return extractFromTemplateMessage(content?.templateMessage?.hydratedFourRowTemplate)
-	}
-
-	if (content?.templateMessage?.hydratedTemplate) {
-		return extractFromTemplateMessage(content?.templateMessage?.hydratedTemplate)
-	}
-
-	if (content?.templateMessage?.fourRowTemplate) {
-		return extractFromTemplateMessage(content?.templateMessage?.fourRowTemplate)
-	}
-
-	return content
-}
+export { extractMessageContent, getContentType, normalizeMessageContent }
 
 /**
  * Every field is optional, so upstream's `{ reuploadRequest, logger }` and this

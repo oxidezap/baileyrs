@@ -2,10 +2,12 @@ import type Long from 'long'
 import LongRuntime from '../Runtime/long.ts'
 import { BinaryReader, type Int64 } from '@oxidezap/whatsapp-rust-bridge/host'
 import { base64Decode, base64Encode, publicBytes } from '../Runtime/bytes.ts'
+import { FIELD_ALIASES } from './field-aliases.ts'
 import {
 	PROTO_ENUM_SCHEMAS,
 	PROTO_FIELD_FLAG,
 	PROTO_FIELD_KIND,
+	PROTO_INSTANCE_SCHEMA as INSTANCE_SCHEMA,
 	PROTO_MESSAGE_SCHEMAS,
 	type ProtoFieldSchema
 } from '../WAProto/compatibility-schema.ts'
@@ -68,7 +70,6 @@ interface AppendableWriter {
 	raw?: (value: Uint8Array) => unknown
 }
 
-const INSTANCE_SCHEMA = Symbol('proto compatibility schema')
 const EMPTY_ARRAY = Object.freeze([]) as readonly unknown[]
 const EMPTY_OBJECT = Object.freeze({}) as Readonly<Record<string, never>>
 const JSON_OPTIONS = Object.freeze({ longs: String, enums: String, bytes: String, json: true })
@@ -416,15 +417,6 @@ const schemaIdFor = (path: string): number | undefined => {
 	lastSchemaPath = path
 	lastSchemaId = schemaIdsByPath.get(path)
 	return lastSchemaId
-}
-
-// Bridge names stay neutral. Both sides put these at the same number and wire type,
-// so only the spelling differs.
-const FIELD_ALIASES: Readonly<Record<string, readonly [string, string]>> = {
-	'SyncActionValue.AgentAction': ['deviceID', 'deviceId'],
-	'SyncActionValue.ChatAssignmentAction': ['deviceAgentID', 'deviceAgentId'],
-	'Message.ExtendedTextMessage': ['faviconMMSMetadata', 'faviconMmsMetadata'],
-	'Message.MessageHistoryMetadata': ['oldestMessageTimestamp', 'oldestMessageTimestampInWindow']
 }
 
 // Indexed by schema id because its readers run per message.
@@ -788,7 +780,7 @@ class ProtoCompatibilityRuntime {
 			if (typeof name !== 'string' || typeof value !== 'number') throw new Error('invalid generated protobuf enum')
 			publicValue[name] = value
 			valuesByName.set(name, value)
-			namesByValue.set(value, name)
+			if (!namesByValue.has(value)) namesByValue.set(value, name)
 		}
 		return { publicValue, valuesByName, namesByValue, firstValue: (entries[1] as number | undefined) ?? 0 }
 	}
@@ -803,7 +795,10 @@ class ProtoCompatibilityRuntime {
 		// Only repeated and map fields get an own value per instance, so the
 		// constructor walks just those, in schema order, instead of every field:
 		// `Message` has 95 fields and none of them is a collection.
-		const collections = fields.filter(field => field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map))
+		const collections = fields.filter(
+			field =>
+				!(field[3] & PROTO_FIELD_FLAG.bridgeAddition) && field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map)
+		)
 		// Indexed loops: these run for every constructed instance and stay on
 		// the megamorphic path at runtime, where V8 does not elide for..of
 		// iterator allocations.
@@ -827,6 +822,35 @@ class ProtoCompatibilityRuntime {
 		Object.defineProperty(constructor.prototype, INSTANCE_SCHEMA, { value: schemaId })
 
 		for (const field of fields) {
+			if (field[3] & PROTO_FIELD_FLAG.bridgeAddition && field[3] & (PROTO_FIELD_FLAG.repeated | PROTO_FIELD_FLAG.map)) {
+				const isRepeated = (field[3] & PROTO_FIELD_FLAG.repeated) !== 0
+				Object.defineProperty(constructor.prototype, field[0], {
+					get(this: DynamicObject): unknown {
+						if (this === constructor.prototype || !Object.isExtensible(this)) {
+							return isRepeated ? EMPTY_ARRAY : EMPTY_OBJECT
+						}
+						const empty = isRepeated ? [] : {}
+						Object.defineProperty(this, field[0], {
+							value: empty,
+							writable: true,
+							enumerable: true,
+							configurable: true
+						})
+						return empty
+					},
+					set(this: DynamicObject, value: unknown): void {
+						Object.defineProperty(this, field[0], {
+							value,
+							writable: true,
+							enumerable: true,
+							configurable: true
+						})
+					},
+					enumerable: true,
+					configurable: true
+				})
+				continue
+			}
 			Object.defineProperty(constructor.prototype, field[0], {
 				value: this.prototypeDefault(field),
 				writable: true,
@@ -1021,6 +1045,7 @@ class ProtoCompatibilityRuntime {
 		// Without these options the pass below writes nothing; `toJSON` sets none of them.
 		if (options.arrays || options.defaults || options.objects) {
 			for (const field of fields) {
+				if (field[3] & PROTO_FIELD_FLAG.bridgeAddition && !hasOwnField(data, field, alias)) continue
 				if (field[3] & PROTO_FIELD_FLAG.repeated) {
 					if (options.arrays || options.defaults) output[field[0]] = []
 				} else if (field[3] & PROTO_FIELD_FLAG.map) {
@@ -1031,13 +1056,13 @@ class ProtoCompatibilityRuntime {
 			}
 		}
 
-		// Only own fields can produce output, so a message with few of them visits
-		// just those positions, in schema order, and the output is unchanged.
+		// Visit only own fields when the prototype carries no populated collections.
 		const positions = ownFieldPositions(data, this.fieldPositionsOf(schemaId), fields.length)
 		const count = positions === undefined ? fields.length : positions.length
 		// Indexed for the same reason as `fromObject`: no iterator result per field.
 		for (let n = 0; n < count; n++) {
 			const field = fields[positions === undefined ? n : positions[n]!]!
+			if (field[3] & PROTO_FIELD_FLAG.bridgeAddition && !hasOwnField(data, field, alias)) continue
 			const value = fieldValue(data, field, alias)
 			if (field[3] & PROTO_FIELD_FLAG.repeated) {
 				if (

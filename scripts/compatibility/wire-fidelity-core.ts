@@ -13,6 +13,7 @@ import {
 	type ProtoFieldSchema,
 	type ProtoMessageSchema
 } from '../../src/WAProto/compatibility-schema.ts'
+import { UPSTREAM_PROTO_BOUNDS } from '../../src/__fuzz__/schema-wire-metadata.ts'
 import { projectProtoMessage } from '../../src/Compatibility/proto-runtime.ts'
 
 /**
@@ -48,9 +49,27 @@ export interface FidelityReport {
 const messageSchemas = PROTO_MESSAGE_SCHEMAS as readonly ProtoMessageSchema[]
 const enumSchemas = PROTO_ENUM_SCHEMAS as readonly (readonly [string, readonly (string | number)[]])[]
 
+const schemaIndexByPath = new Map(messageSchemas.map((entry, index) => [entry[0], index] as const))
 const schemaByPath = new Map(messageSchemas.map(entry => [entry[0], entry] as const))
 
 const fieldsOf = (path: string): readonly ProtoFieldSchema[] => schemaByPath.get(path)?.[1] ?? []
+
+const upstreamFieldNamesOf = (path: string): ReadonlySet<string> => {
+	const index = schemaIndexByPath.get(path)
+	if (index === undefined || index >= UPSTREAM_PROTO_BOUNDS.messageCount) return new Set()
+	const limit = UPSTREAM_PROTO_BOUNDS.messageFieldCounts[index] ?? 0
+	return new Set((messageSchemas[index]?.[1] ?? []).slice(0, limit).map(field => field[0]))
+}
+
+const upstreamMessageFields = upstreamFieldNamesOf('Message')
+const upstreamContextInfoFields = upstreamFieldNamesOf('MessageContextInfo')
+
+const isUpstreamTrackedPath = (path: string): boolean => {
+	if (path.startsWith('messageContextInfo.')) {
+		return upstreamContextInfoFields.has(path.slice('messageContextInfo.'.length))
+	}
+	return upstreamMessageFields.has(path)
+}
 
 const isRepeated = (field: ProtoFieldSchema) => (field[3] & PROTO_FIELD_FLAG.repeated) !== 0
 const isMap = (field: ProtoFieldSchema) => (field[3] & PROTO_FIELD_FLAG.map) !== 0
@@ -229,11 +248,9 @@ export type WireSender = (message: Record<string, unknown>) => Promise<Uint8Arra
 export const relayedBytes: WireSender = async message => {
 	const captured: Uint8Array[] = []
 	const ctx = capturingContext(captured)
-	await makeMessageMethods(ctx).relayMessage(
-		'120363000000000000@g.us',
-		structuredClone(message) as WAProto.IMessage,
-		{ messageId: '3EB0FIDELITY000000' }
-	)
+	await makeMessageMethods(ctx).relayMessage('120363000000000000@g.us', structuredClone(message) as WAProto.IMessage, {
+		messageId: '3EB0FIDELITY000000'
+	})
 	const bytes = captured[0]
 	if (!bytes) throw new Error('the send path handed no bytes to the bridge')
 	return bytes
@@ -266,10 +283,7 @@ export const auditWireFidelity = async (
 	for (const testCase of cases) {
 		// Projected like the send path: the codec writes a field named as upstream names
 		// it only after the translation, so an untranslated reference reads as an alteration.
-		const reference = decodeProto(
-			'Message',
-			encodeProto('Message', projectProtoMessage('Message', testCase.message))
-		)
+		const reference = decodeProto('Message', encodeProto('Message', projectProtoMessage('Message', testCase.message)))
 		let sent: unknown
 		let sentBytes: Uint8Array
 		try {
@@ -295,7 +309,12 @@ export const auditWireFidelity = async (
 				continue
 			}
 			if (valueAt(sent, path) === undefined) {
-				findings.push({ label: testCase.label, path, status: 'dropped', detail: 'absent from the bytes sent to the bridge' })
+				findings.push({
+					label: testCase.label,
+					path,
+					status: 'dropped',
+					detail: 'absent from the bytes sent to the bridge'
+				})
 				continue
 			}
 			try {
@@ -304,8 +323,13 @@ export const auditWireFidelity = async (
 				findings.push({ label: testCase.label, path, status: 'altered', detail: 'value differs from a plain encode' })
 				continue
 			}
-			if (!upstreamSees(sentBytes, path)) {
-				findings.push({ label: testCase.label, path, status: 'divergent', detail: 'upstream protobufjs reads this field at another number' })
+			if (isUpstreamTrackedPath(path) && !upstreamSees(sentBytes, path)) {
+				findings.push({
+					label: testCase.label,
+					path,
+					status: 'divergent',
+					detail: 'upstream protobufjs reads this field at another number'
+				})
 				continue
 			}
 			findings.push({ label: testCase.label, path, status: 'preserved' })
@@ -334,7 +358,9 @@ export const renderFidelityReport = (report: FidelityReport, details = false): s
 	for (const finding of report.findings) {
 		if (finding.status === 'preserved') continue
 		if (finding.status === 'skipped' && !details) continue
-		lines.push(`- [${finding.status}] ${finding.label} :: ${finding.path}${finding.detail ? ` (${finding.detail})` : ''}`)
+		lines.push(
+			`- [${finding.status}] ${finding.label} :: ${finding.path}${finding.detail ? ` (${finding.detail})` : ''}`
+		)
 	}
 	return lines.join('\n')
 }

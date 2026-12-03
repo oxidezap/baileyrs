@@ -212,7 +212,8 @@ unless you retain the same `messageId`. Application traffic pacing is your respo
 - Engine-owned options such as `getMessage` and `cachedGroupMetadata` are accepted but do not override engine behavior. Socket construction warns about ignored options; see the [option catalog](src/Socket/unsupported-config.ts).
 - Undecryptable-message stubs may carry `stanzaType` independently of `messageStubParameters`.
 - Duplicate delivery suppression is temporary and in memory. For durable side effects, deduplicate with the full key: `remoteJid`, `id`, `fromMe` and `participant`.
-- The `proto` facade uses Baileys field names and translates bridge aliases in both directions without mutating inputs. See [compatibility rules](src/Compatibility/README.md).
+- The `proto` facade preserves all Baileys field names, merges additive `whatsapp-rust` protobuf fields and messages on top of that baseline, and translates bridge aliases in both directions without mutating inputs. See [compatibility rules](src/Compatibility/README.md).
+- Audio stickers can be sent via `sock.sendMessage(jid, { sticker, audio })` (accepting a `WAMediaUpload` or `{ media: WAMediaUpload, mimetype?, seconds?, ptt?, waveform?, backgroundArgb? }` via `StickerAudioContent`, e.g. `{ media: { url: 'audio.ogg' }, seconds: 3 }`), which uploads both tracks and wraps the sticker with `audioMessage` inside `audioStickerMessage`.
 - Group and community listings fetch full metadata per entry and reject on failed fetches before emitting `groups.update`.
 - `reachoutTimeLock` reports server state without imposing send policy. Unknown enforcement names are preserved; an absent `isActive` is unknown.
 - Newsletter `mute_state` controls channel-update notifications, independently of follower-activity notifications. History may omit `messageId`; `serverId` and large counters are strings. Packed live events do not carry the newsletter server ID.

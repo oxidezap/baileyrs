@@ -22,6 +22,7 @@ import {
 	type ProtoFieldSchema,
 	type ProtoMessageSchema
 } from '../../WAProto/compatibility-schema.ts'
+import { UPSTREAM_PROTO_BOUNDS } from '../schema-wire-metadata.ts'
 import type { Random } from '../harness/random.ts'
 
 const messageSchemas = PROTO_MESSAGE_SCHEMAS as readonly ProtoMessageSchema[]
@@ -29,7 +30,10 @@ const enumSchemas = PROTO_ENUM_SCHEMAS as readonly (readonly [string, readonly (
 
 const schemaIndexByPath = new Map(messageSchemas.map((entry, index) => [entry[0], index] as const))
 
-export const PROTO_PATHS: readonly string[] = messageSchemas.map(entry => entry[0])
+export const ALL_PROTO_PATHS: readonly string[] = messageSchemas.map(entry => entry[0])
+export const PROTO_PATHS: readonly string[] = messageSchemas
+	.slice(0, UPSTREAM_PROTO_BOUNDS.messageCount)
+	.map(entry => entry[0])
 
 /** Message types worth over-sampling: they carry the traffic that actually flows. */
 export const HOT_PROTO_PATHS: readonly string[] = [
@@ -53,6 +57,15 @@ export const HOT_PROTO_PATHS: readonly string[] = [
 ].filter(path => schemaIndexByPath.has(path))
 
 export const fieldsOfPath = (path: string): readonly ProtoFieldSchema[] => {
+	const index = schemaIndexByPath.get(path)
+	if (index === undefined) return []
+	const fields = messageSchemas[index]![1]
+	if (index >= UPSTREAM_PROTO_BOUNDS.messageCount) return []
+	const limit = UPSTREAM_PROTO_BOUNDS.messageFieldCounts[index]
+	return limit === undefined ? fields : fields.slice(0, limit)
+}
+
+export const allFieldsOfPath = (path: string): readonly ProtoFieldSchema[] => {
 	const index = schemaIndexByPath.get(path)
 	return index === undefined ? [] : messageSchemas[index]![1]
 }

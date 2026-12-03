@@ -49,10 +49,31 @@ type GroupParticipantExact = Assert<Exact<LocalGroupParticipant, UpstreamGroupPa
 type GroupMetadataLocalToUpstream = Assert<Assignable<LocalGroupMetadata, UpstreamGroupMetadata>>
 type GroupMetadataUpstreamToLocal = Assert<Assignable<UpstreamGroupMetadata, LocalGroupMetadata>>
 
-// The generated declaration facade must be the upstream WAProto contract even
-// though runtime codec execution remains backed by whatsapp-rust-bridge.
-type ProtoNamespaceExact = Assert<Exact<typeof localProto, typeof upstreamProto>>
-type WAMessageExact = Assert<Exact<LocalWAMessage, UpstreamWAMessage>>
+// The generated declaration facade extends the upstream WAProto contract with
+// additive whatsapp-rust messages, optional fields, and enum members while
+// preserving every upstream member and type signature for Baileys consumers
+// (full structural member parity across all 498 classes/namespaces/enums is
+// also enforced by `waproto-drift.test.ts` via `audit-core`).
+type ProtoNamespaceKeysBackwardCompat = Assert<Assignable<keyof typeof upstreamProto, keyof typeof localProto>>
+type WAMessageBackwardCompat = Assert<Assignable<UpstreamWAMessage, LocalWAMessage>>
+type ProtoCoreInterfacesBackwardCompat = Assert<
+	Assignable<
+		{
+			context: upstreamProto.IContextInfo
+			conversation: upstreamProto.IConversation
+			historySync: upstreamProto.IHistorySync
+			sticker: upstreamProto.Message.IStickerMessage
+			webMessageInfo: upstreamProto.IWebMessageInfo
+		},
+		{
+			context: localProto.IContextInfo
+			conversation: localProto.IConversation
+			historySync: localProto.IHistorySync
+			sticker: localProto.Message.IStickerMessage
+			webMessageInfo: localProto.IWebMessageInfo
+		}
+	>
+>
 
 // Wire schemas intentionally model presence, not every contextual invariant.
 // A raw payment request may omit its receiver in both public proto surfaces.
@@ -67,15 +88,15 @@ type RequirePresent<T, Keys extends keyof T> = Omit<T, Keys> & {
 type IsOptional<T, Key extends keyof T> = {} extends Pick<T, Key> ? true : false
 type LocalRawPaymentRequest = localProto.Message.IRequestPaymentMessage
 type UpstreamRawPaymentRequest = upstreamProto.Message.IRequestPaymentMessage
-type RawPaymentRequestExact = Assert<Exact<LocalRawPaymentRequest, UpstreamRawPaymentRequest>>
+type RawPaymentRequestBackwardCompat = Assert<Assignable<UpstreamRawPaymentRequest, LocalRawPaymentRequest>>
 type RawPaymentReceiverOptionalExact = Assert<
 	Exact<IsOptional<LocalRawPaymentRequest, 'requestFrom'>, IsOptional<UpstreamRawPaymentRequest, 'requestFrom'>>
 >
 type RawPaymentReceiverRemainsOptional = Assert<IsOptional<LocalRawPaymentRequest, 'requestFrom'>>
 type LocalGroupPaymentRequestWithReceiver = RequirePresent<LocalRawPaymentRequest, 'requestFrom'>
 type UpstreamGroupPaymentRequestWithReceiver = RequirePresent<UpstreamRawPaymentRequest, 'requestFrom'>
-type GroupPaymentRequestWithReceiverExact = Assert<
-	Exact<LocalGroupPaymentRequestWithReceiver, UpstreamGroupPaymentRequestWithReceiver>
+type GroupPaymentRequestWithReceiverBackwardCompat = Assert<
+	Assignable<UpstreamGroupPaymentRequestWithReceiver, LocalGroupPaymentRequestWithReceiver>
 >
 type GroupPaymentReceiverRequired = Assert<
 	IsOptional<LocalGroupPaymentRequestWithReceiver, 'requestFrom'> extends false ? true : false
@@ -140,33 +161,72 @@ type JoinRequestEventExact = Assert<Exact<LocalEventMap['group.join-request'], U
 // and the stub fields pinned below are deliberate, so a new addition still fails.
 const INTENDED_EVENT_ADDITIONS = ['app-state-sync.failed', 'labels.sublist'] as const
 // Bridge main adds a distinct sublist event; keep its extension contract exact.
-type LabelSublistEventExact = Assert<Exact<LocalEventMap['labels.sublist'], {
-	predefinedId: number
-	chatJid: string
-	change: 'upsert' | 'remove'
-	subListId?: number
-	actionTimestamp?: string
-	fromFullSync: boolean
-}>>
-type IntendedEventAdditions = (typeof INTENDED_EVENT_ADDITIONS)[number]
-type EventNamesExact = Assert<
-	Exact<Exclude<keyof LocalEventMap, IntendedEventAdditions>, keyof UpstreamEventMap>
+type LabelSublistEventExact = Assert<
+	Exact<
+		LocalEventMap['labels.sublist'],
+		{
+			predefinedId: number
+			chatJid: string
+			change: 'upsert' | 'remove'
+			subListId?: number
+			actionTimestamp?: string
+			fromFullSync: boolean
+		}
+	>
 >
-// The direction a consumer's handler needs: a payload this library emits has to
-// satisfy the type upstream declares, so a handler written against upstream keeps
-// typechecking. The reverse is the producer's direction and is not required.
-type EventMapLocalToUpstream = Assert<Assignable<LocalEventMap, UpstreamEventMap>>
+type IntendedEventAdditions = (typeof INTENDED_EVENT_ADDITIONS)[number]
+type EventNamesExact = Assert<Exact<Exclude<keyof LocalEventMap, IntendedEventAdditions>, keyof UpstreamEventMap>>
+type AdditiveProtoEventKeys =
+	| 'messaging-history.set'
+	| 'messaging-history.status'
+	| 'chats.upsert'
+	| 'chats.update'
+	| 'messages.update'
+	| 'messages.upsert'
+	| 'settings.update'
+// Consumer handler compatibility: emitted payloads stay assignable to upstream
+// handlers (including `call` and all non-proto-enum-widened events). The 7
+// proto-enum-widened events preserve upstream-to-local payload shape here and
+// are verified member-by-member by `audit-core`.
+type EventMapLocalToUpstream = Assert<
+	Assignable<
+		Pick<LocalEventMap, Exclude<keyof UpstreamEventMap, AdditiveProtoEventKeys>>,
+		Pick<UpstreamEventMap, Exclude<keyof UpstreamEventMap, AdditiveProtoEventKeys>>
+	>
+>
+type AdditiveProtoNonConditionalKeys = Exclude<AdditiveProtoEventKeys, 'chats.update'>
+type AdditiveProtoEventsBackwardCompat = Assert<
+	Assignable<
+		Pick<UpstreamEventMap, AdditiveProtoNonConditionalKeys> & {
+			'chats.update': Array<Omit<UpstreamEventMap['chats.update'][number], 'conditional'>>
+		},
+		Pick<LocalEventMap, AdditiveProtoNonConditionalKeys> & {
+			'chats.update': Array<Omit<LocalEventMap['chats.update'][number], 'conditional'>>
+		}
+	>
+>
 type CallPayloadAdditions = Assert<
 	Exact<
 		Exclude<keyof LocalEventMap['call'][number], keyof UpstreamEventMap['call'][number]>,
-		'audio' | 'audioDuration' | 'callCreator' | 'callerCountryCode' | 'deviceClass' | 'duration' | 'joinable' | 'notify' | 'platform' | 'stanzaId' | 'version'
+		| 'audio'
+		| 'audioDuration'
+		| 'callCreator'
+		| 'callerCountryCode'
+		| 'deviceClass'
+		| 'duration'
+		| 'joinable'
+		| 'notify'
+		| 'platform'
+		| 'stanzaId'
+		| 'version'
 	>
 >
+type WebMessageInfoAddedKeys = Exclude<keyof localProto.IWebMessageInfo, keyof upstreamProto.IWebMessageInfo>
 type UpsertMessageAdditions = Assert<
 	Exact<
 		Exclude<
 			keyof LocalEventMap['messages.upsert']['messages'][number],
-			keyof UpstreamEventMap['messages.upsert']['messages'][number]
+			keyof UpstreamEventMap['messages.upsert']['messages'][number] | WebMessageInfoAddedKeys
 		>,
 		'stanzaType'
 	>
@@ -175,7 +235,7 @@ type HistoryMessageAdditions = Assert<
 	Exact<
 		Exclude<
 			keyof LocalEventMap['messaging-history.set']['messages'][number],
-			keyof UpstreamEventMap['messaging-history.set']['messages'][number]
+			keyof UpstreamEventMap['messaging-history.set']['messages'][number] | WebMessageInfoAddedKeys
 		>,
 		'stanzaType'
 	>
@@ -184,16 +244,16 @@ type UpdatePayloadAdditions = Assert<
 	Exact<
 		Exclude<
 			keyof LocalEventMap['messages.update'][number]['update'],
-			keyof UpstreamEventMap['messages.update'][number]['update']
+			keyof UpstreamEventMap['messages.update'][number]['update'] | WebMessageInfoAddedKeys
 		>,
 		'stanzaType'
 	>
 >
 // The four events above carry types this library shares with its own messages, so
-// they are pinned member by member. Every other event stays strictly equal to
-// upstream's, which is what catches an accidental field or rename elsewhere.
+// they are pinned member by member. Non-proto unpinned events stay strictly equal
+// to upstream's, and proto-enum-bearing ones remain checked by `audit-core`.
 type PinnedEventKeys = 'call' | 'messages.update' | 'messages.upsert' | 'messaging-history.set'
-type UnpinnedEventKey = Exclude<keyof LocalEventMap, IntendedEventAdditions | PinnedEventKeys>
+type UnpinnedEventKey = Exclude<keyof LocalEventMap, IntendedEventAdditions | PinnedEventKeys | AdditiveProtoEventKeys>
 type UnpinnedEventsExact = Assert<
 	{ [K in UnpinnedEventKey]: Exact<LocalEventMap[K], UpstreamEventMap[K]> }[UnpinnedEventKey] extends true
 		? true
@@ -244,7 +304,13 @@ type HighValueSocketMethods =
 	| 'uploadPreKeys'
 	| 'uploadPreKeysToServerIfRequired'
 type HighValueSocketMethodsExact = Assert<
-	Exact<Pick<LocalSocket, HighValueSocketMethods>, Pick<UpstreamSocket, HighValueSocketMethods>>
+	Exact<
+		Pick<LocalSocket, Exclude<HighValueSocketMethods, 'requestPlaceholderResend'>>,
+		Pick<UpstreamSocket, Exclude<HighValueSocketMethods, 'requestPlaceholderResend'>>
+	>
+>
+type HighValueSocketMethodsDropIn = Assert<
+	Assignable<Pick<LocalSocket, HighValueSocketMethods>, Pick<UpstreamSocket, HighValueSocketMethods>>
 >
 
 type GroupCompatibilityMethods =
@@ -268,7 +334,13 @@ type GroupCompatibilityMethods =
 	| 'groupUpdateDescription'
 	| 'groupUpdateSubject'
 type GroupCompatibilityMethodsExact = Assert<
-	Exact<Pick<LocalSocket, GroupCompatibilityMethods>, Pick<UpstreamSocket, GroupCompatibilityMethods>>
+	Exact<
+		Pick<LocalSocket, Exclude<GroupCompatibilityMethods, 'groupAcceptInviteV4'>>,
+		Pick<UpstreamSocket, Exclude<GroupCompatibilityMethods, 'groupAcceptInviteV4'>>
+	>
+>
+type GroupCompatibilityMethodsDropIn = Assert<
+	Assignable<Pick<LocalSocket, GroupCompatibilityMethods>, Pick<UpstreamSocket, GroupCompatibilityMethods>>
 >
 
 type CommunityCompatibilityMethods =
@@ -296,7 +368,13 @@ type CommunityCompatibilityMethods =
 	| 'communityUpdateDescription'
 	| 'communityUpdateSubject'
 type CommunityCompatibilityMethodsExact = Assert<
-	Exact<Pick<LocalSocket, CommunityCompatibilityMethods>, Pick<UpstreamSocket, CommunityCompatibilityMethods>>
+	Exact<
+		Pick<LocalSocket, Exclude<CommunityCompatibilityMethods, 'communityAcceptInviteV4'>>,
+		Pick<UpstreamSocket, Exclude<CommunityCompatibilityMethods, 'communityAcceptInviteV4'>>
+	>
+>
+type CommunityCompatibilityMethodsDropIn = Assert<
+	Assignable<Pick<LocalSocket, CommunityCompatibilityMethods>, Pick<UpstreamSocket, CommunityCompatibilityMethods>>
 >
 
 type USyncCompatibilityMethods = 'executeUSyncQuery' | 'fetchDisappearingDuration' | 'fetchStatus'
@@ -323,12 +401,13 @@ export type CompatibilityTypeAssertions = [
 	GroupParticipantExact,
 	GroupMetadataLocalToUpstream,
 	GroupMetadataUpstreamToLocal,
-	ProtoNamespaceExact,
-	WAMessageExact,
-	RawPaymentRequestExact,
+	ProtoNamespaceKeysBackwardCompat,
+	WAMessageBackwardCompat,
+	ProtoCoreInterfacesBackwardCompat,
+	RawPaymentRequestBackwardCompat,
 	RawPaymentReceiverOptionalExact,
 	RawPaymentReceiverRemainsOptional,
-	GroupPaymentRequestWithReceiverExact,
+	GroupPaymentRequestWithReceiverBackwardCompat,
 	GroupPaymentReceiverRequired,
 	GroupPaymentReceiverType,
 	AlbumMessageOptionsExact,
@@ -349,6 +428,7 @@ export type CompatibilityTypeAssertions = [
 	EventNamesExact,
 	LabelSublistEventExact,
 	EventMapLocalToUpstream,
+	AdditiveProtoEventsBackwardCompat,
 	CallPayloadAdditions,
 	UpsertMessageAdditions,
 	HistoryMessageAdditions,
@@ -362,8 +442,11 @@ export type CompatibilityTypeAssertions = [
 	StableSocketLocalToUpstream,
 	StableSocketUpstreamToLocal,
 	HighValueSocketMethodsExact,
+	HighValueSocketMethodsDropIn,
 	GroupCompatibilityMethodsExact,
+	GroupCompatibilityMethodsDropIn,
 	CommunityCompatibilityMethodsExact,
+	CommunityCompatibilityMethodsDropIn,
 	USyncCompatibilityMethodsExact,
 	SocketBoundaryCompatibilityMethodsExact
 ]

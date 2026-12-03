@@ -123,4 +123,35 @@ describe('send-path wire fidelity auditor', () => {
 		assert.equal(sent.extendedTextMessage.faviconMmsMetadata.thumbnailDirectPath, 'direct-path')
 		assert.deepEqual(message.extendedTextMessage.faviconMMSMetadata, { thumbnailDirectPath: 'direct-path' })
 	})
+
+	it('preserves audioStickerMessage and nested stickerMessage.audioMessage across relayMessage', async () => {
+		const message = {
+			audioStickerMessage: {
+				message: {
+					stickerMessage: {
+						directPath: '/v/t62.sticker/123',
+						mimetype: 'image/webp',
+						audioMessage: {
+							directPath: '/v/t62.audio/123',
+							mimetype: 'audio/ogg; codecs=opus',
+							seconds: 3
+						}
+					}
+				}
+			}
+		}
+		const sent = decodeProto('Message', await relayedBytes(message)) as unknown as {
+			audioStickerMessage?: {
+				message?: {
+					stickerMessage?: {
+						directPath?: string
+						audioMessage?: { directPath?: string; seconds?: number }
+					}
+				}
+			}
+		}
+		assert.equal(sent.audioStickerMessage?.message?.stickerMessage?.directPath, '/v/t62.sticker/123')
+		assert.equal(sent.audioStickerMessage?.message?.stickerMessage?.audioMessage?.directPath, '/v/t62.audio/123')
+		assert.equal(sent.audioStickerMessage?.message?.stickerMessage?.audioMessage?.seconds, 3)
+	})
 })

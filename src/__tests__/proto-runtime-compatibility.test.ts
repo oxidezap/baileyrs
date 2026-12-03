@@ -20,7 +20,10 @@ interface RuntimeMessageType {
 
 const lookup = (root: unknown, path: string): unknown => {
 	let value = root
-	for (const segment of path.split('.')) value = (value as Record<string, unknown>)[segment]
+	for (const segment of path.split('.')) {
+		if (value === null || value === undefined) return undefined
+		value = (value as Record<string, unknown>)[segment]
+	}
 	return value
 }
 
@@ -35,10 +38,27 @@ const conversionOptions = [
 
 describe('generated protobuf runtime facade', () => {
 	it('matches constructor, empty-object and enum contracts across the complete pinned surface', () => {
+		let checkedUpstreamMessages = 0
 		for (const [path] of PROTO_MESSAGE_SCHEMAS) {
-			const upstream = messageType(upstreamProto, path)
+			const upstream = lookup(upstreamProto, path) as RuntimeMessageType | undefined
 			const local = messageType(localProto, path)
 			assert.equal(typeof local, 'function', path)
+			if (!upstream) {
+				for (const make of [
+					(type: RuntimeMessageType) => type.create(),
+					(type: RuntimeMessageType) => type.fromObject({})
+				]) {
+					const actual = make(local)
+					assert.equal(actual instanceof local, true, path)
+					for (const options of conversionOptions) {
+						assert.equal(typeof local.toObject(actual, options), 'object', path)
+					}
+				}
+				assert.equal(local.getTypeUrl(), `type.googleapis.com/proto.${path}`, path)
+				continue
+			}
+
+			checkedUpstreamMessages++
 			assert.equal(local.name, upstream.name, path)
 
 			for (const make of [
@@ -55,10 +75,74 @@ describe('generated protobuf runtime facade', () => {
 			}
 			assert.equal(local.getTypeUrl(), upstream.getTypeUrl(), path)
 		}
+		assert.equal(checkedUpstreamMessages >= 498, true)
 
-		for (const [path] of PROTO_ENUM_SCHEMAS) {
-			assert.deepEqual(lookup(localProto, path), lookup(upstreamProto, path), path)
+		let checkedUpstreamEnums = 0
+		for (const [path, entries] of PROTO_ENUM_SCHEMAS) {
+			const localEnum = lookup(localProto, path) as Record<string, unknown>
+			const upstreamEnum = lookup(upstreamProto, path) as Record<string, unknown> | undefined
+			assert.equal(typeof localEnum, 'object', path)
+			for (let i = 0; i < entries.length; i += 2) {
+				const member = entries[i] as string
+				const value = entries[i + 1] as number
+				assert.equal(localEnum[member], value, `${path}.${member}`)
+			}
+			if (!upstreamEnum) continue
+			checkedUpstreamEnums++
+			for (const [key, value] of Object.entries(upstreamEnum)) {
+				assert.equal(localEnum[key], value, `${path}.${key}`)
+			}
 		}
+		assert.equal(checkedUpstreamEnums >= 174, true)
+	})
+
+	it('converts inherited upstream collections without emitting inherited scalars', () => {
+		const repeated: Record<string, unknown> = {}
+		Object.setPrototypeOf(repeated, { messageStubParameters: ['inherited'], status: 1 })
+		const map: Record<string, unknown> = {}
+		Object.setPrototypeOf(map, { field: { '1': { minVersion: 1 } }, version: 3 })
+		assert.deepEqual(messageType(localProto, 'WebMessageInfo').toObject(repeated), {
+			messageStubParameters: ['inherited']
+		})
+		assert.deepEqual(messageType(localProto, 'Config').toObject(map), { field: { '1': { minVersion: 1 } } })
+	})
+
+	it('keeps bridge-added collections mutable lazily without leaking empty keys', () => {
+		const fresh = localProto.ContextInfo.create()
+		assert.equal(Object.keys(fresh).includes('experienceIds'), false)
+		fresh.experienceIds!.push(42)
+		assert.deepEqual(localProto.ContextInfo.toObject(fresh).experienceIds, [42])
+		const decoded = localProto.ContextInfo.decode(localProto.ContextInfo.encode(fresh).finish())
+		assert.deepEqual(decoded.experienceIds, [42])
+
+		assert.deepEqual(
+			localProto.ContextInfo.toObject(localProto.ContextInfo.fromObject({ experienceIds: [] }), { arrays: true })
+				.experienceIds,
+			[]
+		)
+		assert.equal(
+			'experienceIds' in localProto.ContextInfo.toObject(localProto.ContextInfo.create(), { arrays: true }),
+			false
+		)
+
+		const history = localProto.HistorySync.create()
+		assert.equal(Object.keys(history).includes('inlineContacts'), false)
+		history.inlineContacts!.push({ pnJid: '15550000000@s.whatsapp.net' })
+		assert.equal(history.inlineContacts!.length, 1)
+	})
+
+	it('rejects mutations to absent bridge-added collections on sealed messages', () => {
+		const sealed = Object.seal(localProto.ContextInfo.create())
+		const absent = sealed.experienceIds!
+		assert.throws(() => absent.push(7), TypeError)
+		assert.equal(sealed.experienceIds, absent)
+		assert.deepEqual(localProto.ContextInfo.toObject(sealed), {})
+
+		const initialized = localProto.ContextInfo.create()
+		const retained = initialized.experienceIds!
+		Object.seal(initialized)
+		retained.push(7)
+		assert.deepEqual(localProto.ContextInfo.toObject(initialized).experienceIds, [7])
 	})
 
 	it('normalizes nested messages, maps, bytes, enums, oneofs and conversion options', () => {

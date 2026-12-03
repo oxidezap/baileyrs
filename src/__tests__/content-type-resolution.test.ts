@@ -14,8 +14,10 @@ import { expect } from './expect.ts'
  * to produce.
  */
 
+const MESSAGE_FIELDS = PROTO_MESSAGE_SCHEMAS.find(([path]) => path === 'Message')![1].map(field => field[0])
+
 /** Every field of `proto.Message` the helper must NOT report as content. */
-const NON_CONTENT_FIELDS = [
+const BASELINE_NON_CONTENT_FIELDS = [
 	'senderKeyDistributionMessage',
 	'call',
 	'chat',
@@ -24,17 +26,21 @@ const NON_CONTENT_FIELDS = [
 	'messageHistoryBundle',
 	'eventCoverImage',
 	'statusAddYours',
-	'messageHistoryNotice'
+	'messageHistoryNotice',
+	'groupRootKeyShare',
+	'statusLinkPreviewMetadata'
 ]
 
-const MESSAGE_FIELDS = PROTO_MESSAGE_SCHEMAS.find(([path]) => path === 'Message')![1].map(field => field[0])
+const NON_CONTENT_FIELDS = MESSAGE_FIELDS.filter(
+	name => name === 'senderKeyDistributionMessage' || (name !== 'conversation' && !name.includes('Message'))
+)
 
 const asContent = (value: object) => value as WAMessageContent
 
 describe('getContentType — every field of the Message schema', () => {
 	it('covers the whole schema, not a sample', () => {
 		expect(MESSAGE_FIELDS.length).toBeGreaterThan(90)
-		for (const excluded of NON_CONTENT_FIELDS) expect(MESSAGE_FIELDS).toContain(excluded)
+		for (const excluded of BASELINE_NON_CONTENT_FIELDS) expect(NON_CONTENT_FIELDS).toContain(excluded)
 	})
 
 	it('reports every content field under its own name', () => {
