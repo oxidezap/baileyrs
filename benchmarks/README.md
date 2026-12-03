@@ -154,6 +154,12 @@ once inside that call, rather than per operation, moves the result.
   `generateWAMessageFromContent`, `reduceBinaryNodeToDictionary`,
   `parse auth creds` and `event buffer`. Memory rows that allocate natively
   (encode buffers, store rows, Bartender rows) are unchanged.
+  `auth/create fresh host state` also skips memory mode. One call allocates
+  about 1 KB natively, the same size as the module-runner and V8 bookkeeping
+  that lands in some calls: on one machine, unchanged `main` measured 1.1 KB
+  and 1.6 KB, and PR #219 was flagged at 882 B -> 2,066 B without touching the
+  auth code. Repeating the call 100 times still left an occasional 145 KB
+  peak with no JS stack.
 
 ## Warmup and isolation
 

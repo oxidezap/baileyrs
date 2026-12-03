@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { test, describe } from 'vitest'
 import { createAuthenticationState } from '../../src/Compatibility/auth-state.ts'
 import { useMemoryStore } from '../../src/index.ts'
-import { options, repeatAsync } from '../options.ts'
+import { memoryMode, options, repeatAsync } from '../options.ts'
 
-test('auth/create fresh host state', async ({ bench }) => {
+// ~1 KB of native allocations is within run-to-run noise; see benchmarks/README.md.
+test.skipIf(memoryMode)('auth/create fresh host state', async ({ bench }) => {
 	await bench('auth/create fresh host state', async () => {
 		const auth = await createAuthenticationState(useMemoryStore())
 		if (!auth.creds) throw new Error('missing credentials')
