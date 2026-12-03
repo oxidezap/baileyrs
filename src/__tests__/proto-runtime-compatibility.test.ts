@@ -96,6 +96,17 @@ describe('generated protobuf runtime facade', () => {
 		assert.equal(checkedUpstreamEnums >= 174, true)
 	})
 
+	it('converts inherited upstream collections without emitting inherited scalars', () => {
+		const repeated: Record<string, unknown> = {}
+		Object.setPrototypeOf(repeated, { messageStubParameters: ['inherited'], status: 1 })
+		const map: Record<string, unknown> = {}
+		Object.setPrototypeOf(map, { field: { '1': { minVersion: 1 } }, version: 3 })
+		assert.deepEqual(messageType(localProto, 'WebMessageInfo').toObject(repeated), {
+			messageStubParameters: ['inherited']
+		})
+		assert.deepEqual(messageType(localProto, 'Config').toObject(map), { field: { '1': { minVersion: 1 } } })
+	})
+
 	it('keeps bridge-added collections mutable lazily without leaking empty keys', () => {
 		const fresh = localProto.ContextInfo.create()
 		assert.equal(Object.keys(fresh).includes('experienceIds'), false)

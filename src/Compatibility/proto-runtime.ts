@@ -1056,14 +1056,13 @@ class ProtoCompatibilityRuntime {
 			}
 		}
 
-		// Only own fields can produce output, so a message with few of them visits
-		// just those positions, in schema order, and the output is unchanged.
+		// Visit only own fields when the prototype carries no populated collections.
 		const positions = ownFieldPositions(data, this.fieldPositionsOf(schemaId), fields.length)
 		const count = positions === undefined ? fields.length : positions.length
 		// Indexed for the same reason as `fromObject`: no iterator result per field.
 		for (let n = 0; n < count; n++) {
 			const field = fields[positions === undefined ? n : positions[n]!]!
-			if (!hasOwnField(data, field, alias)) continue
+			if (field[3] & PROTO_FIELD_FLAG.bridgeAddition && !hasOwnField(data, field, alias)) continue
 			const value = fieldValue(data, field, alias)
 			if (field[3] & PROTO_FIELD_FLAG.repeated) {
 				if (
