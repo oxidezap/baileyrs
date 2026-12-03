@@ -21,8 +21,7 @@ package_dir="$stage/node_modules/@oxidezap/baileyrs"
 mkdir -p "$package_dir"
 tar -xf "$stage/$archive" -C "$package_dir" --strip-components=1
 printf '{"name":"baileyrs-scriptc-bot","private":true,"type":"module"}\n' > "$stage/package.json"
-cp experiments/scriptc/{bot.ts,reply.ts,socket.mjs} "$stage/"
-sed "s|'../../src/index.ts'|'@oxidezap/baileyrs'|" experiments/scriptc/socket.d.mts > "$stage/socket.d.mts"
+cp experiments/scriptc/{bot.ts,socket.mjs,socket.d.mts} "$stage/"
 
 cd "$stage"
 islands=./socket.mjs
@@ -34,8 +33,10 @@ if [[ ${1:-} == --mock ]]; then
 	cat > socket.mjs <<'EOF'
 export async function startBot(replyTo) {
     const { startBot } = await import('./socket-runtime.mjs')
+    const url = new URL('wss://127.0.0.1:8080/ws/chat')
     await startBot(replyTo, {
-        waWebSocketUrl: 'wss://127.0.0.1:8080/ws/chat',
+        waWebSocketUrl: url,
+        additionalStaticMediaHosts: [url.host],
         dangerSkipCertChainVerify: true
     })
 }

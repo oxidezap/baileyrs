@@ -1,4 +1,3 @@
-import { replyTo } from './reply.ts'
 import { startBot } from './socket.mjs'
 
-await startBot(replyTo)
+await startBot(text => (text.trim().toLowerCase() === 'ping' ? 'pong' : ''))

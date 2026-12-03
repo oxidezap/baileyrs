@@ -184,6 +184,7 @@ async function createBridgeClient(label: string, authFolder?: string): Promise<B
 		// companion slot instead of deriving one from random Noise key bytes.
 		pushName: basename(folder),
 		waWebSocketUrl: socketUrl,
+		additionalStaticMediaHosts: [new URL(socketUrl).host],
 		// Test-only: the mock server's cert is self-signed and strict
 		// verification (the default) rejects it. Production code must never set this.
 		dangerSkipCertChainVerify: true,

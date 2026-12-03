@@ -60,6 +60,7 @@ try {
 				auth: state as Parameters<typeof SocketFactory>[0]['auth'],
 				logger,
 				waWebSocketUrl: socketUrl,
+				additionalStaticMediaHosts: [new URL(socketUrl).host],
 				pushName: `restart-${format}-${index}`,
 				// Only the configured Bartender test endpoint is used.
 				dangerSkipCertChainVerify: true
