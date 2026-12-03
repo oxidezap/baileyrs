@@ -242,6 +242,11 @@ Micro-benchmarks for hot paths (JID helpers, proto codec, message content helper
 bridge event adaptation, BufferJSON) live in [bench](bench) and run with
 `npm run bench`. CI tracks them with [CodSpeed](https://app.codspeed.io/oxidezap/baileyrs).
 
+## Scriptc experiment
+
+The [ping-pong bot experiment](experiments/scriptc/README.md) records what builds
+and runs with Scriptc 0.5.0.
+
 ## Disclaimer
 
 This project is not affiliated with, endorsed by, or in any way officially connected to
