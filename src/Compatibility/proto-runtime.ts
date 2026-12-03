@@ -826,16 +826,16 @@ class ProtoCompatibilityRuntime {
 				const isRepeated = (field[3] & PROTO_FIELD_FLAG.repeated) !== 0
 				Object.defineProperty(constructor.prototype, field[0], {
 					get(this: DynamicObject): unknown {
-						if (this === constructor.prototype) return isRepeated ? EMPTY_ARRAY : EMPTY_OBJECT
-						const empty = isRepeated ? [] : {}
-						if (Object.isExtensible(this)) {
-							Object.defineProperty(this, field[0], {
-								value: empty,
-								writable: true,
-								enumerable: true,
-								configurable: true
-							})
+						if (this === constructor.prototype || !Object.isExtensible(this)) {
+							return isRepeated ? EMPTY_ARRAY : EMPTY_OBJECT
 						}
+						const empty = isRepeated ? [] : {}
+						Object.defineProperty(this, field[0], {
+							value: empty,
+							writable: true,
+							enumerable: true,
+							configurable: true
+						})
 						return empty
 					},
 					set(this: DynamicObject, value: unknown): void {

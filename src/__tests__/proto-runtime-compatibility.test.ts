@@ -131,6 +131,20 @@ describe('generated protobuf runtime facade', () => {
 		assert.equal(history.inlineContacts!.length, 1)
 	})
 
+	it('rejects mutations to absent bridge-added collections on sealed messages', () => {
+		const sealed = Object.seal(localProto.ContextInfo.create())
+		const absent = sealed.experienceIds!
+		assert.throws(() => absent.push(7), TypeError)
+		assert.equal(sealed.experienceIds, absent)
+		assert.deepEqual(localProto.ContextInfo.toObject(sealed), {})
+
+		const initialized = localProto.ContextInfo.create()
+		const retained = initialized.experienceIds!
+		Object.seal(initialized)
+		retained.push(7)
+		assert.deepEqual(localProto.ContextInfo.toObject(initialized).experienceIds, [7])
+	})
+
 	it('normalizes nested messages, maps, bytes, enums, oneofs and conversion options', () => {
 		const fixtures: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
 			[
