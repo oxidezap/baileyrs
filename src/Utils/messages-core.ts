@@ -318,7 +318,8 @@ async function extractBuiltInMetadata(
 		const requiresThumbnailComputation =
 			(mediaType === 'image' || mediaType === 'video') && typeof uploadData.jpegThumbnail === 'undefined'
 		const requiresDurationComputation = mediaType === 'audio' && typeof uploadData.seconds === 'undefined'
-		const requiresWaveformProcessing = mediaType === 'audio' && uploadData.ptt === true
+		const requiresWaveformProcessing =
+			mediaType === 'audio' && uploadData.ptt === true && uploadData.waveform === undefined
 		const requiresAudioBackground = options.backgroundColor && mediaType === 'audio' && uploadData.ptt === true
 
 		if (requiresThumbnailComputation) {

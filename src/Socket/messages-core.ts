@@ -178,22 +178,20 @@ export const makeMessageMethodsCore = (
 					throw new Boom('Message has no media key', { statusCode: 400 })
 				}
 
-				const key = message.key
-				if (!key.id || !key.remoteJid)
-					throw new Boom('Media message key requires id and remoteJid', { statusCode: 400 })
+				const { id, remoteJid, fromMe, participant } = message.key
+				if (!id || !remoteJid) throw new Boom('Media message key requires id and remoteJid', { statusCode: 400 })
 				const reuploadTrack = (trackKey: Uint8Array | ArrayLike<number>) =>
 					client.requestMediaReupload(
-						key.id!,
-						key.remoteJid!,
+						id,
+						remoteJid,
 						trackKey instanceof Uint8Array ? trackKey : new Uint8Array(trackKey),
-						!!key.fromMe,
-						key.participant ?? null
+						!!fromMe,
+						participant ?? null
 					)
 				const audioContent = content?.stickerMessage?.audioMessage
-				const [newDirectPath, audioDirectPath] = await Promise.all([
-					reuploadTrack(mediaKey),
-					audioContent?.mediaKey ? reuploadTrack(audioContent.mediaKey) : Promise.resolve(undefined)
-				])
+				// The core allows one pending media key per wire message ID.
+				const newDirectPath = await reuploadTrack(mediaKey)
+				const audioDirectPath = audioContent?.mediaKey ? await reuploadTrack(audioContent.mediaKey) : undefined
 
 				// Update the message with the new direct path
 				// (download uses directPath via Rust bridge, url is informational)
@@ -202,7 +200,7 @@ export const makeMessageMethodsCore = (
 					audioContent.directPath = audioDirectPath
 				}
 
-				ctx.logger.debug({ directPath: newDirectPath, msgId: key.id }, 'media reupload successful')
+				ctx.logger.debug({ directPath: newDirectPath, msgId: id }, 'media reupload successful')
 
 				ctx.ev.emit('messages.update', [
 					{

@@ -104,6 +104,21 @@ describe('audio sticker high-level support', () => {
 		assert.equal(inner.audioMessage?.directPath, '/v/t62.audio/123')
 	})
 
+	it('preserves an explicit PTT waveform with native and callback uploads', async () => {
+		const { client } = makeMockClient()
+		const waveform = Uint8Array.of(10, 50, 80)
+		for (const callbackUpload of [false, true]) {
+			const msg = await prepareWAMessageMedia(
+				{ sticker: stickerBytes, audio: { media: audioBytes, seconds: 3, ptt: true, waveform } },
+				{
+					waClient: client,
+					upload: callbackUpload ? (_, { mediaType }) => Promise.resolve(fakeUpload(mediaType)) : undefined
+				}
+			)
+			assert.deepEqual(msg.audioStickerMessage?.message?.stickerMessage?.audioMessage?.waveform, waveform)
+		}
+	})
+
 	it('does not leak mediaTypeOverride onto the accompanying audio upload', async () => {
 		const { client, uploadedTypes } = makeMockClient()
 		await prepareWAMessageMedia(
@@ -246,6 +261,8 @@ describe('audio sticker high-level support', () => {
 		}
 		assert.deepEqual(normalizeMessageContent(nested), { conversation: 'unwrapped' })
 		assert.deepEqual(extractMessageContent(nested), { conversation: 'unwrapped' })
+		const decoded = WAProto.Message.decode(WAProto.Message.encode(WAProto.Message.fromObject(nested)).finish())
+		assert.equal(normalizeMessageContent(decoded)?.conversation, 'unwrapped')
 	})
 
 	it('preserves baseline wrapper selection precedence regardless of object key order', () => {
@@ -267,8 +284,19 @@ describe('audio sticker high-level support', () => {
 		assert.equal(normalizeMessageContent(inherited), message)
 	})
 
-	it('refreshes directPath on both stickerMessage and audioMessage in updateMediaMessage', async () => {
+	it('refreshes both media paths without overlapping reuploads for the same message', async () => {
 		const { ctx, client } = makeMockClient()
+		const pending = new Set<string>()
+		const reupload = client.requestMediaReupload
+		client.requestMediaReupload = async (id, ...args) => {
+			assert.equal(pending.has(id), false, 'conflicting reupload for the same message ID')
+			pending.add(id)
+			try {
+				return await reupload(id, ...args)
+			} finally {
+				pending.delete(id)
+			}
+		}
 		const built = await prepareWAMessageMedia({ sticker: stickerBytes, audio: audioBytes }, { waClient: client })
 		const msg: WAMessage = {
 			key: { remoteJid: '15552222222@s.whatsapp.net', id: '3EB0REUPLOAD', fromMe: true },
