@@ -50,7 +50,7 @@ const policiesFor = async (markOnlineOnConnect: boolean | undefined) => {
 	}
 }
 
-const presencesSentOnOpen = async (markOnlineOnConnect: boolean | undefined) => {
+const presencesSentOnOpen = async (markOnlineOnConnect: boolean | undefined, onOpen?: (ctx: SocketContext) => void) => {
 	const sent: string[] = []
 	const reported: unknown[] = []
 	const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, child: () => logger }
@@ -65,6 +65,9 @@ const presencesSentOnOpen = async (markOnlineOnConnect: boolean | undefined) => 
 		reportUnexpectedError: error => reported.push(error),
 		withClient: async operation => operation({ sendPresence: async (type: string) => void sent.push(type) } as never)
 	}
+	ctx.ev.on('connection.update', ({ connection }) => {
+		if (connection === 'open') onOpen?.(ctx)
+	})
 	makeEventHandlers(ctx, { onTerminalClose: (_, publish) => publish() }).onEvent?.({ type: 'connected' } as never)
 	await new Promise(resolve => setImmediate(resolve))
 	assert.deepEqual(reported, [])
@@ -75,6 +78,11 @@ describe('markOnlineOnConnect', () => {
 	it('false hands the presence to the caller and marks the account unavailable on open', async () => {
 		assert.equal(await policiesFor(false), 'manual')
 		assert.deepEqual(await presencesSentOnOpen(false), ['unavailable'])
+	})
+
+	it("false still lets the caller's open listener mark the account available", async () => {
+		const markAvailable = (ctx: SocketContext) => void ctx.withClient(client => client.sendPresence('available'))
+		assert.deepEqual(await presencesSentOnOpen(false, markAvailable), ['unavailable', 'available'])
 	})
 
 	it('true, or left to its default, keeps the engine announcing available', async () => {
