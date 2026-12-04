@@ -17,11 +17,16 @@ node --test scripts/__tests__/ci-changes.test.mjs
 Before accepting an image, set `BARTENDER_IMAGE` to the exact `image@sha256:digest` and record its OCI source, revision and build provenance. Verify that the private image actually serves the route described by devcenter commit `cf207606c0b073dbdb2e40a293f38887b2b7152d`.
 
 ```sh
-docker run --rm -d --name baileyrs-readiness -p 127.0.0.1:8080:8080 \
-  -e CHATSTATE_TTL_SECS=3 -e ADV_SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
-  "${BARTENDER_IMAGE:?Set the image and digest}"
-node scripts/ci/wait-for-mock.mjs
-docker stop baileyrs-readiness
+(
+  docker run --rm -d --name baileyrs-readiness -p 127.0.0.1:8080:8080 \
+    -e CHATSTATE_TTL_SECS=3 -e ADV_SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+    "${BARTENDER_IMAGE:?Set the image and digest}" || exit "$?"
+  probe_status=0
+  node scripts/ci/wait-for-mock.mjs || probe_status=$?
+  stop_status=0
+  docker stop baileyrs-readiness || stop_status=$?
+  exit "$((probe_status != 0 ? probe_status : stop_status))"
+)
 ```
 
 ```sh
