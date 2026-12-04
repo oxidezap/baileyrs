@@ -157,7 +157,10 @@ const UNCONDITIONALLY_INERT: ReadonlySet<string> = new Set([
 	'call_log_history',
 	'favorite_sticker_update',
 	'remove_recent_sticker_update',
-	'favorites_update'
+	'favorites_update',
+	'full_history_sync_on_demand_response',
+	'scheduled_message_posted',
+	'scheduled_message_revealed'
 ])
 
 /**
