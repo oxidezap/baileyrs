@@ -1,0 +1,86 @@
+/**
+ * Upstream Baileys sends `available` on open when `markOnlineOnConnect` is true
+ * and `unavailable` when it is false. The engine announces `available` on its
+ * own unless the bridge's presence policy is `manual`, so `false` has to reach
+ * the bridge as that policy, and the socket sends the `unavailable` itself.
+ */
+
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { describe, it } from 'node:test'
+import type { ClientPolicies } from '@oxidezap/whatsapp-rust-bridge'
+import { createAuthenticationState } from '../Compatibility/auth-state.ts'
+import { nodeRuntime } from '../Runtime/node.ts'
+import { createWASocketFactory } from '../Socket/core.ts'
+import { makeEventHandlers } from '../Socket/events.ts'
+import type { SocketContext } from '../Socket/types.ts'
+import { useMemoryStore } from '../Utils/use-memory-store.ts'
+
+const policiesFor = async (markOnlineOnConnect: boolean | undefined) => {
+	let resolvePolicies!: (policies: ClientPolicies | null | undefined) => void
+	const policies = new Promise<ClientPolicies | null | undefined>(resolve => {
+		resolvePolicies = resolve
+	})
+	const makeSocket = createWASocketFactory({
+		...nodeRuntime,
+		bridge: {
+			...nodeRuntime.bridge,
+			async createWhatsAppClient(_transport, http, events, store, cache, version, count, skip, observed) {
+				resolvePolicies(observed)
+				return nodeRuntime.bridge.createWhatsAppClient(
+					{ connect() {}, send() {}, disconnect() {} },
+					http,
+					events,
+					store,
+					cache,
+					version,
+					count,
+					skip,
+					observed
+				)
+			}
+		}
+	})
+	const auth = await createAuthenticationState(useMemoryStore())
+	const socket = makeSocket(markOnlineOnConnect === undefined ? { auth } : { auth, markOnlineOnConnect })
+	try {
+		return (await policies)?.presencePolicy
+	} finally {
+		await socket[Symbol.asyncDispose]()
+	}
+}
+
+const presencesSentOnOpen = async (markOnlineOnConnect: boolean | undefined) => {
+	const sent: string[] = []
+	const reported: unknown[] = []
+	const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, child: () => logger }
+	const ctx: SocketContext = {
+		ev: new EventEmitter() as unknown as SocketContext['ev'],
+		logger: logger as never,
+		fullConfig: { markOnlineOnConnect } as never,
+		ws: new EventEmitter(),
+		getUser: () => undefined,
+		getMe: () => undefined,
+		setUser: () => {},
+		reportUnexpectedError: error => reported.push(error),
+		withClient: async operation => operation({ sendPresence: async (type: string) => void sent.push(type) } as never)
+	}
+	makeEventHandlers(ctx, { onTerminalClose: (_, publish) => publish() }).onEvent?.({ type: 'connected' } as never)
+	await new Promise(resolve => setImmediate(resolve))
+	assert.deepEqual(reported, [])
+	return sent
+}
+
+describe('markOnlineOnConnect', () => {
+	it('false hands the presence to the caller and marks the account unavailable on open', async () => {
+		assert.equal(await policiesFor(false), 'manual')
+		assert.deepEqual(await presencesSentOnOpen(false), ['unavailable'])
+	})
+
+	it('true, or left to its default, keeps the engine announcing available', async () => {
+		assert.equal(await policiesFor(true), 'automatic')
+		assert.equal(await policiesFor(undefined), 'automatic')
+		assert.deepEqual(await presencesSentOnOpen(true), [])
+		assert.deepEqual(await presencesSentOnOpen(undefined), [])
+	})
+})
