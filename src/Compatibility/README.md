@@ -1,29 +1,17 @@
 # Compatibility boundary
 
-This directory translates neutral bridge operations into the public Baileys API.
+This directory translates bridge operations into Baileys types and events.
 
-- Protocol adapters own Baileys field names, optionality, aliases and defaults.
-- `proto-runtime.ts` applies the pinned protobuf object contract, including
-  `Long`, enums and constructors. Its generated schema table is conversion
-  metadata, not a second wire codec.
-- `public-api/` contains standalone helpers that must work before a socket exists.
-- `internal/` contains dependency-light implementation details for those helpers.
+- `proto-runtime.ts` implements the pinned Baileys object contract, including `Long`, enums and constructors. `FIELD_ALIASES` translates names in both directions. The schema table describes object conversion. The bridge encodes and decodes wire bytes.
+- `public-api/` holds helpers that work before a socket exists. `internal/` holds their shared implementation. Historical `src/Utils/` imports remain available.
+- Rust owns protocol parsing, Signal state, retries, media crypto and caching. Socket code calls the bridge and handles the result.
 
-Rust owns protocol parsing, Signal/session state, operational retry state,
-media encryption/streaming and cache policy. The bridge exposes neutral operations without
-Baileys names. Socket code orchestrates them without duplicating the engine or
-silently dropping writes. Historical `src/Utils/` imports remain re-exports.
+Use Baileys for public names, optionality and object shapes. Use the WhatsApp Web schema extracted by [whatspec](https://github.com/oxidezap/whatspec) for wire fields and numbers. Check gaps such as legacy `mediaKeyDomain`, `SyncActionValue.businessBroadcastAssociationAction` and `BotAvatarMetadata` in the [proto audit](../../scripts/compatibility/proto-runtime-audit.ts) before changing the facade.
 
-## References
+## Event and query contracts
 
-Wire field numbers, presence and encodability follow WhatsApp Web, extracted by
-[whatspec](https://github.com/oxidezap/whatspec) through the Rust core and bridge.
-Do not fabricate fields the client dropped to match stale Baileys declarations.
-The [proto audit](../../scripts/compatibility/proto-runtime-audit.ts) records
-those gaps, including legacy `mediaKeyDomain`,
-`SyncActionValue.businessBroadcastAssociationAction` and `BotAvatarMetadata`.
-
-Public property names, optionality and object shapes follow Baileys.
-`FIELD_ALIASES` in `proto-runtime.ts` translates spelling differences in both
-directions. Resolve naming differences here; resolve field existence and wire
-numbers against the client.
+- Group and community listings fetch each entry's metadata before emitting `groups.update`. A failed fetch rejects the listing.
+- Undecryptable stubs can carry `stanzaType` without `messageStubParameters`.
+- `reachoutTimeLock` reports server state. Unknown enforcement names are preserved and a missing `isActive` means unknown.
+- Newsletter `mute_state` controls channel notifications separately from follower activity. History may omit `messageId`. Server IDs and large counters are strings, and packed live events omit the server ID.
+- Status privacy emits `settings.update`. Unarchive settings emit `creds.update`. Historical calls, favorites and sticker-list updates have no equivalent in the targeted Baileys event map.
