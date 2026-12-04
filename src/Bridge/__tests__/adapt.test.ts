@@ -777,6 +777,18 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			expect(result.syncType).toBe(4)
 		})
 
+		it('keeps scheduling notifications and history request responses out of Baileys message events', () => {
+			const events = [
+				{ type: 'scheduled_message_posted', data: { reveal_key_id: 'schedule-1', status: 'SUCCESS' } },
+				{ type: 'scheduled_message_revealed', data: { reveal_key_id: 'schedule-1', scheduled_at: 1234 } },
+				{ type: 'full_history_sync_on_demand_response', data: { request_id: 'history-1', response_code: 2 } }
+			] satisfies WhatsAppEvent[]
+
+			for (const event of events) {
+				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
+			}
+		})
+
 		it('raw_node passes through with tag/attrs', () => {
 			const node = { tag: 'iq', attrs: { id: 'abc' }, content: undefined }
 			const result = adaptBridgeEvent({ type: 'raw_node', data: node } as never)
