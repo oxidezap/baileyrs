@@ -38,8 +38,6 @@ export const UNSUPPORTED_CONFIG_KEYS = [
 	'retryRequestDelayMs',
 	// The engine decides its own post-login queries.
 	'fireInitQueries',
-	// Presence is explicit here: call `sendPresenceUpdate` after `open`.
-	'markOnlineOnConnect',
 	// Full-history requests are driven by the engine. The per-notification
 	// admission policy is translated by Socket/index.ts.
 	'syncFullHistory',
@@ -105,6 +103,7 @@ export const READ_CONFIG_KEYS = [
 	'wantedPreKeyCount',
 	'dangerSkipCertChainVerify',
 	'shouldSyncHistoryMessage',
+	'markOnlineOnConnect',
 	'emitOwnEvents',
 	'shouldIgnoreJid',
 	'defaultQueryTimeoutMs',

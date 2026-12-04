@@ -209,6 +209,7 @@ unless you retain the same `messageId`. Application traffic pacing is your respo
 
 - History contacts arrive through `messaging-history.set`, not `contacts.upsert`.
 - `shouldSyncHistoryMessage` receives pre-download metadata only: `syncType`, `chunkOrder`, `progress`, `fileLength` as `Long`, and `peerDataRequestSessionId`. Returning `false` permanently acknowledges the chunk. It does not gate the initial-sync state machine.
+- `markOnlineOnConnect: false` stops the engine from sending `available` on connect and after the push name sync, and the socket sends `unavailable` on open, as upstream does. While the account is available, the phone gets no notifications.
 - Engine-owned options such as `getMessage` and `cachedGroupMetadata` are accepted but do not override engine behavior. Socket construction warns about ignored options; see the [option catalog](src/Socket/unsupported-config.ts).
 - Undecryptable-message stubs may carry `stanzaType` independently of `messageStubParameters`.
 - Duplicate delivery suppression is temporary and in memory. For durable side effects, deduplicate with the full key: `remoteJid`, `id`, `fromMe` and `participant`.

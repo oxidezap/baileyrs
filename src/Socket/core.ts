@@ -679,7 +679,8 @@ const createWASocketFactoryInner = (
 			fullConfig.dangerSkipCertChainVerify,
 			{
 				...makeHistorySyncAdmission(shouldSyncHistoryMessage),
-				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts
+				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
+				presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
 			}
 		)
 		// `end()` can land while the client is still being built — a `sock.end()`

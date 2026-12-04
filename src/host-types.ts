@@ -144,6 +144,7 @@ export type HostSocketConfig = {
 	linkPreviewImageThumbnailWidth?: number
 	enableAutoSessionRecreation?: boolean
 	enableRecentMessageCache?: boolean
+	/** `false` sends `unavailable` on open and stops the engine from sending `available` on its own. */
 	markOnlineOnConnect?: boolean
 	transactionOpts?: { maxCommitRetries: number; delayBetweenTriesMs: number }
 	syncFullHistory?: boolean
