@@ -15,7 +15,7 @@ codspeed run -m simulation -- npm run bench
 codspeed run -m memory -- npm run bench
 ```
 
-CLI 5.6.3 accepts [`--skip-upload`](https://github.com/CodSpeedHQ/codspeed/blob/v5.6.3/src/cli/shared.rs) for local validation without an account. Cache the instruments first if you need to run offline. CI runs separate jobs for simulation and memory, with `main` as the comparison baseline.
+CLI 5.6.3 accepts [`--skip-upload`](https://github.com/CodSpeedHQ/codspeed/blob/v5.6.3/src/cli/shared.rs) for local validation without an account. First use can download instruments or system tools even with `--skip-upload`. Run setup online so those dependencies are installed or cached before disconnecting. CI runs separate jobs for simulation and memory, with `main` as the comparison baseline.
 
 ## What each row measures
 
@@ -44,7 +44,7 @@ Idle and pairing rows were dropped because timers and startup traffic dominated 
 
 ## Running against Bartender
 
-Use the private image and configuration pinned in [CI](../.github/workflows/ci.yml). Use a fresh mock per suite file to isolate accounts, devices and Signal state. The [CodSpeed workflow](../.github/workflows/codspeed.yml) runs the mock on `main` and same-repository PRs.
+Use the private image and configuration pinned in [CI](../.github/workflows/ci.yml). Use a fresh mock per suite file to isolate accounts, devices and Signal state. The [CodSpeed workflow](../.github/workflows/codspeed.yml) runs the mock on `main` and same-repository PRs. Forks run the local suite without the private mock or its secrets. Never use `pull_request_target` to run benchmark code with secrets.
 
 ```sh
 SOCKET_URL=wss://127.0.0.1:8080/ws/chat \
@@ -53,7 +53,7 @@ NODE_TLS_REJECT_UNAUTHORIZED=0 LOG_LEVEL=silent \
 codspeed run -m simulation -- npm run bench:e2e -- benchmarks/e2e/messaging.bench.ts
 ```
 
-Use `-m memory` for memory measurements. Match the mock secret and use the TLS bypass only for the loopback test process.
+Use `-m memory` for memory measurements. Match the mock secret and use the TLS bypass only for the loopback test process, never in an application or with a real account.
 
 ## Reading memory results
 

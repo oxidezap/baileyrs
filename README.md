@@ -69,7 +69,7 @@ const auth = await createAuthenticationState(useMemoryStore())
 const sock = makeWASocket({ auth })
 ```
 
-The memory store is temporary. For persistence, implement byte-preserving `JsStoreCallbacks`, including atomic `commitSnapshot`, and keep the same device record across restarts. Propagate a failed read so it cannot reset the record or registration ID. See the [bridge storage contract](https://github.com/oxidezap/whatsapp-rust-bridge#persistent-storage) for the callback signatures.
+The memory store is temporary. For persistence, implement byte-preserving `JsStoreCallbacks`, including atomic `commitSnapshot`, and keep the same device record across restarts. Propagate a failed read so it cannot reset the record or registration ID. Bridge 0.27.0 made `commitSnapshot(name, state, entries, maintainIndex)` mandatory. Share the transaction or lock used by `commitPatch`. Replace the `mutation_mac` rows under the exact `name + ':'` prefix and write `state` to `sync_version[name]`. Empty entries clear those rows. If requested, replace the same prefix in `meta[mutation_mac_keys]` in that transaction. Resolve after persistence and propagate commit errors. See the [bridge storage contract](https://github.com/oxidezap/whatsapp-rust-bridge#persistent-storage).
 
 Standalone AES-backed media retry helpers need `initWasmEngine()` if a socket has yet to initialize the engine. On hosts, call `initSync()` first. Pass `makeMediaCryptoRuntime(runtime)` as the final argument to `getMediaKeys`, `encryptMediaRetryRequest` and `decryptMediaRetryData` when using a custom runtime.
 
@@ -97,7 +97,7 @@ The transactional snapshot becomes authoritative. Keep the old per-key files as 
 
 Custom upstream `{ creds, keys }` stores need `keys.bridgeTransaction` with backend-wide isolation and durable commits, plus `listKeys(type, prefix)` on the transaction view. Enumeration must include historical `bridge-mutation-mac` rows missing from the index. Keep saving `creds.update`.
 
-Before rollback, stop all writers and back up the directory. Run `prepareLegacyAuthRollback(folder, { offline: true })` for JSON or `prepareNativeAuthRollback(folder, { offline: true })` for native storage. Complete the export before opening an older adapter. Sessions imported with pending out-of-order gaps can need a fresh Signal handshake after rollback. Engines older than 0.2.8 cannot read seed-only skipped-key records. Preserve native-only rows during a downgrade.
+Before rollback, stop all writers and back up the directory. Run `prepareLegacyAuthRollback(folder, { offline: true })` for JSON or `prepareNativeAuthRollback(folder, { offline: true })` for native storage. Open the older adapter only after the export succeeds. If it fails, leave the old files closed until you can finish the export. Sessions imported with pending out-of-order gaps can need a fresh Signal handshake after rollback. Engines older than 0.2.8 cannot read seed-only skipped-key records. Preserve native-only rows during a downgrade.
 
 ### Bridge state in your key store
 
@@ -107,7 +107,7 @@ Custom native stores must advertise `capabilities.enumerate: true` and implement
 
 ### Connection lifecycle
 
-Rust retries transient drops and reports `connecting`, including during rate-limit backoff. Wait for the terminal `close`, emitted once after cleanup, before creating another socket. Calls can wait through reconnects. A caller-side timeout cannot cancel a send, and retrying with a different `messageId` can duplicate it.
+Rust retries transient drops and reports `connecting`, including during rate-limit backoff. Wait for the terminal `close`, emitted once after cleanup, before creating another socket. Register your handlers on the replacement. Alert on a liveness timeout during `connecting` and let the current process retry. Calls can wait through reconnects. A caller-side timeout cannot cancel a send, and retrying with a different `messageId` can duplicate it.
 
 | Terminal status    | Action                                                      |
 | ------------------ | ----------------------------------------------------------- |

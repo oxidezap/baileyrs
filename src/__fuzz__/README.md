@@ -8,7 +8,7 @@ npm run fuzz        # fuzz suite only
 npm run fuzz:deep   # larger budgets and WASM leak probe
 ```
 
-Failure reports include a seed, both results and a replay command when available. [Corpus](corpus) cases run before generated inputs.
+Divergence reports include the seed, both results and a replay command. A crash report can omit the results or input. [Corpus](corpus) cases run before generated inputs.
 
 | Variable                | Use                                                                  |
 | ----------------------- | -------------------------------------------------------------------- |
@@ -31,6 +31,6 @@ Failure reports include a seed, both results and a replay command when available
 
 ## Adding a target
 
-Follow an existing target and use the [runner](harness/runner.ts). Draw from its random generator so seeds replay. Minimize failures, keep them in the corpus and report exhausted time budgets.
+Follow an existing target and use the [runner](harness/runner.ts). Draw from its random generator so seeds replay. Return a divergence for each mismatch. An empty result counts as success. Minimize failures, keep them in the corpus and report exhausted time budgets.
 
 The shrinker can propose invalid candidates such as `{}` or `undefined`. A throw while checking a shrink candidate counts as a non-match. For a finite set, mark the target `exhaustive: true` and enumerate the inputs.
