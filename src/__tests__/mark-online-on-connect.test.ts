@@ -8,9 +8,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
-import type { ClientPolicies } from '@oxidezap/whatsapp-rust-bridge'
+import type { ClientPolicies, WasmWhatsAppClient } from '@oxidezap/whatsapp-rust-bridge'
 import { createAuthenticationState } from '../Compatibility/auth-state.ts'
 import { nodeRuntime } from '../Runtime/node.ts'
+import { makeWithClient } from '../Socket/client-operations.ts'
 import { createWASocketFactory } from '../Socket/core.ts'
 import { makeEventHandlers } from '../Socket/events.ts'
 import type { SocketContext } from '../Socket/types.ts'
@@ -50,10 +51,25 @@ const policiesFor = async (markOnlineOnConnect: boolean | undefined) => {
 	}
 }
 
-const presencesSentOnOpen = async (markOnlineOnConnect: boolean | undefined, onOpen?: (ctx: SocketContext) => void) => {
+const presencesSentOnOpen = async (
+	markOnlineOnConnect: boolean | undefined,
+	onOpen?: (ctx: SocketContext) => void,
+	clientState: 'resolved' | 'pending' = 'resolved'
+) => {
 	const sent: string[] = []
 	const reported: unknown[] = []
 	const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, child: () => logger }
+	const client = {
+		async sendPresence(type) {
+			sent.push(type)
+		}
+	} satisfies Pick<WasmWhatsAppClient, 'sendPresence'>
+	let resolveClient!: () => void
+	const clientReady = new Promise<WasmWhatsAppClient>(resolve => {
+		resolveClient = () => resolve(client as WasmWhatsAppClient)
+	})
+	if (clientState === 'resolved') resolveClient()
+
 	const ctx: SocketContext = {
 		ev: new EventEmitter() as unknown as SocketContext['ev'],
 		logger: logger as never,
@@ -63,12 +79,20 @@ const presencesSentOnOpen = async (markOnlineOnConnect: boolean | undefined, onO
 		getMe: () => undefined,
 		setUser: () => {},
 		reportUnexpectedError: error => reported.push(error),
-		withClient: async operation => operation({ sendPresence: async (type: string) => void sent.push(type) } as never)
+		withClient: makeWithClient(() => clientReady)
 	}
+	let opened = false
 	ctx.ev.on('connection.update', ({ connection }) => {
-		if (connection === 'open') onOpen?.(ctx)
+		if (connection === 'open') {
+			opened = true
+			onOpen?.(ctx)
+		}
 	})
-	makeEventHandlers(ctx, { onTerminalClose: (_, publish) => publish() }).onEvent?.({ type: 'connected' } as never)
+	makeEventHandlers(ctx, { onTerminalClose: (_, publish) => publish() }).onEvent?.({ type: 'connected', data: {} })
+	assert.equal(opened, true)
+	if (clientState === 'pending') await Promise.resolve()
+	assert.deepEqual(sent, [])
+	if (clientState === 'pending') resolveClient()
 	await new Promise(resolve => setImmediate(resolve))
 	assert.deepEqual(reported, [])
 	return sent
@@ -80,10 +104,12 @@ describe('markOnlineOnConnect', () => {
 		assert.deepEqual(await presencesSentOnOpen(false), ['unavailable'])
 	})
 
-	it("false still lets the caller's open listener mark the account available", async () => {
-		const markAvailable = (ctx: SocketContext) => void ctx.withClient(client => client.sendPresence('available'))
-		assert.deepEqual(await presencesSentOnOpen(false, markAvailable), ['unavailable', 'available'])
-	})
+	for (const clientState of ['resolved', 'pending'] as const) {
+		it(`false still lets the caller's open listener mark the account available with a ${clientState} client promise`, async () => {
+			const markAvailable = (ctx: SocketContext) => void ctx.withClient(client => client.sendPresence('available'))
+			assert.deepEqual(await presencesSentOnOpen(false, markAvailable, clientState), ['unavailable', 'available'])
+		})
+	}
 
 	it('true, or left to its default, keeps the engine announcing available', async () => {
 		assert.equal(await policiesFor(true), 'automatic')
