@@ -679,7 +679,11 @@ const createWASocketFactoryInner = (
 			fullConfig.dangerSkipCertChainVerify,
 			{
 				...makeHistorySyncAdmission(shouldSyncHistoryMessage),
-				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts
+				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
+				// Upstream sends `available` on open only when this is true. `false`
+				// leaves every global presence to `sendPresenceUpdate`, which also
+				// stops the engine announcing one after the push name sync.
+				presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
 			}
 		)
 		// `end()` can land while the client is still being built — a `sock.end()`
