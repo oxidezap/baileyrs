@@ -144,7 +144,7 @@ export type HostSocketConfig = {
 	linkPreviewImageThumbnailWidth?: number
 	enableAutoSessionRecreation?: boolean
 	enableRecentMessageCache?: boolean
-	/** `false` leaves every global presence to `sendPresenceUpdate`; the engine announces none. */
+	/** `false` sends `unavailable` on open and stops the engine from sending `available` on its own. */
 	markOnlineOnConnect?: boolean
 	transactionOpts?: { maxCommitRetries: number; delayBetweenTriesMs: number }
 	syncFullHistory?: boolean

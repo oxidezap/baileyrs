@@ -680,8 +680,6 @@ const createWASocketFactoryInner = (
 			{
 				...makeHistorySyncAdmission(shouldSyncHistoryMessage),
 				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
-				// `manual` stops the engine announcing `available` on connect and after
-				// the push name sync; the `connected` dispatcher sends `unavailable`.
 				presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
 			}
 		)
