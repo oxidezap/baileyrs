@@ -1,18 +1,34 @@
 # Choosing CI jobs
 
-`changes.mjs` shares one decision across CI, CodSpeed, autofix and previews. The latter three call `changes.yml`; CI keeps its existing selector job name for branch protection. It skips jobs only when every changed file is documentation in the explicit allowlist, the release manifest, or a package manifest whose only semantic change is the package's own version. Dependency versions, scripts, exports and other package fields run all jobs. Unknown files and workflow changes run all jobs too. This policy does not trust a PR title, author or branch name.
+[`changes.mjs`](changes.mjs) reads the full Git diff from the PR merge base or across the push range, including deleted paths and both sides of renames. It decides from the diff rather than the PR title, author or branch name. It skips jobs for paths on the documentation allowlist and release metadata, including a change to only the package's own version. Dependency, script, export, other package field, workflow and unknown changes run all jobs. Missing history, empty diffs and unreadable manifests also run all jobs.
 
-The selector reads the entire Git diff, including deleted paths and both sides of renames. PRs compare from the merge base, including fork commits fetched by checkout. Pushes compare the whole before/after range. Missing history, empty diffs and malformed manifests run all jobs. No API pagination or patch truncation can hide changes.
+Keep `All checks passed` required in branch protection. CI and the shared selector in [`changes.yml`](../../.github/workflows/changes.yml) use the same decision. Selector failure fails the aggregate check. Release verification requests a full run. Manual CodSpeed runs always measure, and fork jobs skip the private Bartender mock.
 
-CI retains `All checks passed` and the existing job names. Require the aggregate check in branch protection. A selector failure fails that aggregate; it cannot turn missing outputs into success. Forks still skip private Bartender jobs without gaining secrets. Release verification passes `full: true`, and manual CodSpeed runs always measure. No release or nightly fuzz gates change.
+Run the selector tests with Node 24 and Git.
 
-Run `node --test scripts/__tests__/ci-changes.test.mjs` to verify the selection matrix. The selector needs Node 24 and Git, without npm dependencies or API credentials.
-
+```sh
+node --test scripts/__tests__/ci-changes.test.mjs
+```
 
 ## Mock service readiness
 
-CI and CodSpeed require a completed HTTP 200 from the loopback mock's `/api/status`, without following redirects. Each request has a two-second deadline and the whole wait has a thirty-second budget. A TCP listener, an HTTP error, or an unfinished response cannot report readiness. The self-signed certificate exception is scoped to this loopback probe.
+[`wait-for-mock.mjs`](wait-for-mock.mjs) requires a complete HTTP 200 from the loopback mock's `/api/status` without redirects. Requests have a two-second deadline and the wait has a thirty-second budget. The TLS exception applies only to this loopback probe. E2E tests still wait for each session to synchronize. HTTP readiness alone cannot validate a returning login or explain ACK 503.
 
-This is service readiness only. E2E tests must independently wait for their own session synchronization before generating traffic. A service probe cannot qualify a returning login or establish a cause for ACK 503.
+Before accepting an image, set `BARTENDER_IMAGE` to the exact `image@sha256:digest` and record its OCI source, revision and build provenance. Verify that the private image actually serves the route described by devcenter commit `cf207606c0b073dbdb2e40a293f38887b2b7152d`.
 
-Run `node --test scripts/__tests__/wait-for-mock.test.mjs`. Before accepting an image, run `node scripts/ci/wait-for-mock.mjs` against that exact digest and record its OCI source/revision and build provenance. The `/api/status` contract is present in devcenter `cf207606c0b073dbdb2e40a293f38887b2b7152d`; this does not establish that the private Bartender digest contains that source. Missing status support must fail validation rather than falling back to the root route or changing the image pin without evidence.
+```sh
+(
+  docker run --rm -d --name baileyrs-readiness -p 127.0.0.1:8080:8080 \
+    -e CHATSTATE_TTL_SECS=3 -e ADV_SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+    "${BARTENDER_IMAGE:?Set the image and digest}" || exit "$?"
+  probe_status=0
+  node scripts/ci/wait-for-mock.mjs || probe_status=$?
+  stop_status=0
+  docker stop baileyrs-readiness || stop_status=$?
+  exit "$((probe_status != 0 ? probe_status : stop_status))"
+)
+```
+
+```sh
+node --test scripts/__tests__/wait-for-mock.test.mjs
+```
