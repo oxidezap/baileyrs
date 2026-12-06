@@ -602,6 +602,10 @@ const ADAPTERS = {
 	},
 
 	// ── Acknowledged but no Baileys equivalent (noop) ──
+	// The response acknowledges the request. History arrives through history_sync.
+	full_history_sync_on_demand_response: () => ({ type: 'noop', bridgeType: 'full_history_sync_on_demand_response' }),
+	scheduled_message_posted: () => ({ type: 'noop', bridgeType: 'scheduled_message_posted' }),
+	scheduled_message_revealed: () => ({ type: 'noop', bridgeType: 'scheduled_message_revealed' }),
 	self_push_name_updated: () => ({ type: 'noop', bridgeType: 'self_push_name_updated' }),
 	client_expiration_changed: () => ({ type: 'noop', bridgeType: 'client_expiration_changed' }),
 	offline_sync_completed: data => ({

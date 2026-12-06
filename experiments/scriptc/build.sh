@@ -2,13 +2,14 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-if [[ $(scriptc --version) != 0.5.0 ]]; then
-	echo 'Install Scriptc 0.5.0 before building the bot.' >&2
+version=0.5.1
+if [[ $(scriptc --version) != "$version" ]]; then
+	echo "Install Scriptc $version before building the bot." >&2
 	exit 1
 fi
 
 out="$PWD/.scriptc"
-libnode="$out/toolchain/node_modules/@scriptc/libnode-linux-x64-gnu"
+libnode="$out/toolchain-$version/node_modules/@scriptc/libnode-linux-x64-gnu"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$cache" "$out"
 stage=$(mktemp -d "$cache/baileyrs-scriptc.XXXXXX")

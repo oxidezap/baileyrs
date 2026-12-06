@@ -46,12 +46,12 @@ describe('unsupportedConfigKeys', () => {
 	// reads the same for the same set of options however the config was built.
 	it('lists several in a stable order', () => {
 		const keys = unsupportedConfigKeys({
-			markOnlineOnConnect: true,
+			fireInitQueries: true,
 			browser: ['x', 'y', 'z'],
 			cachedGroupMetadata: async () => undefined
 		})
 
-		expect(keys).toEqual(['markOnlineOnConnect', 'cachedGroupMetadata'])
+		expect(keys).toEqual(['fireInitQueries', 'cachedGroupMetadata'])
 	})
 
 	it('stays quiet for a config of only supported options', () => {
@@ -117,10 +117,10 @@ describe('warnUnsupportedConfig', () => {
 	}
 
 	it('names every unsupported key the caller passed', () => {
-		const warnings = collect({ getMessage: async () => undefined, markOnlineOnConnect: true })
+		const warnings = collect({ getMessage: async () => undefined, fireInitQueries: true })
 
 		expect(warnings.length).toBe(1)
-		expect(warnings[0]?.payload.options).toEqual(['markOnlineOnConnect', 'getMessage'])
+		expect(warnings[0]?.payload.options).toEqual(['fireInitQueries', 'getMessage'])
 	})
 
 	it('points at the engine rather than blaming the caller', () => {

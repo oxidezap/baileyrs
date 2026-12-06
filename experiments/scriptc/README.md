@@ -3,12 +3,12 @@
 Scriptc compiles the reply function. Baileyrs and its dependencies run in
 embedded Node. The bot replies `pong` to `ping` and saves its session in `auth/`.
 
-On Linux x86-64 glibc, install clang and [Scriptc 0.5.0](https://github.com/vercel-labs/scriptc/releases/tag/v0.5.0).
+On Linux x86-64 glibc, install clang and [Scriptc 0.5.1](https://github.com/vercel-labs/scriptc/releases/tag/v0.5.1).
 
 ```sh
 npm ci --ignore-scripts
 npm run build
-npm install --prefix .scriptc/toolchain --ignore-scripts --save-exact @scriptc/libnode-linux-x64-gnu@0.5.0
+npm install --prefix .scriptc/toolchain-0.5.1 --ignore-scripts --save-exact @scriptc/libnode-linux-x64-gnu@0.5.1
 bash experiments/scriptc/build.sh
 PHONE_NUMBER=1234567890 .scriptc/bot
 ```

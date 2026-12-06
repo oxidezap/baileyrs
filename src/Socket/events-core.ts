@@ -350,7 +350,16 @@ const emitConnectionUpdate = (ctx: SocketContext, update: Partial<ConnectionStat
 
 const DISPATCHERS: DispatcherMap = {
 	// ── Connection lifecycle ──
-	connected: (_, { ctx }) => emitConnectionUpdate(ctx, { connection: 'open' }),
+	connected: (_, { ctx }) => {
+		// Upstream marks the account unavailable on open when it is not marked online,
+		// from a listener that runs before the caller's, so a caller's presence wins.
+		if (ctx.fullConfig.markOnlineOnConnect === false) {
+			ctx
+				.withClient(client => client.sendPresence('unavailable'))
+				.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
+		}
+		emitConnectionUpdate(ctx, { connection: 'open' })
+	},
 	offlineSyncCompleted: (_, { ctx }) =>
 		emitConnectionUpdate(ctx, {
 			receivedPendingNotifications: true

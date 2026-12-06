@@ -27,13 +27,24 @@ test('the compiled bot restores its session and replies to ping', { timeout: 40_
 		try {
 			await once(child, 'spawn')
 			let output = ''
+			let ready = false
+			const deadline = AbortSignal.timeout(15_000)
 			// Bartender can replace Signal sessions until the final startup history chunk.
-			for await (const [chunk] of on(child.stdout, 'data', { signal: AbortSignal.timeout(15_000), close: ['end'] })) {
-				output = (output + chunk.toString()).slice(-65_536)
-				const history = output.indexOf('Type: Some(NON_BLOCKING_DATA)')
-				if (history >= 0 && output.includes('Successfully processed HistorySync', history)) break
+			try {
+				for await (const [chunk] of on(child.stdout, 'data', { signal: deadline, close: ['end'] })) {
+					output = (output + chunk.toString()).slice(-65_536)
+					const history = output.indexOf('Type: Some(NON_BLOCKING_DATA)')
+					ready = history >= 0 && output.includes('Successfully processed HistorySync', history)
+					if (ready) break
+				}
+				if (!ready && child.exitCode === null && child.signalCode === null) {
+					await once(child, 'exit', { signal: deadline })
+				}
+			} catch (cause) {
+				throw new Error(`Compiled bot startup failed\n${output}`, { cause })
 			}
-			assert.equal(child.exitCode, null, output)
+			const status = child.signalCode ?? child.exitCode
+			assert.ok(ready && status === null, `Compiled bot exited during startup (${status ?? 'stdout ended'})\n${output}`)
 			const [reply] = await Promise.all([
 				waitForMessage(
 					peer.sock,
