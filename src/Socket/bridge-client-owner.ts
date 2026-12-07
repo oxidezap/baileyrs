@@ -117,7 +117,8 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 
 	/** `releaseQuietly`, but joinable through `settled()`. */
 	const trackRelease = (target: WasmWhatsAppClient) => {
-		const running = releaseQuietly(target).finally(() => pendingReleases.delete(running))
+		let running: Promise<void>
+		running = releaseQuietly(target).finally(() => pendingReleases.delete(running))
 		pendingReleases.add(running)
 		return running
 	}

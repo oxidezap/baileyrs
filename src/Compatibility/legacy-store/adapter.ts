@@ -65,25 +65,30 @@ function createWarn(logger?: LegacyStoreLogger): Warn {
 function withPendingCallbacks(store: WrappedLegacyStore): WrappedLegacyStore {
 	const pending = new Set<Promise<unknown>>()
 	const track = <T>(operation: Promise<T>): Promise<T> => {
-		pending.add(operation)
+		const tracked: Promise<unknown> = operation
+		pending.add(tracked)
 		void operation.then(
-			() => pending.delete(operation),
+			() => pending.delete(tracked),
 			() => {} // Retain failure until a flush observes it.
 		)
 		return operation
 	}
 	return {
 		...store,
-		get: (...args) => track(Promise.resolve(store.get(...args))),
-		getMany: (...args) => track(Promise.resolve(store.getMany!(...args))),
-		set: (...args) => track(Promise.resolve(store.set(...args))),
-		setMany: (...args) => track(Promise.resolve(store.setMany!(...args))),
-		delete: (...args) => track(Promise.resolve(store.delete(...args))),
-		deleteMany: (...args) => track(Promise.resolve(store.deleteMany!(...args))),
-		commitPatch: (...args) => track(Promise.resolve(store.commitPatch(...args))),
-		commitSnapshot: (...args) => track(Promise.resolve(store.commitSnapshot(...args))),
-		storeReceivedTcToken: (...args) => track(Promise.resolve(store.storeReceivedTcToken(...args))),
-		touchTcTokenSenderTimestamp: (...args) => track(Promise.resolve(store.touchTcTokenSenderTimestamp(...args))),
+		get: (namespace, key) => track(Promise.resolve(store.get(namespace, key))),
+		getMany: (namespace, keys) => track(Promise.resolve(store.getMany!(namespace, keys))),
+		set: (namespace, key, value) => track(Promise.resolve(store.set(namespace, key, value))),
+		setMany: (namespace, entries) => track(Promise.resolve(store.setMany!(namespace, entries))),
+		delete: (namespace, key) => track(Promise.resolve(store.delete(namespace, key))),
+		deleteMany: (namespace, keys) => track(Promise.resolve(store.deleteMany!(namespace, keys))),
+		commitPatch: (name, state, removed, added, maintainIndex) =>
+			track(Promise.resolve(store.commitPatch(name, state, removed, added, maintainIndex))),
+		commitSnapshot: (name, state, entries, maintainIndex) =>
+			track(Promise.resolve(store.commitSnapshot(name, state, entries, maintainIndex))),
+		storeReceivedTcToken: (jid, token, timestamp) =>
+			track(Promise.resolve(store.storeReceivedTcToken(jid, token, timestamp))),
+		touchTcTokenSenderTimestamp: (jid, timestamp) =>
+			track(Promise.resolve(store.touchTcTokenSenderTimestamp(jid, timestamp))),
 		async flush() {
 			const deadline = Date.now() + 30_000
 			const errors = new Map<Promise<unknown>, unknown>()

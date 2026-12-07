@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 function patch(path, before, after) {
 	const source = readFileSync(path, 'utf8')
@@ -61,6 +62,124 @@ function tryLock(fd) {
 	const source = readFileSync(long, 'utf8')
 	if (!source.includes('cached = loadCjsLongConstructor() ?? LongESM;')) throw new Error(`Unexpected source in ${long}`)
 	writeFileSync(long, "import Long from 'long';\nexport const getLongConstructor = () => Long;\nexport default Long;\n")
+
+	const proto = 'node_modules/@oxidezap/baileyrs/lib/Compatibility/proto-runtime.js'
+	const protoSource = readFileSync(proto, 'utf8')
+	const base64Start = protoSource.indexOf('const nodeBytesFromBase64 = ')
+	const base64End = protoSource.indexOf('\n};', base64Start)
+	if (
+		base64Start < 0 ||
+		base64End < 0 ||
+		!protoSource.slice(base64Start, base64End).includes("getBuiltinModule?.('buffer')")
+	) {
+		throw new Error(`Unexpected source in ${proto}`)
+	}
+	writeFileSync(
+		proto,
+		`import { Buffer } from 'node:buffer';\n${protoSource.slice(0, base64Start)}const nodeBytesFromBase64 = value => Buffer.from(value, 'base64');${protoSource.slice(base64End + 3)}`
+	)
+}
+
+function prepareHost(mode) {
+	const path = mode === '--native-mock' ? 'socket-runtime.mjs' : 'socket.mjs'
+	const source = readFileSync(path, 'utf8')
+	const legacy = `\tconst { makeWASocket, useMultiFileAuthState } = await import('@oxidezap/baileyrs')\n\tconst { state } = await useMultiFileAuthState('auth')`
+	if (source.split(legacy).length !== 2) throw new Error(`Unexpected source in ${path}`)
+	writeFileSync(
+		path,
+		`import '@oxidezap/whatsapp-rust-bridge'
+import { createAuthenticationState, makeWASocket } from './baileyrs/host-surface.js'
+import { useBridgeStore } from './baileyrs/Utils/use-bridge-store.js'
+${source.replace(legacy, "\tconst state = await createAuthenticationState(await useBridgeStore('auth'))")}`
+	)
+
+	const lib = 'node_modules/@oxidezap/baileyrs/lib'
+	patch(
+		path,
+		'\tconst sock = makeWASocket({ ...config, auth: state })',
+		`\tconst openSocket = /** @type {(options: unknown) => ReturnType<typeof makeWASocket>} */ (
+		/** @type {unknown} */ (makeWASocket)
+	)
+	const sock = openSocket({ ...config, auth: state })`
+	)
+	patch(
+		`${lib}/Runtime/stream.js`,
+		"const builtinLoader = globalThis.process?.getBuiltinModule;\nconst nodeStream = builtinLoader?.('node:stream');\nconst NodeReadable = nodeStream?.Readable;",
+		"import { Readable as NodeReadable } from 'node:stream';"
+	)
+
+	const browser = `${lib}/Utils/browser-utils.js`
+	const browserSource = readFileSync(browser, 'utf8')
+	writeFileSync(browser, `import * as nativeOs from 'node:os';\n${browserSource}`)
+	patch(browser, "value?.getBuiltinModule?.('os')?.platform?.()", 'nativeOs.platform()')
+	patch(browser, "globalThis.process?.getBuiltinModule?.('os')", 'nativeOs')
+	patch(`${lib}/Socket/bridge-client-owner.js`, 'Promise.all(pendingReleases)', 'Promise.all([...pendingReleases])')
+}
+
+async function prepareEnums() {
+	const ts = (await import('typescript-compat-auditor')).default
+	for (const file of [
+		'node_modules/@oxidezap/baileyrs/lib/WAProto/runtime.d.ts',
+		'node_modules/@oxidezap/whatsapp-rust-bridge/dist/proto-types.d.ts'
+	]) {
+		const source = readFileSync(file, 'utf8')
+		const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+		const edits = []
+		function visit(node) {
+			if (ts.isEnumDeclaration(node)) {
+				const name = node.name.text
+				const values = node.members.map(member => {
+					if (!ts.isIdentifier(member.name) || !member.initializer)
+						throw new Error('Unexpected enum member in ' + file + ': ' + member.getText(ast))
+					return [member.name.text, member.initializer.getText(ast)]
+				})
+				const type = values.map(([, value]) => value).join(' | ')
+				const properties = values.map(([key, value]) => 'readonly ' + key + ': ' + value + ';').join(' ')
+				const members = values.map(([key, value]) => 'type ' + key + ' = ' + value + ';').join(' ')
+				const replacement =
+					'type ' +
+					name +
+					' = ' +
+					type +
+					'; const ' +
+					name +
+					': { ' +
+					properties +
+					' }; namespace ' +
+					name +
+					' { ' +
+					members +
+					' }'
+				edits.push([node.getStart(ast), node.end, replacement])
+				return
+			}
+			ts.forEachChild(node, visit)
+		}
+		visit(ast)
+		if (!edits.length) throw new Error('No enums in ' + file)
+		let code = source
+		for (const [start, end, replacement] of edits.toReversed())
+			code = code.slice(0, start) + replacement + code.slice(end)
+		writeFileSync(file, code)
+	}
+}
+
+function prepareEmitter() {
+	const path = 'node_modules/@oxidezap/baileyrs/lib/Compatibility/websocket-client.js'
+	patch(path, "import { EventEmitter } from 'events';", "import EventEmitter from 'events/events.js';")
+	const source = readFileSync(path, 'utf8')
+	writeFileSync(
+		path,
+		source
+			.replaceAll(
+				/\bsuper\.(\w+)\(([^\n]*?)\)/g,
+				(_, method, args) => `EventEmitter.prototype.${method}.call(this${args ? `, ${args}` : ''})`
+			)
+			.replace(
+				'EventEmitter.prototype.listenerCount.call(this, eventName, listener)',
+				'listener === undefined ? EventEmitter.prototype.listenerCount.call(this, eventName) : this.listeners(eventName).filter(candidate => candidate === listener).length'
+			)
+	)
 }
 
 async function prepareBridge() {
@@ -175,12 +294,88 @@ async function prepareStaticRuntime() {
 	writeFileSync(logger, `${loggerSource.slice(0, deferred)}export default resolveRootLogger();\n`)
 }
 
+async function prepareBoom() {
+	const ts = (await import('typescript-compat-auditor')).default
+	const lib = 'node_modules/@oxidezap/baileyrs/lib'
+	const path = `${lib}/Utils/boom.js`
+	const source = readFileSync(path, 'utf8')
+	const start = source.indexOf('class FallbackBoom extends Error {')
+	const end = source.indexOf('/** Local `isBoom`', start)
+	const exports = source.indexOf('const loadBoomPeer =', end)
+	if (start < 0 || end < 0 || exports < 0) throw new Error(`Unexpected source in ${path}`)
+	writeFileSync(
+		path,
+		`${source.slice(0, start)}export function createBoom(messageOrError, options = {}) {
+    if (messageOrError !== undefined && typeof messageOrError !== 'string') {
+        throw new TypeError('The staged Boom factory takes a message string');
+    }
+    const { statusCode = 500, data = null, ctor = createBoom } = options;
+    const error = new Error(messageOrError ?? undefined);
+    if (typeof Error.captureStackTrace === 'function') Error.captureStackTrace(error, ctor);
+    error.data = data ?? null;
+    const initialized = initializeBoom(error, statusCode);
+    Object.defineProperty(initialized, 'typeof', { value: ctor });
+    if (options.decorate) Object.assign(initialized, options.decorate);
+    return initialized;
+}
+${source.slice(end, exports)}export { createBoom as Boom, isBoomFallback as isBoom, boomifyFallback as boomify };\n`
+	)
+	const declarations = `${lib}/Utils/boom.d.ts`
+	writeFileSync(
+		declarations,
+		`${readFileSync(declarations, 'utf8')}\nexport declare function createBoom<Data = unknown>(message?: string, options?: BoomOptions<Data>): Boom<Data>;\n`
+	)
+
+	for (const entry of readdirSync(lib, { recursive: true, withFileTypes: true })) {
+		if (!entry.isFile() || !entry.name.endsWith('.js')) continue
+		const file = join(entry.parentPath, entry.name)
+		let code = readFileSync(file, 'utf8')
+		if (!/import \{ Boom \} from ['"].*boom\.js['"]/.test(code)) continue
+		const ast = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+		const edits = []
+		let needsPredicate = false
+		function visit(node) {
+			if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Boom') {
+				edits.push({ start: node.getStart(ast), end: node.expression.getStart(ast), value: '' })
+			}
+			if (
+				ts.isBinaryExpression(node) &&
+				node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+				ts.isIdentifier(node.right) &&
+				node.right.text === 'Boom'
+			) {
+				needsPredicate = true
+				edits.push({ start: node.getStart(ast), end: node.end, value: `isNativeBoom(${node.left.getText(ast)})` })
+			}
+			ts.forEachChild(node, visit)
+		}
+		visit(ast)
+		for (const edit of edits.toSorted((a, b) => b.start - a.start)) {
+			code = code.slice(0, edit.start) + edit.value + code.slice(edit.end)
+		}
+		writeFileSync(
+			file,
+			code.replace(
+				'import { Boom }',
+				`import { createBoom as Boom${needsPredicate ? ', isBoom as isNativeBoom' : ''} }`
+			)
+		)
+	}
+}
+
 const [entry, mode] = process.argv.slice(2)
 if (entry === '--bridge-probe') await prepareBridge()
 else {
 	prepareBot(entry)
 	if (mode === '--native' || mode === '--native-mock') {
+		prepareHost(mode)
+		prepareEmitter()
 		await prepareBridge()
 		await prepareStaticRuntime()
+	}
+	if (mode !== '--native-lock') await prepareBoom()
+	if (mode === '--native' || mode === '--native-mock') {
+		await prepareEnums()
+		renameSync('node_modules/@oxidezap/baileyrs/lib', 'baileyrs')
 	}
 }

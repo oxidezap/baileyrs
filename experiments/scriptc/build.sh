@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:---native}
 case "$mode" in
-	--native|--native-mock|--native-lock|--bridge-probe|--hybrid|--mock) ;;
-	*) echo 'Usage: build.sh [--native|--native-mock|--native-lock|--bridge-probe|--hybrid|--mock]' >&2; exit 1 ;;
+	--native|--native-mock|--native-lock|--native-boom|--bridge-probe|--hybrid|--mock) ;;
+	*) echo 'Usage: build.sh [--native|--native-mock|--native-lock|--native-boom|--bridge-probe|--hybrid|--mock]' >&2; exit 1 ;;
 esac
 version=0.5.1
 if [[ $(scriptc --version) != "$version" ]]; then
@@ -74,9 +74,17 @@ if [[ $mode == --native* ]]; then
 		entry=lock-smoke.ts
 		binary=native-lock-smoke
 		cp "$native_sources/$entry" .
+	elif [[ $mode == --native-boom ]]; then
+		entry=boom-smoke.mjs
+		binary=native-boom-smoke
+		cp "$native_sources/$entry" .
 	fi
 	node "$native_sources/prepare.mjs" "$entry" "$mode"
-	scriptc build "$entry" --node-islands=off --tier=static-only --npm-static=@oxidezap/baileyrs... \
+	if [[ $mode == --native-boom ]]; then
+		cp "$package_dir/lib/Utils/boom.js" boom-native.mjs
+	fi
+	scriptc build "$entry" --node-islands=off --tier=static-only \
+		--npm-static=@oxidezap/whatsapp-rust-bridge...,long,events \
 		--ffi ffi.json --no-keep-llvm -o "$out/$binary"
 	exit
 fi

@@ -1,8 +1,9 @@
 # Fully native Scriptc bot
 
 The target is a ping-pong bot that compiles with `--node-islands=off` and
-`--tier=static-only`. It must restore its on-disk session and pass a Bartender
-round trip without loading Node. The full native build is currently blocked.
+`--tier=static-only`, restores its on-disk session and passes a Bartender
+round trip without loading Node. Scriptc can emit a binary with deferred
+errors. Run the Bartender test to check the paths used by the bot.
 
 On Linux x86-64 glibc, install clang and [Scriptc 0.5.1](https://github.com/vercel-labs/scriptc/releases/tag/v0.5.1).
 
@@ -29,23 +30,38 @@ The native bridge stage embeds the original Rust WASM bytes and rewrites
 JavaScript glue that the compiler rejects. It uses the known protobuf schema
 without the namespace's synthetic unknown-child `Proxy` behavior. The bot
 stage also generates direct wrappers for the declared bridge methods and
-resolves the fallback logger at startup. The bridge itself can be tested
-separately with a SHA-256 check:
+resolves the fallback logger at startup. It uses the host socket factory with
+the existing file-backed auth store. The builder presents baileyrs as local
+modules so Scriptc reports per-file errors. The staged socket facade uses the
+locked `events` package. The copied protobuf declarations describe enums as
+runtime objects with literal values. The staged Boom factory handles the
+string and empty constructors used by the bot. The bridge and Boom paths can
+be tested separately:
 
 ```sh
 bash experiments/scriptc/build.sh --bridge-probe && .scriptc/native-bridge-probe
+bash experiments/scriptc/build.sh --native-boom && .scriptc/native-boom-smoke
 ```
 
 ## Bartender
 
 Start the loopback Bartender service from the [CI workflow](../../.github/workflows/ci.yml).
-The native test checks the process's mapped libraries after startup.
+Trust the mock service's self-signed certificate for the test processes. The
+native test checks the process's mapped libraries after startup.
 
 ```sh
+mkdir -p .scriptc
+openssl s_client -connect 127.0.0.1:8080 -showcerts </dev/null 2>/dev/null | \
+  openssl x509 -out .scriptc/bartender.pem
+scriptc build experiments/scriptc/native/wss-smoke.ts --node-islands=off \
+  --tier=static-only --no-keep-llvm -o .scriptc/native-wss-smoke
+NODE_EXTRA_CA_CERTS="$PWD/.scriptc/bartender.pem" .scriptc/native-wss-smoke
+
 bash experiments/scriptc/build.sh --native-mock && \
-  SOCKET_URL=wss://127.0.0.1:8080/ws/chat NODE_TLS_REJECT_UNAUTHORIZED=0 \
+  SOCKET_URL=wss://127.0.0.1:8080/ws/chat NODE_EXTRA_CA_CERTS="$PWD/.scriptc/bartender.pem" \
   ADV_SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
-  SCRIPTC_NATIVE_MOCK=1 node --test experiments/scriptc/ping-pong.test-e2e.ts
+  SCRIPTC_NATIVE_MOCK=1 SCRIPTC_DEFERRED_REPORT=all \
+  node --test experiments/scriptc/ping-pong.test-e2e.ts
 ```
 
 The hybrid comparison compiles the reply function and runs baileyrs, the
