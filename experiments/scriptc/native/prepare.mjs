@@ -208,6 +208,12 @@ async function prepareBridge() {
 	)
 	patch(bridge, 'let t,i=new e.TextEncoder,n=new e.TextDecoder', 'let t,i=new TextEncoder,n=new TextDecoder')
 	patch(bridge, 't=new e.TextDecoder("utf-8",{fatal:!0})', 't=new TextDecoder("utf-8",{fatal:!0})')
+	patch(bridge, 'null!==te&&0!==te.byteLength', 'null!==te&&te.buffer===ge.memory.buffer')
+	patch(
+		bridge,
+		'null===Q||!0===Q.buffer.detached||void 0===Q.buffer.detached&&Q.buffer!==ge.memory.buffer',
+		'null===Q||Q.buffer!==ge.memory.buffer'
+	)
 	patch(
 		bridge,
 		'i.encodeInto&&(o.encodeUtf8Into=i.encodeInto.bind(i))',

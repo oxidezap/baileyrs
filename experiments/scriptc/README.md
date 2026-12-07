@@ -27,7 +27,8 @@ node experiments/scriptc/native/check-lock.mjs
 ```
 
 The native bridge stage embeds the original Rust WASM bytes and rewrites
-JavaScript glue that the compiler rejects. It uses the known protobuf schema
+JavaScript glue that the compiler rejects. It refreshes byte views when WASM
+memory grows. It uses the known protobuf schema
 without the namespace's synthetic unknown-child `Proxy` behavior. The bot
 stage also generates direct wrappers for the declared bridge methods and
 resolves the fallback logger at startup. It uses the host socket factory with
@@ -35,8 +36,8 @@ the existing file-backed auth store. The builder presents baileyrs as local
 modules so Scriptc reports per-file errors. The staged socket facade uses the
 locked `events` package. The copied protobuf declarations describe enums as
 runtime objects with literal values. The staged Boom factory handles the
-string and empty constructors used by the bot. The bridge and Boom paths can
-be tested separately:
+string and empty constructors used by the bot. The bridge probe checks SHA-256
+and signature verification. Run it and the Boom probe separately:
 
 ```sh
 bash experiments/scriptc/build.sh --bridge-probe && .scriptc/native-bridge-probe

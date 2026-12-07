@@ -38,7 +38,7 @@ cd "$stage"
 if [[ $mode == --bridge-probe ]]; then
 	cp "$native_sources/bridge-probe.ts" .
 	node "$native_sources/prepare.mjs" --bridge-probe
-	scriptc build bridge-probe.ts --node-islands=off --npm-static=@oxidezap/whatsapp-rust-bridge... \
+	scriptc build bridge-probe.ts --node-islands=off --tier=static-only --npm-static=@oxidezap/whatsapp-rust-bridge... \
 		--no-keep-llvm -o "$out/native-bridge-probe"
 	exit
 fi
