@@ -1,5 +1,5 @@
 import { settleBeforeFlushDeadline, flushDeadlineError, settledFlushError } from '../../Utils/flush-deadline.ts'
-import { atomicCallbacks, rowKey, type AtomicRows } from '../../Utils/atomic-store.ts'
+import { atomicCallbacks, AtomicMapView, rowKey, type AtomicRows } from '../../Utils/atomic-store.ts'
 // Baileys legacy auth-state projection onto the bridge's neutral byte store.
 import { Buffer } from 'node:buffer'
 import type { AuthenticationState } from '../../Types/index.ts'
@@ -395,7 +395,8 @@ export async function wrapLegacyStore(
 				throw error
 			})
 	}
-	const atomicMethods = (stores: AtomicSelection[]) => atomicCallbacks(change => atomic(stores, change))
+	const atomicMethods = (stores: AtomicSelection[]) =>
+		atomicCallbacks(change => atomic(stores, rows => change(new AtomicMapView(rows))))
 
 	const result: WrappedLegacyStore = {
 		commitPatch(name, stateBytes, removed, added, maintainIndex) {

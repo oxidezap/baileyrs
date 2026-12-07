@@ -1,9 +1,7 @@
-type TimerHandle = ReturnType<typeof setTimeout>
-
 type Entry<V> = {
 	value: V
 	expiresAt: number
-	timer?: TimerHandle
+	cancelTimer?: () => void
 }
 
 export type ExpiringLruMapOptions<K, V> = {
@@ -31,10 +29,7 @@ export class ExpiringLruMap<K, V> {
 			value,
 			expiresAt: Date.now() + this.options.ttl
 		}
-		entry.timer = setTimeout(() => {
-			if (this.entries.get(key) === entry) this.delete(key)
-		}, this.options.ttl)
-		entry.timer.unref?.()
+		this.scheduleExpiration(key, entry)
 		this.entries.set(key, entry)
 
 		const max = this.options.max
@@ -62,7 +57,7 @@ export class ExpiringLruMap<K, V> {
 		const entry = this.entries.get(key)
 		if (!entry) return false
 		this.entries.delete(key)
-		if (entry.timer) clearTimeout(entry.timer)
+		entry.cancelTimer?.()
 		this.options.dispose?.(entry.value, key)
 		return true
 	}
@@ -72,11 +67,16 @@ export class ExpiringLruMap<K, V> {
 	}
 
 	private refreshTimer(key: K, entry: Entry<V>): void {
-		if (entry.timer) clearTimeout(entry.timer)
+		entry.cancelTimer?.()
 		entry.expiresAt = Date.now() + this.options.ttl
-		entry.timer = setTimeout(() => {
+		this.scheduleExpiration(key, entry)
+	}
+
+	private scheduleExpiration(key: K, entry: Entry<V>): void {
+		const timer = setTimeout(() => {
 			if (this.entries.get(key) === entry) this.delete(key)
 		}, this.options.ttl)
-		entry.timer.unref?.()
+		timer.unref?.()
+		entry.cancelTimer = () => clearTimeout(timer)
 	}
 }
