@@ -12,7 +12,7 @@ import type { SocketContext } from './types.ts'
  * handler throws would cost the session its borrowed batches. A handler that
  * fails is reported through the logger and the caller carries on.
  *
- * The return type says `void`, which an `async` handler also satisfies, so a
+ * The public return type says `void`, which an `async` handler also satisfies, so a
  * handler that rejects rather than throws is contained the same way. Left
  * loose it would surface as an unhandled rejection, which ends the process
  * under `--unhandled-rejections=strict`.
@@ -23,12 +23,12 @@ export const makeUnexpectedErrorReporter = (logger: ILogger) => {
 		logger.error({ err: reportingError }, 'the onUnexpectedError handler threw')
 		logUnexpected(err, msg)
 	}
-	let handler: (err: unknown, msg: string) => void = logUnexpected
+	let handler: (err: unknown, msg: string) => unknown = logUnexpected
 
 	return {
 		report: (err: unknown, msg: string) => {
 			try {
-				const settled = handler(err, msg) as unknown
+				const settled = handler(err, msg)
 				if (settled instanceof Promise) {
 					settled.catch(reportingError => logHandlerFailure(err, msg, reportingError))
 				}
@@ -36,7 +36,7 @@ export const makeUnexpectedErrorReporter = (logger: ILogger) => {
 				logHandlerFailure(err, msg, reportingError)
 			}
 		},
-		get handler() {
+		get handler(): (err: unknown, msg: string) => void {
 			return handler
 		},
 		set handler(next: (err: unknown, msg: string) => void) {

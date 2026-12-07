@@ -1,24 +1,30 @@
-# Scriptc ping-pong bot
+# Fully native Scriptc bot
 
-Scriptc compiles the reply function. Baileyrs and its dependencies run in
-embedded Node. The bot replies `pong` to `ping` and saves its session in `auth/`.
+The target is a ping-pong bot that compiles with `--node-islands=off` and
+`--tier=static-only`. It must restore its on-disk session and pass a Bartender
+ping/pong round trip without loading Node. The full native build is currently blocked.
 
 On Linux x86-64 glibc, install clang and [Scriptc 0.5.1](https://github.com/vercel-labs/scriptc/releases/tag/v0.5.1).
 
 ```sh
 npm ci --ignore-scripts
 npm run build
-npm install --prefix .scriptc/toolchain-0.5.1 --ignore-scripts --save-exact @scriptc/libnode-linux-x64-gnu@0.5.1
 bash experiments/scriptc/build.sh
-PHONE_NUMBER=1234567890 .scriptc/bot
 ```
 
-For the first pairing, use your phone number with country code and digits only.
-Keep the libnode pack at its build path. On Node 24, the same bot runs with
-`PHONE_NUMBER=1234567890 node experiments/scriptc/bot.ts` after `npm run build`.
+The hybrid build is a comparison point. It compiles the reply function and
+runs baileyrs, the bridge and file auth in embedded Node.
 
-Start the loopback Bartender service from the [CI workflow](../../.github/workflows/ci.yml)
-to test session restoration and a round trip with a second client.
+```sh
+npm install --prefix .scriptc/toolchain-0.5.1 --ignore-scripts --save-exact @scriptc/libnode-linux-x64-gnu@0.5.1
+bash experiments/scriptc/build.sh --hybrid
+PHONE_NUMBER=1234567890 .scriptc/hybrid-bot
+```
+
+Use your phone number with country code and digits only on first pairing.
+The bot saves its session in `auth/`. Keep the libnode pack at its build path.
+For a hybrid round trip, start the loopback Bartender service from the
+[CI workflow](../../.github/workflows/ci.yml) and run:
 
 ```sh
 bash experiments/scriptc/build.sh --mock

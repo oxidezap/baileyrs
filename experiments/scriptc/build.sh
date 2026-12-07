@@ -2,6 +2,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+mode=${1:---native}
+case "$mode" in
+	--native|--hybrid|--mock) ;;
+	*) echo 'Usage: build.sh [--native|--hybrid|--mock]' >&2; exit 1 ;;
+esac
 version=0.5.1
 if [[ $(scriptc --version) != "$version" ]]; then
 	echo "Install Scriptc $version before building the bot." >&2
@@ -25,9 +30,15 @@ printf '{"name":"baileyrs-scriptc-bot","private":true,"type":"module"}\n' > "$st
 cp experiments/scriptc/{bot.ts,socket.mjs,socket.d.mts} "$stage/"
 
 cd "$stage"
+if [[ $mode == --native ]]; then
+	scriptc build bot.ts --node-islands=off --tier=static-only --npm-static=@oxidezap/baileyrs... \
+		--no-keep-llvm -o "$out/native-bot"
+	exit
+fi
+
 islands=./socket.mjs
-binary=bot
-if [[ ${1:-} == --mock ]]; then
+binary=hybrid-bot
+if [[ $mode == --mock ]]; then
 	binary=mock-bot
 	islands+=,./socket-runtime.mjs
 	mv socket.mjs socket-runtime.mjs
