@@ -125,9 +125,62 @@ async function prepareBridge() {
 	)
 }
 
+async function prepareStaticRuntime() {
+	const ts = (await import('typescript-compat-auditor')).default
+	const declarations = 'node_modules/@oxidezap/whatsapp-rust-bridge/dist/whatsapp_rust_bridge.d.ts'
+	const ast = ts.createSourceFile(declarations, readFileSync(declarations, 'utf8'), ts.ScriptTarget.Latest, true)
+	const client = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WasmWhatsAppClient')
+	if (!client) throw new Error('Missing bridge client declaration')
+	const methods = []
+	for (const member of client.members) {
+		if (ts.isConstructorDeclaration(member)) continue
+		if (
+			!ts.isMethodDeclaration(member) ||
+			!member.type ||
+			member.parameters.some(p => !ts.isIdentifier(p.name) || p.dotDotDotToken)
+		) {
+			throw new Error(`Unsupported bridge client member: ${member.getText(ast)}`)
+		}
+		const name = member.name.getText(ast)
+		const args = member.parameters.map(p => p.name.getText(ast)).join(', ')
+		const access = ts.isComputedPropertyName(member.name) ? name : `.${name}`
+		const call = `client${access}(${args})`
+		const result =
+			ts.isTypeReferenceNode(member.type) && member.type.typeName.getText(ast) === 'Promise'
+				? `rethrowWithCallerStack(${call})`
+				: call
+		methods.push(`${name}(${args}) { return ${result} }`)
+	}
+	const boundary = 'node_modules/@oxidezap/baileyrs/lib/Socket/bridge-error-boundary.js'
+	const source = readFileSync(boundary, 'utf8')
+	const wrap = source.indexOf('export const wrapBridgeClient = ')
+	if (wrap < 0 || !source.includes('const wrapped = new Proxy(client, {'))
+		throw new Error(`Unexpected source in ${boundary}`)
+	writeFileSync(
+		boundary,
+		`${source.slice(0, wrap)}export const wrapBridgeClient = client => {
+    const existing = wrappedClients.get(client);
+    if (existing) return existing;
+    const wrapped = { ${methods.join(',\n')} };
+    wrappedClients.set(client, wrapped);
+    return wrapped;
+};\n`
+	)
+
+	const logger = 'node_modules/@oxidezap/baileyrs/lib/Utils/logger.js'
+	const loggerSource = readFileSync(logger, 'utf8')
+	const deferred = loggerSource.indexOf('const createDeferredLogger = ')
+	if (deferred < 0 || !loggerSource.includes('export default createDeferredLogger();'))
+		throw new Error(`Unexpected source in ${logger}`)
+	writeFileSync(logger, `${loggerSource.slice(0, deferred)}export default resolveRootLogger();\n`)
+}
+
 const [entry, mode] = process.argv.slice(2)
 if (entry === '--bridge-probe') await prepareBridge()
 else {
 	prepareBot(entry)
-	if (mode === '--native' || mode === '--native-mock') await prepareBridge()
+	if (mode === '--native' || mode === '--native-mock') {
+		await prepareBridge()
+		await prepareStaticRuntime()
+	}
 }

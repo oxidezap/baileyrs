@@ -27,8 +27,10 @@ node experiments/scriptc/native/check-lock.mjs
 
 The native bridge stage embeds the original Rust WASM bytes and rewrites
 JavaScript glue that the compiler rejects. It uses the known protobuf schema
-without the namespace's synthetic unknown-child `Proxy` behavior. The same
-bridge stage can be tested separately with a SHA-256 check:
+without the namespace's synthetic unknown-child `Proxy` behavior. The bot
+stage also generates direct wrappers for the declared bridge methods and
+resolves the fallback logger at startup. The bridge itself can be tested
+separately with a SHA-256 check:
 
 ```sh
 bash experiments/scriptc/build.sh --bridge-probe && .scriptc/native-bridge-probe
