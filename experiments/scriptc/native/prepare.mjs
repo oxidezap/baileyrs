@@ -78,6 +78,18 @@ function tryLock(fd) {
 		proto,
 		`import { Buffer } from 'node:buffer';\n${protoSource.slice(0, base64Start)}const nodeBytesFromBase64 = value => Buffer.from(value, 'base64');${protoSource.slice(base64End + 3)}`
 	)
+	patch(
+		'node_modules/@oxidezap/baileyrs/lib/Utils/use-bridge-store.js',
+		"const realOpenTmp = async (tmpPath) => open(tmpPath, 'wx', 0o600);",
+		`const realOpenTmp = async (tmpPath) => {
+    const h = await open(tmpPath, 'wx', 0o600);
+    return {
+        writeFile: value => h.writeFile(value),
+        sync: () => h.sync(),
+        close: () => h.close()
+    };
+};`
+	)
 }
 
 function prepareHost(mode) {
@@ -89,8 +101,14 @@ function prepareHost(mode) {
 		path,
 		`import '@oxidezap/whatsapp-rust-bridge'
 import { createAuthenticationState, makeWASocket } from './baileyrs/host-surface.js'
+import { projectNativeStore } from './baileyrs/Compatibility/legacy-store/native-projection.js'
 import { useBridgeStore } from './baileyrs/Utils/use-bridge-store.js'
-${source.replace(legacy, "\tconst state = await createAuthenticationState(await useBridgeStore('auth'))")}`
+${source.replace(
+	legacy,
+	`\tconst store = await useBridgeStore('auth')
+	const state = await createAuthenticationState(store)
+	const auth = { ...state, keys: projectNativeStore(store, state.creds) }`
+)}`
 	)
 
 	const lib = 'node_modules/@oxidezap/baileyrs/lib'
@@ -100,7 +118,7 @@ ${source.replace(legacy, "\tconst state = await createAuthenticationState(await 
 		`\tconst openSocket = /** @type {(options: unknown) => ReturnType<typeof makeWASocket>} */ (
 		/** @type {unknown} */ (makeWASocket)
 	)
-	const sock = openSocket({ ...config, auth: state })`
+	const sock = openSocket({ ...config, auth })`
 	)
 	patch(
 		`${lib}/Runtime/stream.js`,
@@ -114,11 +132,30 @@ ${source.replace(legacy, "\tconst state = await createAuthenticationState(await 
 	patch(browser, "value?.getBuiltinModule?.('os')?.platform?.()", 'nativeOs.platform()')
 	patch(browser, "globalThis.process?.getBuiltinModule?.('os')", 'nativeOs')
 	patch(`${lib}/Socket/bridge-client-owner.js`, 'Promise.all(pendingReleases)', 'Promise.all([...pendingReleases])')
+	const transport = `${lib}/Socket/transport.js`
+	patch(transport, '    const abortControllers = new WeakMap();', '    let wsCtrl;\n    let disconnectCtrl;')
+	patch(
+		transport,
+		"            disconnectTarget = ws;\n            const newWs = new WebSocket(url);\n            newWs.binaryType = 'arraybuffer';\n            ws = newWs;\n            const ctrl = new AbortController();\n            abortControllers.set(newWs, ctrl);",
+		"            disconnectTarget = ws;\n            disconnectCtrl = wsCtrl;\n            const newWs = new WebSocket(url);\n            newWs.binaryType = 'arraybuffer';\n            ws = newWs;\n            const ctrl = new AbortController();\n            wsCtrl = ctrl;"
+	)
+	patch(
+		transport,
+		'            const toClose = disconnectTarget ?? ws;\n            if (toClose === ws)\n                ws = undefined;\n            disconnectTarget = undefined;',
+		'            const toClose = disconnectTarget ?? ws;\n            const toAbort = toClose === disconnectTarget ? disconnectCtrl : wsCtrl;\n            if (toClose === ws) {\n                ws = undefined;\n                wsCtrl = undefined;\n            }\n            if (toClose === disconnectTarget) {\n                disconnectTarget = undefined;\n                disconnectCtrl = undefined;\n            }'
+	)
+	patch(`${lib}/Socket/transport.js`, 'abortControllers.get(toClose)?.abort();', 'toAbort?.abort();')
+	patch(
+		`${lib}/Runtime/bytes.js`,
+		"    const hexSlice = globalThis.Buffer\n        ?.prototype?.hexSlice;\n    if (typeof hexSlice === 'function')\n        return hexSlice.call(bytes, 0, bytes.length);\n",
+		''
+	)
 }
 
 async function prepareEnums() {
 	const ts = (await import('typescript-compat-auditor')).default
 	for (const file of [
+		'node_modules/@oxidezap/baileyrs/lib/Compatibility/public-api/enum-types.d.ts',
 		'node_modules/@oxidezap/baileyrs/lib/WAProto/runtime.d.ts',
 		'node_modules/@oxidezap/whatsapp-rust-bridge/dist/proto-types.d.ts'
 	]) {
@@ -134,22 +171,12 @@ async function prepareEnums() {
 					return [member.name.text, member.initializer.getText(ast)]
 				})
 				const type = values.map(([, value]) => value).join(' | ')
-				const properties = values.map(([key, value]) => 'readonly ' + key + ': ' + value + ';').join(' ')
-				const members = values.map(([key, value]) => 'type ' + key + ' = ' + value + ';').join(' ')
-				const replacement =
-					'type ' +
-					name +
-					' = ' +
-					type +
-					'; const ' +
-					name +
-					': { ' +
-					properties +
-					' }; namespace ' +
-					name +
-					' { ' +
-					members +
-					' }'
+				const properties = values.map(([key, value]) => `readonly ${key}: ${value};`).join(' ')
+				const members = values.map(([key, value]) => `type ${key} = ${value};`).join(' ')
+				const exported = ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+				const prefix = exported ? 'export ' : ''
+				const declaration = exported ? 'export declare ' : ''
+				const replacement = `${prefix}type ${name} = ${type}; ${declaration}const ${name}: { ${properties} }; ${declaration}namespace ${name} { ${members} }`
 				edits.push([node.getStart(ast), node.end, replacement])
 				return
 			}
@@ -208,6 +235,7 @@ async function prepareBridge() {
 	)
 	patch(bridge, 'let t,i=new e.TextEncoder,n=new e.TextDecoder', 'let t,i=new TextEncoder,n=new TextDecoder')
 	patch(bridge, 't=new e.TextDecoder("utf-8",{fatal:!0})', 't=new TextDecoder("utf-8",{fatal:!0})')
+	patch(bridge, 'let a=String.prototype.isWellFormed;a&&(o.checkUtf8=e=>a.call(e)),function(e)', 'void function(e)')
 	patch(bridge, 'null!==te&&0!==te.byteLength', 'null!==te&&te.buffer===ge.memory.buffer')
 	patch(
 		bridge,
@@ -226,6 +254,7 @@ async function prepareBridge() {
 	const ts = (await import('typescript-compat-auditor')).default
 	const source = readFileSync(bridge, 'utf8')
 	const ast = ts.createSourceFile(bridge, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+	if (ast.parseDiagnostics.length) throw new Error(`Invalid staged bridge: ${ast.parseDiagnostics[0].messageText}`)
 	const proxies = []
 	function visit(node) {
 		if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Proxy')
@@ -251,46 +280,29 @@ async function prepareBridge() {
 }
 
 async function prepareStaticRuntime() {
-	const ts = (await import('typescript-compat-auditor')).default
-	const declarations = 'node_modules/@oxidezap/whatsapp-rust-bridge/dist/whatsapp_rust_bridge.d.ts'
-	const ast = ts.createSourceFile(declarations, readFileSync(declarations, 'utf8'), ts.ScriptTarget.Latest, true)
-	const client = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WasmWhatsAppClient')
-	if (!client) throw new Error('Missing bridge client declaration')
-	const methods = []
-	for (const member of client.members) {
-		if (ts.isConstructorDeclaration(member)) continue
-		if (
-			!ts.isMethodDeclaration(member) ||
-			!member.type ||
-			member.parameters.some(p => !ts.isIdentifier(p.name) || p.dotDotDotToken)
-		) {
-			throw new Error(`Unsupported bridge client member: ${member.getText(ast)}`)
-		}
-		const name = member.name.getText(ast)
-		const args = member.parameters.map(p => p.name.getText(ast)).join(', ')
-		const access = ts.isComputedPropertyName(member.name) ? name : `.${name}`
-		const call = `client${access}(${args})`
-		const result =
-			ts.isTypeReferenceNode(member.type) && member.type.typeName.getText(ast) === 'Promise'
-				? `rethrowWithCallerStack(${call})`
-				: call
-		methods.push(`${name}(${args}) { return ${result} }`)
-	}
+	const core = 'node_modules/@oxidezap/baileyrs/lib/Socket/core.js'
+	patch(core, '    function getClient() {', '    let liveClient;\n    function getClient() {')
+	patch(
+		core,
+		'        if (initialized) {\n            const ready = owner.peek();\n            if (ready)\n                return Promise.resolve(wrapBridgeClient(ready));\n        }',
+		'        if (initialized) {\n            const ready = liveClient;\n            if (ready)\n                return Promise.resolve(ready);\n        }'
+	)
+	patch(
+		core,
+		"            const built = owner.peek();\n            if (!built)\n                throw new Boom('Client not initialized', { statusCode: 500 });\n            return wrapBridgeClient(built);",
+		"            const built = liveClient;\n            if (!built)\n                throw new Boom('Client not initialized', { statusCode: 500 });\n            return built;"
+	)
+	patch(
+		core,
+		'        if (!owner.adopt(created))\n            return owner.settled();',
+		'        if (!owner.adopt(created))\n            return owner.settled();\n        liveClient = created;'
+	)
 	const boundary = 'node_modules/@oxidezap/baileyrs/lib/Socket/bridge-error-boundary.js'
 	const source = readFileSync(boundary, 'utf8')
 	const wrap = source.indexOf('export const wrapBridgeClient = ')
 	if (wrap < 0 || !source.includes('const wrapped = new Proxy(client, {'))
 		throw new Error(`Unexpected source in ${boundary}`)
-	writeFileSync(
-		boundary,
-		`${source.slice(0, wrap)}export const wrapBridgeClient = client => {
-    const existing = wrappedClients.get(client);
-    if (existing) return existing;
-    const wrapped = { ${methods.join(',\n')} };
-    wrappedClients.set(client, wrapped);
-    return wrapped;
-};\n`
-	)
+	writeFileSync(boundary, `${source.slice(0, wrap)}export const wrapBridgeClient = client => client;\n`)
 
 	const logger = 'node_modules/@oxidezap/baileyrs/lib/Utils/logger.js'
 	const loggerSource = readFileSync(logger, 'utf8')

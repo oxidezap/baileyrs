@@ -1,4 +1,10 @@
-import { calculateSignature, generateKeyPair, sha256, verifySignature } from '@oxidezap/whatsapp-rust-bridge'
+import {
+	BinaryReader,
+	calculateSignature,
+	generateKeyPair,
+	sha256,
+	verifySignature
+} from '@oxidezap/whatsapp-rust-bridge'
 
 const message = new Uint8Array([1, 2, 3])
 const digest = Buffer.from(sha256(message)).toString('hex')
@@ -11,3 +17,8 @@ const key = generateKeyPair()
 const signature = calculateSignature(key.privKey, message)
 if (!verifySignature(key.pubKey, message, signature)) throw new Error('Bridge signature verification failed')
 console.log('BRIDGE_SIGNATURE_OK')
+
+const reader = new BinaryReader(new Uint8Array([8, 42]))
+const [field, wireType] = reader.tag()
+if (field !== 1 || wireType !== 0 || reader.uint32() !== 42) throw new Error('Unexpected protobuf field')
+console.log('BRIDGE_PROTOBUF_OK')
