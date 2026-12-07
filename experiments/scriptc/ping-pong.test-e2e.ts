@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { on, once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createTestClient, destroyTestClient, type TestClient } from '../../src/__tests__/e2e/test-client.ts'
@@ -9,6 +10,7 @@ import { waitForMessage } from '../../src/__tests__/e2e/wait.ts'
 import { jidNormalizedUser } from '../../src/index.ts'
 
 test('the compiled bot restores its session and replies to ping', { timeout: 40_000 }, async () => {
+	const native = process.env.SCRIPTC_NATIVE_MOCK === '1'
 	const authRoot = await mkdtemp(resolve('.scriptc/ping-pong-'))
 	const clients: TestClient[] = []
 	try {
@@ -19,7 +21,7 @@ test('the compiled bot restores its session and replies to ping', { timeout: 40_
 		const peer = await createTestClient({ label: 'peer', authFolder: join(authRoot, 'peer') })
 		clients.push(peer)
 
-		const child = spawn(resolve('.scriptc/mock-bot'), {
+		const child = spawn(resolve(native ? '.scriptc/native-mock-bot' : '.scriptc/mock-bot'), {
 			cwd: authRoot,
 			env: { ...process.env, PHONE_NUMBER: '', BAILEYRS_LOG_LEVEL: 'info' },
 			stdio: ['ignore', 'pipe', 'inherit']
@@ -45,6 +47,7 @@ test('the compiled bot restores its session and replies to ping', { timeout: 40_
 			}
 			const status = child.signalCode ?? child.exitCode
 			assert.ok(ready && status === null, `Compiled bot exited during startup (${status ?? 'stdout ended'})\n${output}`)
+			if (native) assert.doesNotMatch(readFileSync(`/proc/${child.pid}/maps`, 'utf8'), /libnode|libscr_node_bridge/)
 			const [reply] = await Promise.all([
 				waitForMessage(
 					peer.sock,

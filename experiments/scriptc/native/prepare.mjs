@@ -1,0 +1,133 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+
+function patch(path, before, after) {
+	const source = readFileSync(path, 'utf8')
+	if (source.split(before).length !== 2) throw new Error(`Unexpected source in ${path}`)
+	writeFileSync(path, source.replace(before, after))
+}
+
+function prepareBot(entry) {
+	writeFileSync(entry, `/// <reference path="./lock.d.ts" />\n${readFileSync(entry, 'utf8')}`)
+	const fileLock = 'node_modules/@oxidezap/baileyrs/lib/Utils/process-file-lock.js'
+	patch(
+		fileLock,
+		"import { join } from 'node:path';",
+		`import { join } from 'node:path';
+import { getSystemErrorName } from 'node:util';
+function tryLock(fd) {
+    const result = scriptcTryOfdLock(fd);
+    if (result < 0) {
+        const code = getSystemErrorName(result);
+        throw Object.assign(new Error(code + ': tryLock'), { code, errno: result });
+    }
+    return result === 1;
+}`
+	)
+	patch(fileLock, "    const { tryLock } = await import('fs-native-extensions');\n", '')
+	patch(
+		'node_modules/long/index.js',
+		'@param {number} value The big integer value',
+		'@param {bigint} value The big integer value'
+	)
+
+	const media = 'node_modules/@oxidezap/baileyrs/lib/Runtime/node-media.js'
+	patch(media, 'const nodeProcess = globalThis.process;\nif (nodeProcess)', 'if (typeof process !== "undefined")')
+	for (const [name, specifier] of Object.entries({
+		bridge: '@oxidezap/whatsapp-rust-bridge',
+		jimp: 'jimp',
+		sharp: 'sharp',
+		audio: 'audio-decode',
+		metadata: 'music-metadata'
+	})) {
+		patch(media, `import(__rewriteRelativeImportExtension(${name}Package))`, `import(${JSON.stringify(specifier)})`)
+	}
+	patch(
+		'node_modules/@oxidezap/baileyrs/lib/Utils/link-preview.js',
+		"import(__rewriteRelativeImportExtension('link-preview-js'))",
+		"import('link-preview-js')"
+	)
+
+	for (const [module, loader, peer] of [
+		['logger', 'loadPinoPeer', 'pino'],
+		['boom', 'loadBoomPeer', '@hapi/boom']
+	]) {
+		if (existsSync(`node_modules/${peer}`)) throw new Error(`Unexpected optional peer ${peer} in the native stage`)
+		const path = `node_modules/@oxidezap/baileyrs/lib/Utils/${module}.js`
+		patch(path, "import { loadOptionalPeer } from './optional-peer.js';\n", '')
+		patch(path, `const ${loader} = () => loadOptionalPeer('${peer}');`, `const ${loader} = () => undefined;`)
+	}
+
+	const long = 'node_modules/@oxidezap/baileyrs/lib/Runtime/long.js'
+	const source = readFileSync(long, 'utf8')
+	if (!source.includes('cached = loadCjsLongConstructor() ?? LongESM;')) throw new Error(`Unexpected source in ${long}`)
+	writeFileSync(long, "import Long from 'long';\nexport const getLongConstructor = () => Long;\nexport default Long;\n")
+}
+
+async function prepareBridge() {
+	const dist = 'node_modules/@oxidezap/whatsapp-rust-bridge/dist'
+	const bridge = `${dist}/bridge.js`
+	patch(
+		bridge,
+		'return Function($(e,t))',
+		'{if($(e,t)!=="return this")throw new Error("Unsupported Function body");return function(){return globalThis}}'
+	)
+	patch(
+		bridge,
+		'function(e){return(pe+=e.length)>=le&&((ue=new TextDecoder("utf-8",{ignoreBOM:!0})).decode(),pe=e.length),ue.decode(e)}',
+		'function(e){pe+=e.length;if(pe>=le){ue=new TextDecoder("utf-8",{ignoreBOM:!0});ue.decode();pe=e.length}return ue.decode(e)}'
+	)
+	patch(
+		bridge,
+		'"encodeInto"in fe||(fe.encodeInto=function(e,t){let i=fe.encode(e);return t.set(i),{read:e.length,written:i.length}});',
+		'if(!("encodeInto"in fe))throw Error("TextEncoder.encodeInto is required");'
+	)
+	patch(bridge, 'function(e,t,i,n){return Array.of(e,t,i,n)}', 'function(e,t,i,n){return [e,t,i,n]}')
+	patch(
+		bridge,
+		'if(({lo:e,hi:t}=function(e,t){return{lo:e>>>0,hi:t>>>0}}(e,t)),t<=2097151)',
+		'e=e>>>0;t=t>>>0;if(t<=2097151)'
+	)
+	patch(bridge, 'let t,i=new e.TextEncoder,n=new e.TextDecoder', 'let t,i=new TextEncoder,n=new TextDecoder')
+	patch(bridge, 't=new e.TextDecoder("utf-8",{fatal:!0})', 't=new TextDecoder("utf-8",{fatal:!0})')
+	patch(
+		bridge,
+		'i.encodeInto&&(o.encodeUtf8Into=i.encodeInto.bind(i))',
+		'o.encodeUtf8Into=(text,dst)=>i.encodeInto(text,dst)'
+	)
+	// The native process can use the bridge's portable UTF-8 decoder.
+	patch(bridge, 'pt=lt?globalThis.Buffer:void 0', 'pt=void 0')
+
+	// The native profile uses the generated schema without synthetic future message types.
+	const ts = (await import('typescript-compat-auditor')).default
+	const source = readFileSync(bridge, 'utf8')
+	const ast = ts.createSourceFile(bridge, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+	const proxies = []
+	function visit(node) {
+		if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Proxy')
+			proxies.push(node)
+		ts.forEachChild(node, visit)
+	}
+	visit(ast)
+	const [proxy] = proxies
+	if (
+		proxies.length !== 1 ||
+		!ts.isArrowFunction(proxy.parent) ||
+		proxy.arguments?.[0].getText(ast) !== proxy.parent.parameters[0].name.getText(ast)
+	)
+		throw new Error('Unexpected bridge Proxy')
+	patch(bridge, proxy.getText(ast), proxy.arguments[0].getText(ast))
+
+	const wasm = readFileSync(`${dist}/whatsapp_rust_bridge_bg.wasm`).toString('base64')
+	patch(
+		`${dist}/index.js`,
+		'import{readFileSync as j}from"node:fs";var rr=new URL("whatsapp_rust_bridge_bg.wasm",import.meta.url),mr=j(rr);',
+		`var mr=Buffer.from(${JSON.stringify(wasm)},"base64");`
+	)
+}
+
+const [entry, mode] = process.argv.slice(2)
+if (entry === '--bridge-probe') await prepareBridge()
+else {
+	prepareBot(entry)
+	if (mode === '--native' || mode === '--native-mock') await prepareBridge()
+}
