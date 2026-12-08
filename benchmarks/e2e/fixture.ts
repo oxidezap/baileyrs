@@ -124,14 +124,27 @@ export async function roundtrip(
 	const prefix = `bench-${++sequence}-`
 	const text = prefix.padEnd(size, 'x')
 	const cleanups: (() => void)[] = []
+	// What each receiver actually published, so a deadline failure says
+	// whether nothing arrived, only stubs arrived, or delivery landed and
+	// the receipt leg is the one that stalled.
+	const observed = targets.map(() => ({ upserts: 0, stubs: 0, matching: 0, ids: [] as string[] }))
 	const deliveries = targets.map(
-		receiver =>
+		(receiver, index) =>
 			new Promise<WAMessage>(resolve => {
 				const listener = (data: { messages: WAMessage[] }) => {
+					const seen = observed[index]!
+					for (const m of data.messages) {
+						seen.upserts++
+						if (m.messageStubType) seen.stubs++
+						if (m.key.id && seen.ids.length < 8) seen.ids.push(m.key.id)
+					}
 					const message = data.messages.find(
 						m => !m.key.fromMe && (m.message?.conversation ?? m.message?.extendedTextMessage?.text) === text
 					)
-					if (message) resolve(message)
+					if (message) {
+						seen.matching++
+						resolve(message)
+					}
 				}
 				receiver.sock.ev.on('messages.upsert', listener)
 				cleanups.push(() => receiver.sock.ev.off('messages.upsert', listener))
@@ -176,6 +189,16 @@ export async function roundtrip(
 			60_000,
 			() => destroyClients([sender, ...targets])
 		)
+	} catch (error) {
+		if (error instanceof Error && error.message.includes('deadline exceeded')) {
+			const receiptCount = sentId ? (receipts.get(sentId)?.size ?? 0) : 0
+			throw new Error(
+				`${error.message}: sentId=${sentId ?? 'unresolved'} receipts=${receiptCount}/${targets.length} ` +
+					`receivers=${JSON.stringify(observed)}`,
+				{ cause: error }
+			)
+		}
+		throw error
 	} finally {
 		for (const cleanup of cleanups) cleanup()
 	}
