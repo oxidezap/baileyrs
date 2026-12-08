@@ -37,7 +37,7 @@ export const getOrderedFutureProofMessage = (message: proto.IMessage) => {
 	wrapper = message.botGroupParticipantMessage
 	if (wrapper?.message) return wrapper
 }
-export const PROTO_SCHEMA_SOURCE = 'baileys@7.0.0-rc14:4bab5324186daf8de5ab592548ee80dfc753651667fa9411e0666837f90e4c8d+@oxidezap/whatsapp-rust-bridge@0.28.0:c5c7786509ff120044f0ca01d062efc6c118fa587a7d4bdae7b42a2590a43bea'
+export const PROTO_SCHEMA_SOURCE = 'baileys@7.0.0-rc14:4bab5324186daf8de5ab592548ee80dfc753651667fa9411e0666837f90e4c8d+@oxidezap/whatsapp-rust-bridge@0.28.1:c5c7786509ff120044f0ca01d062efc6c118fa587a7d4bdae7b42a2590a43bea'
 const decodeMessages = (data: string): readonly ProtoMessageSchema[] =>
 	data.split(';').map(row => {
 		const bar = row.indexOf('|')

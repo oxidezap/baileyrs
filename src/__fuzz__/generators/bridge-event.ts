@@ -316,7 +316,7 @@ const SHAPED: Record<string, (random: Random) => Record<string, unknown>> = {
 		from: jidField(random),
 		call_id: generateString(random),
 		timestamp: generateNumber(random),
-		reason: random.pick(['offline', 'timeout', ''])
+		reason: random.pick(['offline', 'remote', 'ended', 'timeout', ''])
 	}),
 	call_ended_elsewhere: random => ({
 		from: jidField(random),
