@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/oxidezap/baileyrs/compare/v0.4.1...v0.4.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** bump whatsapp-rust-bridge to 0.28.1 ([#225](https://github.com/oxidezap/baileyrs/issues/225)) ([be2a649](https://github.com/oxidezap/baileyrs/commit/be2a64998e482119b253b078ba8de967225f62dc))
+
 ## [0.4.1](https://github.com/oxidezap/baileyrs/compare/v0.4.0...v0.4.1) (2026-12-04)
 
 
