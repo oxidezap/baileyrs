@@ -190,7 +190,14 @@ export async function roundtrip(
 			() => destroyClients([sender, ...targets])
 		)
 	} catch (error) {
-		if (error instanceof Error && error.message.includes('deadline exceeded')) {
+		// A teardown failure after expiry wraps the deadline in an
+		// AggregateError; the diagnostics matter most exactly then.
+		const deadlineExpired =
+			error instanceof Error &&
+			(error.message.includes('deadline exceeded') ||
+				(error instanceof AggregateError &&
+					error.errors.some(item => item instanceof Error && item.message.includes('deadline exceeded'))))
+		if (deadlineExpired) {
 			const receiptCount = sentId ? (receipts.get(sentId)?.size ?? 0) : 0
 			throw new Error(
 				`${error.message}: sentId=${sentId ?? 'unresolved'} receipts=${receiptCount}/${targets.length} ` +
