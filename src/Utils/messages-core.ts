@@ -781,7 +781,7 @@ export const generateWAMessageFromContent = (
 			: quoted.participant || quoted.key.participant || quoted.key.remoteJid
 
 		let quotedMsg = normalizeMessageContent(quoted.message)!
-		const msgType = getContentType(quotedMsg)!
+		const msgType = String(getContentType(quotedMsg)) as keyof proto.IMessage
 		// strip any redundant properties
 		quotedMsg = proto.Message.create({ [msgType]: quotedMsg[msgType] })
 

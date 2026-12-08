@@ -337,13 +337,14 @@ async function usePerKeyBridgeStore(
 		tail.then(() => {
 			if (chains.get(cacheKey) === tail) chains.delete(cacheKey)
 		})
-		admitted.add(next)
+		const tracked: Promise<unknown> = next
+		admitted.add(tracked)
 		next.then(
 			() => {
-				admitted.delete(next)
+				admitted.delete(tracked)
 			},
 			() => {
-				admitted.delete(next)
+				admitted.delete(tracked)
 			}
 		)
 		return next
@@ -434,7 +435,8 @@ async function usePerKeyBridgeStore(
 		const errors = new Map<Promise<unknown>, unknown>()
 		const drain = async () => {
 			if (scope.exhausted) {
-				errors.set(scope.exhausted.operation, scope.exhausted.error)
+				const operation: Promise<unknown> = scope.exhausted.operation
+				errors.set(operation, scope.exhausted.error)
 				throw scope.exhausted.error
 			}
 			const eligibleKeys = () =>

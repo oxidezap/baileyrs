@@ -111,7 +111,7 @@ export const makeTransport = (config: TransportConfig): JsTransportCallbacks => 
 
 				newWs.addEventListener(
 					'error',
-					event => {
+					(event: unknown) => {
 						if (ws !== newWs) return
 						logger.error({ err: event }, 'WebSocket error')
 						if (!settled) {
