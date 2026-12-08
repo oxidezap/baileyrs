@@ -693,6 +693,25 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			expect(result.action).toEqual({ type: 'timeout', callId: 'MISSED-1' })
 		})
 
+		it('missed_call for an already-ended offer does not read as offline', () => {
+			// Bridge 0.28.1: an offer marked `is_call_ended` surfaces as
+			// missed_call with reason 'ended' instead of ringing. It was
+			// never queued offline, so the Baileys offline flag stays off
+			// while the status still settles as timeout.
+			const result = adaptBridgeEvent({
+				type: 'missed_call',
+				data: {
+					from: { user: '5511', server: 's.whatsapp.net' },
+					call_id: 'ENDED-1',
+					timestamp: 1_734_000_000,
+					reason: 'ended'
+				}
+			} as never)
+			if (result?.type !== 'incomingCall') throw new Error('narrowing')
+			expect(result.offline).toBe(false)
+			expect(result.action).toEqual({ type: 'timeout', callId: 'ENDED-1' })
+		})
+
 		it('call_ended_elsewhere maps its terminal outcome', () => {
 			const result = adaptBridgeEvent({
 				type: 'call_ended_elsewhere',
