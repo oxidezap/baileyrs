@@ -5,7 +5,7 @@ The target is a ping-pong bot that compiles with `--node-islands=off` and
 round trip without loading Node. Scriptc can emit a binary with deferred
 errors. Run the Bartender test to check the paths used by the bot.
 
-On Linux x86-64 glibc, install clang and [Scriptc 0.5.1](https://github.com/vercel-labs/scriptc/releases/tag/v0.5.1).
+On Linux x86-64 glibc, install clang and [Scriptc 0.6.0](https://github.com/vercel-labs/scriptc/releases/tag/v0.6.0).
 
 ```sh
 npm ci --ignore-scripts
@@ -27,8 +27,7 @@ node experiments/scriptc/native/check-lock.mjs
 ```
 
 The native bridge stage embeds the original Rust WASM bytes and rewrites
-JavaScript glue that the compiler rejects. It refreshes byte views when WASM
-memory grows. It uses the known protobuf schema
+JavaScript glue that the compiler rejects. It uses the known protobuf schema
 without the namespace's synthetic unknown-child `Proxy` behavior. The bot
 stage passes the bridge client through `wrapBridgeClient`, keeps a direct
 `liveClient` reference in `core.js`, and resolves the fallback logger at
@@ -37,9 +36,8 @@ store (wrapping `realOpenTmp` to call `FileHandle` methods directly and using
 the portable `hexEncode` fallback in `bytes.js`). In `transport.js`, it replaces
 the `WeakMap<WebSocket, AbortController>` with closure variables. The builder
 presents baileyrs as local modules so Scriptc reports per-file errors. The
-staged socket facade uses the locked `events` package. The copied enum and
-protobuf declarations describe enums as runtime objects with literal values. The
-staged Boom factory handles the string and empty constructors used by the bot.
+staged socket facade uses the locked `events` package. The staged Boom
+factory handles the string and empty constructors used by the bot.
 The bridge probe checks SHA-256, signature verification, and protobuf reading.
 Run it and the Boom probe separately:
 
@@ -73,7 +71,7 @@ The hybrid comparison compiles the reply function and runs baileyrs, the
 bridge and file auth in embedded Node:
 
 ```sh
-npm install --prefix .scriptc/toolchain-0.5.1 --ignore-scripts --save-exact @scriptc/libnode-linux-x64-gnu@0.5.1
+npm install --prefix .scriptc/toolchain-0.6.0 --ignore-scripts --save-exact @scriptc/libnode-linux-x64-gnu@0.6.0
 bash experiments/scriptc/build.sh --mock && \
   SOCKET_URL=wss://127.0.0.1:8080/ws/chat NODE_TLS_REJECT_UNAUTHORIZED=0 \
   ADV_SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \

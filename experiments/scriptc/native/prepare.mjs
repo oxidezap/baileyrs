@@ -152,45 +152,6 @@ ${source.replace(
 	)
 }
 
-async function prepareEnums() {
-	const ts = (await import('typescript-compat-auditor')).default
-	for (const file of [
-		'node_modules/@oxidezap/baileyrs/lib/Compatibility/public-api/enum-types.d.ts',
-		'node_modules/@oxidezap/baileyrs/lib/WAProto/runtime.d.ts',
-		'node_modules/@oxidezap/whatsapp-rust-bridge/dist/proto-types.d.ts'
-	]) {
-		const source = readFileSync(file, 'utf8')
-		const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
-		const edits = []
-		function visit(node) {
-			if (ts.isEnumDeclaration(node)) {
-				const name = node.name.text
-				const values = node.members.map(member => {
-					if (!ts.isIdentifier(member.name) || !member.initializer)
-						throw new Error('Unexpected enum member in ' + file + ': ' + member.getText(ast))
-					return [member.name.text, member.initializer.getText(ast)]
-				})
-				const type = values.map(([, value]) => value).join(' | ')
-				const properties = values.map(([key, value]) => `readonly ${key}: ${value};`).join(' ')
-				const members = values.map(([key, value]) => `type ${key} = ${value};`).join(' ')
-				const exported = ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
-				const prefix = exported ? 'export ' : ''
-				const declaration = exported ? 'export declare ' : ''
-				const replacement = `${prefix}type ${name} = ${type}; ${declaration}const ${name}: { ${properties} }; ${declaration}namespace ${name} { ${members} }`
-				edits.push([node.getStart(ast), node.end, replacement])
-				return
-			}
-			ts.forEachChild(node, visit)
-		}
-		visit(ast)
-		if (!edits.length) throw new Error('No enums in ' + file)
-		let code = source
-		for (const [start, end, replacement] of edits.toReversed())
-			code = code.slice(0, start) + replacement + code.slice(end)
-		writeFileSync(file, code)
-	}
-}
-
 function prepareEmitter() {
 	const path = 'node_modules/@oxidezap/baileyrs/lib/Compatibility/websocket-client.js'
 	patch(path, "import { EventEmitter } from 'events';", "import EventEmitter from 'events/events.js';")
@@ -219,29 +180,11 @@ async function prepareBridge() {
 	)
 	patch(
 		bridge,
-		'function(e){return(pe+=e.length)>=le&&((ue=new TextDecoder("utf-8",{ignoreBOM:!0})).decode(),pe=e.length),ue.decode(e)}',
-		'function(e){pe+=e.length;if(pe>=le){ue=new TextDecoder("utf-8",{ignoreBOM:!0});ue.decode();pe=e.length}return ue.decode(e)}'
-	)
-	patch(
-		bridge,
 		'"encodeInto"in fe||(fe.encodeInto=function(e,t){let i=fe.encode(e);return t.set(i),{read:e.length,written:i.length}});',
 		'if(!("encodeInto"in fe))throw Error("TextEncoder.encodeInto is required");'
 	)
-	patch(bridge, 'function(e,t,i,n){return Array.of(e,t,i,n)}', 'function(e,t,i,n){return [e,t,i,n]}')
-	patch(
-		bridge,
-		'if(({lo:e,hi:t}=function(e,t){return{lo:e>>>0,hi:t>>>0}}(e,t)),t<=2097151)',
-		'e=e>>>0;t=t>>>0;if(t<=2097151)'
-	)
 	patch(bridge, 'let t,i=new e.TextEncoder,n=new e.TextDecoder', 'let t,i=new TextEncoder,n=new TextDecoder')
 	patch(bridge, 't=new e.TextDecoder("utf-8",{fatal:!0})', 't=new TextDecoder("utf-8",{fatal:!0})')
-	patch(bridge, 'let a=String.prototype.isWellFormed;a&&(o.checkUtf8=e=>a.call(e)),function(e)', 'void function(e)')
-	patch(bridge, 'null!==te&&0!==te.byteLength', 'null!==te&&te.buffer===ge.memory.buffer')
-	patch(
-		bridge,
-		'null===Q||!0===Q.buffer.detached||void 0===Q.buffer.detached&&Q.buffer!==ge.memory.buffer',
-		'null===Q||Q.buffer!==ge.memory.buffer'
-	)
 	patch(
 		bridge,
 		'i.encodeInto&&(o.encodeUtf8Into=i.encodeInto.bind(i))',
@@ -393,7 +336,6 @@ else {
 	}
 	if (mode !== '--native-lock') await prepareBoom()
 	if (mode === '--native' || mode === '--native-mock') {
-		await prepareEnums()
 		renameSync('node_modules/@oxidezap/baileyrs/lib', 'baileyrs')
 	}
 }

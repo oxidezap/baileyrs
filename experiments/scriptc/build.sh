@@ -7,7 +7,7 @@ case "$mode" in
 	--native|--native-mock|--native-lock|--native-boom|--bridge-probe|--hybrid|--mock) ;;
 	*) echo 'Usage: build.sh [--native|--native-mock|--native-lock|--native-boom|--bridge-probe|--hybrid|--mock]' >&2; exit 1 ;;
 esac
-version=0.5.1
+version=0.6.0
 if [[ $(scriptc --version) != "$version" ]]; then
 	echo "Install Scriptc $version before building the bot." >&2
 	exit 1
