@@ -24,7 +24,7 @@ test('bartender/group with three members', async ({ bench }) => {
 		// that removed the single-message DM memory rows. Sixteen sequential
 		// roundtrips reach the allocator steady state that the 16-message DM
 		// row already relies on.
-		await bench('warmed sender-key send through delivery', { beforeEach: () => settle() }, async () => {
+		await bench('warmed sender-key send through delivery (16 roundtrips)', { beforeEach: () => settle() }, async () => {
 			for (let i = 0; i < 16; i++) await roundtrip(sender!, [receiver!, observer!], 64, group.id)
 		}).run(integrationOptions)
 	} finally {
