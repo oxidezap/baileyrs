@@ -1,6 +1,6 @@
 import { Boom } from '../Utils/boom.ts'
 import { normalizeMessageContent } from '../Media/content.ts'
-import type { WAMessageContent } from '../Types/index.ts'
+import type { AnyMessageContent, WAMessageContent } from '../Types/index.ts'
 import { isJidBot, isJidGroup, isLidUser, isPnUser } from '../WABinary/jid-utils.ts'
 import { unixTimestampSeconds } from '../Runtime/bytes.ts'
 
@@ -62,4 +62,59 @@ export const assertSchedulableTimestamp = (
 		throw new Boom('Edits, deletes, associations and statuses cannot be scheduled', { statusCode: 400 })
 	}
 	return scheduledTimestamp
+}
+
+const SCHEDULABLE_CONTENT_KEYS = [
+	'text',
+	'image',
+	'video',
+	'audio',
+	'document',
+	'sticker',
+	'stickerPack',
+	'contacts',
+	'location',
+	'react',
+	'delete',
+	'forward',
+	'disappearingMessagesInChat',
+	'groupInvite',
+	'pin',
+	'buttonReply',
+	'product',
+	'listReply',
+	'event',
+	'poll',
+	'album',
+	'buttonsMessage',
+	'replyButtons',
+	'template',
+	'list',
+	'nativeFlowResponse',
+	'interactive'
+] as const
+
+/**
+ * The schedulable-content check that can run on the caller's content
+ * before any media is read or uploaded. Mirrors the generated-message
+ * classification in `getUnschedulableReason` for the shapes a caller can
+ * pass in. Returns the upstream reason string, or undefined to proceed.
+ */
+export const getUnschedulableContentReason = (content: AnyMessageContent): string | undefined => {
+	const record = content as unknown as Record<string, unknown>
+	const present = SCHEDULABLE_CONTENT_KEYS.filter(key => record[key] != null)
+	if (present.length === 0) return 'the message is empty'
+	if (present.length > 1) return 'only text, one image or one video can be scheduled'
+	const [kind] = present
+	if (kind === 'text') {
+		return typeof record.text === 'string' && record.text.trim() ? undefined : 'scheduled text cannot be empty'
+	}
+	if (kind === 'image') {
+		return record.viewOnce ? 'view once media cannot be scheduled' : undefined
+	}
+	if (kind === 'video') {
+		if (record.viewOnce) return 'view once media cannot be scheduled'
+		return record.ptv ? 'only text, one image or one video can be scheduled' : undefined
+	}
+	return 'only text, one image or one video can be scheduled'
 }

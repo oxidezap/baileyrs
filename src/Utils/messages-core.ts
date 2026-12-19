@@ -460,6 +460,15 @@ export const generateWAMessageContent = async (
 	options: MessageContentGenerationOptions & RuntimeRandomOptions
 ) => {
 	let m: WAMessageContent = {}
+	if (options.scheduledTimestamp !== undefined) {
+		// Scheduling is a send-time operation owned by the bridge. A
+		// generated message carries no schedule, so accepting the option
+		// here would silently send immediately through `relayMessage`.
+		throw new Boom(
+			'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
+			{ statusCode: 501 }
+		)
+	}
 	const prepareInteractiveMedia = (media: Parameters<typeof prepareWAMessageMedia>[0]) =>
 		prepareWAMessageMedia(media, options)
 	// A raw buttonsMessage is dropped by WA Web and not rendered by the phone apps.

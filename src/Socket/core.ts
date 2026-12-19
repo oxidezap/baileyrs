@@ -1188,6 +1188,7 @@ const createWASocketFactoryInner = (
 		},
 		setCallStanzaHandler: (handler: CallStanzaHandler | undefined) => {
 			ctx.callStanzaHandler = handler
+			ws.setCallStanzaHandlerRegistered(handler != null)
 		},
 		rejectCall: async (callId: string, callFrom: string) => {
 			const context = activeCallContexts.get(callId)

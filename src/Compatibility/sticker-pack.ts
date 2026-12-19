@@ -1,6 +1,6 @@
 import type { UploadMediaResult } from '@oxidezap/whatsapp-rust-bridge/host'
 import { Boom } from '../Utils/boom.ts'
-import { BufferRuntime } from '../Runtime/buffer.ts'
+import { BufferRuntime, bufferToBase64 } from '../Runtime/buffer.ts'
 import { nodeMedia } from '../Runtime/node-media.ts'
 import { sha256Sync } from '../Runtime/bytes.ts'
 import { getStream } from '../Utils/messages-media-core.ts'
@@ -22,19 +22,23 @@ const STICKER_SIZE = 512
 const PACK_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/
 const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 }
 
+const hasBytesAt = (buffer: Uint8Array, offset: number, expected: readonly number[]): boolean =>
+	expected.every((byte, index) => buffer[offset + index] === byte)
+
 const isWebp = (buffer: Uint8Array): boolean =>
 	buffer.length >= 12 &&
-	buffer.toString() !== '' &&
-	BufferRuntime.from(buffer.subarray(0, 4)).toString('latin1') === 'RIFF' &&
-	BufferRuntime.from(buffer.subarray(8, 12)).toString('latin1') === 'WEBP'
+	hasBytesAt(buffer, 0, [0x52, 0x49, 0x46, 0x46]) &&
+	hasBytesAt(buffer, 8, [0x57, 0x45, 0x42, 0x50])
 
 const isPng = (buffer: Uint8Array): boolean =>
-	buffer.length >= 8 &&
-	BufferRuntime.from(buffer.subarray(0, 8)).equals(BufferRuntime.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+	buffer.length >= 8 && hasBytesAt(buffer, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 const isAnimatedWebp = (buffer: Uint8Array): boolean => {
-	const head = BufferRuntime.from(buffer.subarray(0, Math.min(buffer.length, 65536))).toString('latin1')
-	return head.includes('ANIM')
+	const limit = Math.min(buffer.length, 65536)
+	for (let i = 0; i + 4 <= limit; i++) {
+		if (hasBytesAt(buffer, i, [0x41, 0x4e, 0x49, 0x4d])) return true
+	}
+	return false
 }
 
 type SharpFactory = (input: unknown) => {
@@ -68,18 +72,18 @@ const readMedia = async (
 	maxWebpBytes: number = maxBytes
 ): Promise<Buffer> => {
 	const { stream } = await getStream(media, requestOptions)
-	const chunks: Buffer[] = []
+	const chunks: Uint8Array[] = []
 	let length = 0
 	let limit = maxBytes
 	let sniffed = false
 	try {
 		for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-			const buffer = Buffer.isBuffer(chunk) ? (chunk as Buffer) : BufferRuntime.from(chunk as Uint8Array)
-			chunks.push(buffer as Buffer)
+			const buffer = chunk instanceof Uint8Array ? chunk : BufferRuntime.from(chunk as Uint8Array)
+			chunks.push(buffer)
 			length += buffer.length
 			if (!sniffed && length >= 12) {
 				sniffed = true
-				if (isWebp(BufferRuntime.concat(chunks as Buffer[]))) limit = Math.min(limit, maxWebpBytes)
+				if (isWebp(BufferRuntime.concat(chunks))) limit = Math.min(limit, maxWebpBytes)
 			}
 			if (length > limit) {
 				throw new Boom(`${label} is over ${limit} bytes; at most ${limit / (1024 * 1024)} MB is read`, {
@@ -90,7 +94,7 @@ const readMedia = async (
 	} finally {
 		;(stream as { destroy?: () => void }).destroy?.()
 	}
-	return BufferRuntime.concat(chunks as Buffer[], length) as Buffer
+	return BufferRuntime.concat(chunks, length) as Buffer
 }
 
 let crcTable: Uint32Array | undefined
@@ -100,7 +104,7 @@ const crc32 = (data: Uint8Array): number => {
 		for (let n = 0; n < 256; n++) {
 			let c = n
 			for (let k = 0; k < 8; k++) {
-				c = n & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+				c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
 			}
 			table[n] = c >>> 0
 		}
@@ -123,54 +127,52 @@ const DOS_DATE = (1 << 5) | 1
  * flag, and unique entry names, which is what WA Web unpacking accepts.
  */
 export const buildStoredZip = (entries: Array<{ name: string; data: Uint8Array }>): Buffer => {
-	const locals: Buffer[] = []
-	const centrals: Buffer[] = []
+	const locals: Uint8Array[] = []
+	const centrals: Uint8Array[] = []
 	const names = new Set<string>()
 	let offset = 0
 	for (const { name, data } of entries) {
 		if (names.has(name)) throw new Boom(`duplicate ZIP entry "${name}"`, { statusCode: 400 })
 		names.add(name)
-		const nameBytes = BufferRuntime.from(name, 'utf8') as Buffer
+		const nameBytes = BufferRuntime.from(name, 'utf8')
 		const crc = crc32(data)
-		const local = BufferRuntime.alloc(30) as Buffer
-		local.writeUInt32LE(0x04034b50, 0)
-		local.writeUInt16LE(20, 4)
-		local.writeUInt16LE(0, 6)
-		local.writeUInt16LE(0, 10)
-		local.writeUInt16LE(DOS_DATE, 12)
-		local.writeUInt32LE(crc, 14)
-		local.writeUInt32LE(data.length, 18)
-		local.writeUInt32LE(data.length, 22)
-		local.writeUInt16LE(nameBytes.length, 26)
-		local.writeUInt16LE(0, 28)
-		const central = BufferRuntime.alloc(46) as Buffer
-		central.writeUInt32LE(0x02014b50, 0)
-		central.writeUInt16LE(20, 4)
-		central.writeUInt16LE(20, 6)
-		central.writeUInt16LE(0, 8)
-		central.writeUInt16LE(0, 10)
-		central.writeUInt16LE(DOS_DATE, 12)
-		central.writeUInt32LE(crc, 16)
-		central.writeUInt32LE(data.length, 20)
-		central.writeUInt32LE(data.length, 24)
-		central.writeUInt16LE(nameBytes.length, 28)
-		central.writeUInt16LE(0, 30)
-		central.writeUInt16LE(0, 32)
-		central.writeUInt16LE(0, 34)
-		central.writeUInt16LE(0, 36)
-		central.writeUInt32LE(0, 38)
-		central.writeUInt32LE(offset, 42)
-		locals.push(local, nameBytes, BufferRuntime.from(data) as Buffer)
+		const local = new Uint8Array(30)
+		const localView = new DataView(local.buffer)
+		localView.setUint32(0, 0x04034b50, true)
+		localView.setUint16(4, 20, true)
+		localView.setUint16(6, 0, true)
+		localView.setUint16(10, 0, true)
+		localView.setUint16(12, DOS_DATE, true)
+		localView.setUint32(14, crc, true)
+		localView.setUint32(18, data.length, true)
+		localView.setUint32(22, data.length, true)
+		localView.setUint16(26, nameBytes.length, true)
+		localView.setUint16(28, 0, true)
+		const central = new Uint8Array(46)
+		const centralView = new DataView(central.buffer)
+		centralView.setUint32(0, 0x02014b50, true)
+		centralView.setUint16(4, 20, true)
+		centralView.setUint16(6, 20, true)
+		centralView.setUint16(8, 0, true)
+		centralView.setUint16(10, 0, true)
+		centralView.setUint16(12, DOS_DATE, true)
+		centralView.setUint32(16, crc, true)
+		centralView.setUint32(20, data.length, true)
+		centralView.setUint32(24, data.length, true)
+		centralView.setUint16(28, nameBytes.length, true)
+		centralView.setUint32(42, offset, true)
+		locals.push(local, nameBytes, BufferRuntime.from(data))
 		centrals.push(central, nameBytes)
 		offset += local.length + nameBytes.length + data.length
 	}
-	const centralDirectory = BufferRuntime.concat(centrals) as Buffer
-	const end = BufferRuntime.alloc(22) as Buffer
-	end.writeUInt32LE(0x06054b50, 0)
-	end.writeUInt16LE(entries.length, 8)
-	end.writeUInt16LE(entries.length, 10)
-	end.writeUInt32LE(centralDirectory.length, 12)
-	end.writeUInt32LE(offset, 16)
+	const centralDirectory = BufferRuntime.concat(centrals)
+	const end = new Uint8Array(22)
+	const endView = new DataView(end.buffer)
+	endView.setUint32(0, 0x06054b50, true)
+	endView.setUint16(8, entries.length, true)
+	endView.setUint16(10, entries.length, true)
+	endView.setUint32(12, centralDirectory.length, true)
+	endView.setUint32(16, offset, true)
 	return BufferRuntime.concat([...locals, centralDirectory, end]) as Buffer
 }
 
@@ -289,7 +291,7 @@ export const prepareStickerPackMessage = async (
 				statusCode: 400
 			})
 		}
-		const fileName = `${BufferRuntime.from(sha256Sync(webp)).toString('base64').replace(/\//g, '-')}.webp`
+		const fileName = `${bufferToBase64(sha256Sync(webp)).replace(/\//g, '-')}.webp`
 		const duplicateOf = fileNames.get(fileName)
 		if (duplicateOf !== undefined) {
 			throw new Boom(`sticker ${index} is the same image as sticker ${duplicateOf}`, { statusCode: 400 })
