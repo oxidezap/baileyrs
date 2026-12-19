@@ -86,6 +86,7 @@ const FORMAT_VALUE = 'baileyrs-kv-v1'
 const NODE_SQLITE_HINT =
 	'use a Node.js runtime with the built-in `node:sqlite` (Node 22.13+ or 23.4+, no flag needed), or pass a pre-opened handle as `database`'
 
+const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const withCause = (message: string, cause: unknown): Error => Object.assign(new Error(message), { cause })
 
 type PreparedStatement = {
@@ -99,8 +100,13 @@ type SqliteHandle = {
 	prepare(sql: string): PreparedStatement
 	/** Runs `fn` in a fresh immediate transaction owned by this store. */
 	immediateTransaction(fn: () => void): () => void
-	/** Live read of whether a transaction is open on the underlying handle. */
-	inTransaction(): boolean
+	/**
+	 * Live read of whether a transaction is open on the underlying
+	 * handle. `undefined` means this handle exposes no readable
+	 * transaction state (`node:sqlite` before 22.16 has no
+	 * `isTransaction`); callers must not treat that as idle.
+	 */
+	inTransaction(): boolean | undefined
 	close(): void
 }
 
@@ -141,7 +147,7 @@ const wrapBetterSqlite = (db: BetterSqlite3Database): SqliteHandle => ({
 			tx.immediate()
 		}
 	},
-	inTransaction: () => db.inTransaction === true,
+	inTransaction: () => (typeof db.inTransaction === 'boolean' ? db.inTransaction : undefined),
 	close: () => {
 		db.close()
 	}
@@ -166,7 +172,15 @@ const wrapNodeSqlite = (db: NodeSqliteDatabase): SqliteHandle => ({
 	// this runs, so `BEGIN IMMEDIATE` here always opens a transaction
 	// owned by this store; if it throws, nothing of ours is rolled back.
 	immediateTransaction: fn => () => {
-		db.exec('BEGIN IMMEDIATE')
+		try {
+			db.exec('BEGIN IMMEDIATE')
+		} catch (err) {
+			// On runtimes without `isTransaction` this is the verifiable
+			// signal that a transaction the caller started is already
+			// open on this handle; refuse instead of joining it.
+			if (/within a transaction/i.test(errorMessage(err))) throw externalTransactionError()
+			throw err
+		}
 		try {
 			fn()
 			db.exec('COMMIT')
@@ -181,7 +195,7 @@ const wrapNodeSqlite = (db: NodeSqliteDatabase): SqliteHandle => ({
 	},
 	// Live read: a snapshot taken at wrap time would miss a transaction
 	// the caller starts afterwards through their own handle reference.
-	inTransaction: () => db.isTransaction === true,
+	inTransaction: () => (typeof db.isTransaction === 'boolean' ? db.isTransaction : undefined),
 	close: () => {
 		db.close()
 	}
@@ -334,9 +348,14 @@ const rowText = (row: unknown, field: string): string | undefined => {
  * the caller must not start a transaction on it while the store is in
  * use. Writes refuse while an externally started transaction is active
  * instead of joining it, so a resolved write always commits durably on
- * its own. A failed initialization never closes a caller-supplied
- * handle. Handles opened by `{ dbPath }` are closed on init failure so
- * their descriptor does not leak.
+ * its own. An injected handle must expose readable transaction state
+ * (`isTransaction` / `inTransaction`); one that does not is refused,
+ * because idle could not be proven. Handles this helper opens itself
+ * via `{ dbPath }` have no caller reference, and on runtimes without
+ * `isTransaction` their writes still refuse through the store-owned
+ * `BEGIN IMMEDIATE` failing as nested. A failed initialization never
+ * closes a caller-supplied handle. Handles opened by `{ dbPath }` are
+ * closed on init failure so their descriptor does not leak.
  *
  * Lifecycle:
  *   - `close()` closes the underlying handle. A second `close()` after a
@@ -379,7 +398,15 @@ export const useSqliteAuthState = async (
 	try {
 		handle = opts.database ? wrapDatabase(opts.database) : await openSqlite(opts.dbPath as string)
 		const db = handle
-		if (db.inTransaction()) throw externalTransactionError()
+		const transactionState = db.inTransaction()
+		if (transactionState === true) throw externalTransactionError()
+		if (transactionState === undefined && opts.database) {
+			throw new Error(
+				'useSqliteAuthState: the supplied handle does not expose readable transaction state ' +
+					'(`isTransaction` on node:sqlite or `inTransaction` on better-sqlite3), so this store cannot prove ' +
+					'writes would commit independently. Pass a handle from a runtime that exposes it, or use `{ dbPath }`.'
+			)
+		}
 
 		// Format guard runs before any write pragma or DDL, so refusing a
 		// foreign database leaves its file untouched.
@@ -493,11 +520,16 @@ export const useSqliteAuthState = async (
 			},
 			async set(storeName, key, value) {
 				assertWritable()
-				stmts.upsert.run(storeName, key, Uint8Array.from(value))
+				const copy = Uint8Array.from(value)
+				runImmediate(() => {
+					stmts.upsert.run(storeName, key, copy)
+				})
 			},
 			async delete(storeName, key) {
 				assertWritable()
-				stmts.remove.run(storeName, key)
+				runImmediate(() => {
+					stmts.remove.run(storeName, key)
+				})
 			},
 			async setMany(storeName, entries) {
 				assertWritable()
@@ -532,7 +564,11 @@ export const useSqliteAuthState = async (
 			},
 			async deletePrefix(storeName, prefix) {
 				assertWritable()
-				return stmts.removePrefix.run(storeName, prefix, prefix).changes
+				let changes = 0
+				runImmediate(() => {
+					changes = stmts.removePrefix.run(storeName, prefix, prefix).changes
+				})
+				return changes
 			},
 			capabilities: { batch: true, enumerate: true, prefixDelete: true },
 			async flush() {

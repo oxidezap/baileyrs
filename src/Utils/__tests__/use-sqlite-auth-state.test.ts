@@ -38,11 +38,15 @@ const tablesOf = (dbPath: string): string[] => {
 }
 
 /** Fault-injecting node:sqlite-shaped handle backed by a real in-memory database. */
-const faultyDatabase = () => {
+const faultyDatabase = (options: { hideTransactionState?: 'absent' | false } = {}) => {
 	const real = new DatabaseSync(':memory:')
 	const state = { armed: false, closeFailures: 0, closeCalls: 0 }
 	const database: NodeSqliteDatabase = {
 		get isTransaction() {
+			// Simulates runtimes whose handles expose no readable
+			// transaction state, and handles that under-report it.
+			if (options.hideTransactionState === 'absent') return undefined
+			if (options.hideTransactionState === false) return false
 			return real.isTransaction
 		},
 		exec: (sql: string) => {
@@ -368,4 +372,30 @@ test('failed initialization never closes a caller-supplied handle', async () => 
 	const row = real.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").get() as { name: string }
 	assert.equal(row.name, 'creds')
 	real.close()
+})
+
+test('rejects an injected handle without readable transaction state', async () => {
+	const { database, state, real } = faultyDatabase({ hideTransactionState: 'absent' })
+	await assert.rejects(useSqliteAuthState({ database }), /does not expose readable transaction state/)
+	assert.equal(state.closeCalls, 0)
+	real.close()
+})
+
+test('simple writes refuse a caller transaction hidden from isTransaction', async () => {
+	const { database, real } = faultyDatabase({ hideTransactionState: false })
+	const auth = await useSqliteAuthState({ database })
+	try {
+		real.exec('BEGIN IMMEDIATE')
+		await assert.rejects(
+			auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 })),
+			/externally started active transaction/
+		)
+		await assert.rejects(auth.state.store!.deletePrefix!('device', ''), /externally started active transaction/)
+		real.exec('ROLLBACK')
+		assert.equal(await auth.state.store!.get('device', 'synthetic-device'), null)
+		await auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+		assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
+	} finally {
+		auth.close()
+	}
 })
