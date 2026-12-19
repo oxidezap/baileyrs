@@ -273,6 +273,17 @@ export interface CanonicalUsernameDelete {
  * payload before dispatch, and no adapter field reads it, so the key
  * cannot cross this boundary.
  */
+export interface CanonicalScheduledPosted {
+	type: 'scheduledPosted'
+	revealKeyId: string
+}
+
+export interface CanonicalScheduledRevealed {
+	type: 'scheduledRevealed'
+	revealKeyId: string
+	chatJid?: string
+}
+
 export interface CanonicalOwnUsernameUpdate {
 	type: 'ownUsernameUpdate'
 	/** New username, or `null` when the account has none. */
@@ -861,4 +872,6 @@ export type CanonicalEvent =
 	| CanonicalUsernameSet
 	| CanonicalUsernameDelete
 	| CanonicalOwnUsernameUpdate
+	| CanonicalScheduledPosted
+	| CanonicalScheduledRevealed
 	| CanonicalNoop

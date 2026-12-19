@@ -11,6 +11,13 @@ import { proto } from '../WAProto/runtime.ts'
 import type { MediaType } from '../Defaults/index.ts'
 import type { BinaryNode } from './BinaryNode.ts'
 import type { GroupMetadata } from './GroupMetadata.ts'
+import type {
+	InteractiveMessageOptions,
+	ListOptions,
+	NativeFlowResponseOptions,
+	ReplyButtonsOptions,
+	TemplateOptions
+} from './Interactive.ts'
 import type { CacheStore } from './Socket.ts'
 
 // export the WAMessage Prototypes
@@ -275,6 +282,56 @@ export type WASendableProduct = Omit<proto.Message.ProductMessage.IProductSnapsh
 	productImage: WAMediaUpload
 }
 
+/**
+ * Text or media with reply buttons, sent as an `interactiveMessage` with
+ * native flow quick replies, the form every client renders.
+ */
+export type ButtonsMessageContent = {
+	replyButtons: ReplyButtonsOptions
+} & Mentionable &
+	Contextable
+
+/** Text or media with template buttons, sent as a `templateMessage`. */
+export type TemplateMessageContent = {
+	template: TemplateOptions
+} & Mentionable &
+	Contextable
+
+/** A single-select list, sent as a `listMessage`. */
+export type ListMessageContent = {
+	list: ListOptions
+} & Mentionable &
+	Contextable
+
+/** An `interactiveMessage` with native flow buttons or a carousel */
+export type InteractiveMessageContent = {
+	interactive: InteractiveMessageOptions
+} & Mentionable &
+	Contextable
+
+/** One sticker of a {@link StickerPackOptions} */
+export type StickerPackSticker = {
+	/** WebP image, at most 1 MB. Other image formats need `sharp` to convert. */
+	data: WAMediaUpload
+	/** emojis the sticker stands for; the pack can carry at most 180 in total */
+	emojis?: string[]
+	/** text for screen readers */
+	accessibilityLabel?: string
+}
+
+/** A sticker pack, sent as a `stickerPackMessage` that recipients can open and save. */
+export type StickerPackOptions = {
+	name: string
+	publisher: string
+	/** tray icon of the pack; needs `sharp` or `jimp` unless it is already a PNG */
+	cover: WAMediaUpload
+	/** 1 to 60 stickers */
+	stickers: StickerPackSticker[]
+	description?: string
+	/** letters, digits, `.`, `_` and `-`; a random ID is used when not set */
+	packId?: string
+}
+
 export type AnyRegularMessageContent = (
 	| ({
 			text: string
@@ -322,6 +379,25 @@ export type AnyRegularMessageContent = (
 			businessOwnerJid?: string
 			body?: string
 			footer?: string
+	  }
+	| {
+			/**
+			 * Raw legacy buttons payload. Sending it is refused with a 400
+			 * since 7.2, because WhatsApp Web drops it and the phone apps
+			 * do not render it. Use `replyButtons` or `interactive`.
+			 */
+			buttonsMessage: proto.Message.IButtonsMessage
+	  }
+	| ButtonsMessageContent
+	| TemplateMessageContent
+	| ListMessageContent
+	| InteractiveMessageContent
+	| ({
+			/** Answer a native flow with an `interactiveResponseMessage` */
+			nativeFlowResponse: NativeFlowResponseOptions
+	  } & Contextable)
+	| {
+			stickerPack: StickerPackOptions
 	  }
 	| SharePhoneNumber
 	| RequestPhoneNumber
@@ -383,6 +459,12 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
 	font?: number
 	/** if it is broadcast */
 	broadcast?: boolean
+	/**
+	 * Schedule the message to be posted at this time (a `Date` or unix
+	 * seconds) instead of now. Only text, or one image or video that is
+	 * not view once, can be scheduled, in individual chats and groups.
+	 */
+	scheduledTimestamp?: Date | number
 }
 export type MessageGenerationOptionsFromContent = MiscMessageGenerationOptions & {
 	userJid: string

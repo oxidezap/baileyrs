@@ -161,8 +161,6 @@ const UNCONDITIONALLY_INERT: ReadonlySet<string> = new Set([
 	'remove_recent_sticker_update',
 	'favorites_update',
 	'full_history_sync_on_demand_response',
-	'scheduled_message_posted',
-	'scheduled_message_revealed',
 	'chat_theme_update',
 	'note_edit_update'
 ])
@@ -190,6 +188,8 @@ const NOT_YET_REACHABLE: ReadonlySet<string> = new Set([
 	'username_delete',
 	'device_agent_update',
 	'chat_assignment_update',
+	'scheduled_message_posted',
+	'scheduled_message_revealed',
 	'clear_chat_update',
 	'contact_number_changed',
 	'delete_chat_update',

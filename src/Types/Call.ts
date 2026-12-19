@@ -1,3 +1,30 @@
+import type { BinaryNode } from './BinaryNode.ts'
+
+/**
+ * What a {@link CallStanzaHandler} decided about acknowledging a `<call>` stanza.
+ *
+ * - `'baileys'`: the usual generic ack goes out once the stanza is processed.
+ * - `'handled'`: the handler sends its own typed ack.
+ *
+ * In this implementation the engine owns call stanza acks, so a handler is
+ * invoked for observation and plugin coordination. A `'handled'` decision
+ * does not suppress the engine ack.
+ */
+export type CallStanzaAck = 'baileys' | 'handled'
+
+export type CallStanzaDecision = {
+	ack: CallStanzaAck
+}
+
+/**
+ * Sees every `<call>` stanza before it is processed. Register one with
+ * `sock.setCallStanzaHandler(handler)`. The `call` event still fires as
+ * before. A handler that throws is logged and otherwise ignored.
+ */
+export type CallStanzaHandler = (
+	node: BinaryNode
+) => CallStanzaDecision | undefined | void | Promise<CallStanzaDecision | undefined | void>
+
 export type WACallUpdateType =
 	| 'offer'
 	| 'ringing'

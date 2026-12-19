@@ -52,6 +52,12 @@ import {
 	buildGroupNotificationDomainEvent,
 	buildGroupNotificationStubMessages
 } from '../Compatibility/group-notifications.ts'
+import {
+	forgetScheduledMessage,
+	pendingScheduledMessageCacheKey,
+	resolveScheduledMessageCache,
+	type PendingScheduledMessage
+} from '../Compatibility/scheduled-messages.ts'
 import { emitMessageUpsert, type MessageUpsertMetadata } from '../Compatibility/message-upsert.ts'
 import { extractMessageCappingPayload } from './message-capping.ts'
 import { isReconnectableConnectFailure, mapConnectFailureToDisconnect } from './terminal-close.ts'
@@ -169,6 +175,19 @@ const emitInboundPushName = (
 	// whoever posted last would corrupt it, so stay silent instead.
 	if (isJidBroadcast(id)) return
 	ctx.ev.emit('contacts.update', [{ id, notify: evt.pushName }])
+}
+
+/** A posted or revealed scheduled message leaves the pending cache, so it can no longer be unscheduled. */
+const forgetScheduledForReveal = async (ctx: SocketContext, revealKeyId: string): Promise<void> => {
+	try {
+		const cache = resolveScheduledMessageCache(ctx.fullConfig, ctx)
+		const pending = (await cache.get(pendingScheduledMessageCacheKey(revealKeyId))) as
+			| PendingScheduledMessage
+			| undefined
+		await forgetScheduledMessage(cache, revealKeyId, pending?.key)
+	} catch (error) {
+		ctx.logger.warn({ error, revealKeyId }, 'scheduled message cache cleanup failed')
+	}
 }
 
 const hasSameUpsertMetadata = (left: MessageUpsertMetadata, right: MessageUpsertMetadata) =>
@@ -723,6 +742,12 @@ const DISPATCHERS: DispatcherMap = {
 	chatAssignmentUpdate: (evt, { ctx }) => ctx.ev.emit('chat-assignment.update', evt.update),
 	usernameSet: (evt, { ctx }) => learnUsername(ctx, evt.lid, evt.username),
 	usernameDelete: (evt, { ctx }) => learnUsername(ctx, evt.lid, null),
+	scheduledPosted: (evt, { ctx }) => {
+		void forgetScheduledForReveal(ctx, evt.revealKeyId)
+	},
+	scheduledRevealed: (evt, { ctx }) => {
+		void forgetScheduledForReveal(ctx, evt.revealKeyId)
+	},
 	ownUsernameUpdate: (evt, { ctx }) => {
 		// The credential mirror is owned by the bridge merge, so the own
 		// account effect here is the contacts record for the account lid.
@@ -957,7 +982,23 @@ const DISPATCHERS: DispatcherMap = {
 
 	// ── Raw passthrough ──
 	dirtyState: (evt, { callbacks }) => callbacks?.onDirtyState?.(evt),
-	rawNode: (evt, { ctx }) => emitCBEvents(ctx, evt.node),
+	rawNode: (evt, { ctx }) => {
+		const handler = ctx.callStanzaHandler
+		if (handler && evt.node.tag === 'call') {
+			const from = evt.node.attrs?.from
+			if (!from || !ctx.fullConfig.shouldIgnoreJid?.(from)) {
+				try {
+					const decision = handler(evt.node)
+					if (decision instanceof Promise) {
+						decision.catch(error => ctx.logger.error({ err: error }, 'call stanza handler failed'))
+					}
+				} catch (error) {
+					ctx.logger.error({ err: error }, 'call stanza handler failed')
+				}
+			}
+		}
+		emitCBEvents(ctx, evt.node)
+	},
 	notification: (evt, { ctx }) =>
 		ctx.logger.trace({ tag: evt.tag, attrs: evt.attrs }, 'bridge generic notification (no Baileys mapping)'),
 	mexNotification: (evt, { ctx }) => {

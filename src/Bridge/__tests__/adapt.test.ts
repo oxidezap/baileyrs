@@ -797,15 +797,27 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 		})
 
 		it('keeps scheduling notifications and history request responses out of Baileys message events', () => {
-			const events = [
-				{ type: 'scheduled_message_posted', data: { reveal_key_id: 'schedule-1', status: 'SUCCESS' } },
-				{ type: 'scheduled_message_revealed', data: { reveal_key_id: 'schedule-1', scheduled_at: 1234 } },
-				{ type: 'full_history_sync_on_demand_response', data: { request_id: 'history-1', response_code: 2 } }
-			] satisfies WhatsAppEvent[]
-
-			for (const event of events) {
-				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
-			}
+			// Scheduling notifications are internal cache signals, not public
+			// message events. The history response stays a noop because
+			// history arrives through history_sync.
+			expect(
+				adaptBridgeEvent({
+					type: 'scheduled_message_posted',
+					data: { reveal_key_id: 'schedule-1', status: 'SUCCESS' }
+				})
+			).toEqual({ type: 'scheduledPosted', revealKeyId: 'schedule-1' })
+			expect(
+				adaptBridgeEvent({
+					type: 'scheduled_message_revealed',
+					data: { reveal_key_id: 'schedule-1', scheduled_at: 1234 }
+				})
+			).toEqual({ type: 'scheduledRevealed', revealKeyId: 'schedule-1' })
+			expect(
+				adaptBridgeEvent({
+					type: 'full_history_sync_on_demand_response',
+					data: { request_id: 'history-1', response_code: 2 }
+				})
+			).toEqual({ type: 'noop', bridgeType: 'full_history_sync_on_demand_response' })
 		})
 
 		it('keeps chat theme and contact note events out of Baileys events', () => {
