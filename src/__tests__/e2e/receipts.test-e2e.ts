@@ -152,7 +152,8 @@ describe('E2E: Receipts (group delivery)', { timeout: 60_000 }, () => {
 		} catch (error) {
 			const groupProbe = probeReceipts.filter(entry => entry.chat === groupJid)
 			throw new Error(
-				`probe group receipts dispatcher=${JSON.stringify(groupProbe)} listenerReceipts=${JSON.stringify(seenReceipts)} listenerUpdates=${JSON.stringify(seenUpdates)} cause=${String(error)}`
+				`probe group receipts dispatcher=${JSON.stringify(groupProbe)} listenerReceipts=${JSON.stringify(seenReceipts)} listenerUpdates=${JSON.stringify(seenUpdates)} cause=${String(error)}`,
+				{ cause: error }
 			)
 		}
 		const groupReceipt = update.find(u => u.key.id === sentId)
