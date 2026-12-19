@@ -29,6 +29,7 @@ import type { CanonicalEvent, CanonicalMessage, CanonicalReceipt } from '../Brid
 import { adaptBridgeEvent, adaptBridgeMessageWire } from '../Bridge/index.ts'
 import { decodeHistorySyncWireBatch } from '../Bridge/history-sync-wire.ts'
 import { bridgeGroupMetadataToBaileys } from '../Compatibility/group-metadata.ts'
+import { recordProbeReceipt } from '../Compatibility/probe-receipts.ts'
 import { DEF_CALLBACK_PREFIX, DEF_TAG_PREFIX, HISTORY_SYNC_PAUSED_TIMEOUT_MS } from '../Defaults/index.ts'
 import type {
 	BaileysEventMap,
@@ -682,17 +683,15 @@ const DISPATCHERS: DispatcherMap = {
 		// the acknowledging participant. Receipt types with no status
 		// mapping emit nothing.
 		const status = receiptStatusForType(evt.receiptType, evt.receiptTypeRaw)
-		ctx.logger.error(
-			{
-				probeReceiptType: evt.receiptType ?? null,
-				probeRaw: evt.receiptTypeRaw ?? null,
-				probeStatus: status ?? null,
-				probeSender: evt.senderJid ?? null,
-				probeGroup: evt.isGroup,
-				probeChat: evt.chatJid
-			},
-			'probe receipt'
-		)
+		recordProbeReceipt({
+			type: evt.receiptType ?? null,
+			raw: evt.receiptTypeRaw ?? null,
+			status: status ?? null,
+			sender: evt.senderJid ?? null,
+			group: evt.isGroup,
+			chat: evt.chatJid,
+			ids: evt.messageIds
+		})
 		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
 		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {
