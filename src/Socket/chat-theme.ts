@@ -85,6 +85,10 @@ const validateWallpaper = (wallpaper: ChatWallpaper): void => {
 			}
 			validateDimLevel(wallpaper.dimLevel)
 			return
+		default:
+			throw new Boom('setChatTheme: wallpaper kind must be default, solid, stock, animated, or custom', {
+				statusCode: 400
+			})
 	}
 }
 

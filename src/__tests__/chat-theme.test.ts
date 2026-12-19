@@ -148,6 +148,8 @@ describe('shared chat themes', () => {
 			})
 		)
 		await expect400(() => methods.clearChatTheme('status@broadcast'))
+		await expect400(() => methods.setChatTheme(DM, { wallpaper: {} as never }))
+		await expect400(() => methods.setChatTheme(DM, { wallpaper: { kind: 'bogus' } as never }))
 		assert.equal(calls, 0)
 	})
 
