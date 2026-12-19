@@ -682,8 +682,15 @@ const DISPATCHERS: DispatcherMap = {
 		// the acknowledging participant. Receipt types with no status
 		// mapping emit nothing.
 		const status = receiptStatusForType(evt.receiptType, evt.receiptTypeRaw)
-		process.stdout.write(
-			`[probe-receipt] type=${String(evt.receiptType)} raw=${String(evt.receiptTypeRaw)} status=${String(status)} chat=${evt.chatJid} sender=${String(evt.senderJid)} group=${String(evt.isGroup)} ids=${evt.messageIds.join(',')}\n`
+		ctx.logger.error(
+			{
+				probeReceiptType: evt.receiptType ?? null,
+				probeRaw: evt.receiptTypeRaw ?? null,
+				probeStatus: status ?? null,
+				probeSender: evt.senderJid ?? null,
+				probeGroup: evt.isGroup
+			},
+			'probe receipt'
 		)
 		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
