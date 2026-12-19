@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runVersionMatrix } from './version-matrix-core.ts'
+import { runVersionMatrix, strictMatrixFailed } from './version-matrix-core.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -21,7 +21,16 @@ Options:
   --details            Include missing, mismatch and extra items per version
   --max-depth <number> Recursive field depth (default: 3)
   --output <file>      Write the JSON snapshot to a file instead of stdout
+  --strict             Qualification gate. Requires --tarballs and fails when
+                       any entry evidence is incomplete (unverified tarball,
+                       truncated items, diagnostics, or zero event evidence).
+                       Version differences alone never fail this gate.
   --help               Show this help
+
+Report mode (the default) always exits 0 after writing the snapshot. A
+successful report is an inventory, not a parity verdict. The snapshot
+records maxDepth, the field recursion bound past which no evidence is
+collected.
 `
 
 interface CliOptions {
@@ -31,6 +40,7 @@ interface CliOptions {
 	details?: boolean
 	maxDepth?: number
 	output?: string
+	strict?: boolean
 	help?: boolean
 }
 
@@ -44,6 +54,10 @@ const parseCliArguments = (arguments_: string[]): CliOptions => {
 		}
 		if (option === '--details') {
 			options.details = true
+			continue
+		}
+		if (option === '--strict') {
+			options.strict = true
 			continue
 		}
 		const name = option.split('=', 1)[0]
@@ -86,6 +100,9 @@ export const runCli = (arguments_: string[]): number => {
 		return 0
 	}
 	if (!options.installs) throw new Error('--installs is required')
+	if (options.strict && !options.tarballs) {
+		throw new Error('--strict requires --tarballs so every entry tarball is verified')
+	}
 	const snapshot = runVersionMatrix({
 		localEntry: resolveFromRoot(options.local ?? 'lib/index.d.ts'),
 		installsDir: resolveFromRoot(options.installs),
@@ -101,6 +118,13 @@ export const runCli = (arguments_: string[]): number => {
 		process.stdout.write(`version matrix snapshot written to ${output}\n`)
 	} else {
 		process.stdout.write(rendered)
+	}
+	if (options.strict && strictMatrixFailed(snapshot)) {
+		const incomplete = snapshot.versions.filter(entry => !entry.evidenceComplete).map(entry => entry.version)
+		process.stderr.write(
+			`strict matrix gate failed: incomplete evidence for ${incomplete.length ? incomplete.join(', ') : '(no versions audited)'}\n`
+		)
+		return 1
 	}
 	return 0
 }
