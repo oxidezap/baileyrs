@@ -682,6 +682,9 @@ const DISPATCHERS: DispatcherMap = {
 		// the acknowledging participant. Receipt types with no status
 		// mapping emit nothing.
 		const status = receiptStatusForType(evt.receiptType, evt.receiptTypeRaw)
+		process.stdout.write(
+			`[probe-receipt] type=${String(evt.receiptType)} raw=${String(evt.receiptTypeRaw)} status=${String(status)} chat=${evt.chatJid} sender=${String(evt.senderJid)} group=${String(evt.isGroup)} ids=${evt.messageIds.join(',')}\n`
+		)
 		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
 		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {
