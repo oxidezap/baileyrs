@@ -988,7 +988,10 @@ const adaptReceipt = (data: BridgeData<'receipt'>, logger?: ILogger): CanonicalE
 	return {
 		type: 'receipt',
 		chatJid: chat,
-		senderJid: isGroup ? asJidString(src.sender) : undefined,
+		// Carry the sender for DM receipts too. The dispatcher needs it for
+		// the receipt `userJid`, which upstream derives from the stanza
+		// sender rather than the chat.
+		senderJid: asJidString(src.sender),
 		isGroup,
 		isFromMe: asBoolOr(src.is_from_me, false),
 		messageIds: ids,

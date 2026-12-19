@@ -23,7 +23,6 @@ import { DEFAULT_CONNECTION_CONFIG, MEDIA_TYPES, type MediaType } from '../Defau
 import type {
 	BinaryNode,
 	AuthenticationCreds,
-	CallStanzaHandler,
 	ConnectionState,
 	Contact,
 	ReachoutTimelockState,
@@ -1185,10 +1184,6 @@ const createWASocketFactoryInner = (
 		...makePrivacyMethods(ctx),
 		updateDefaultDisappearingMode: async (duration: number) => {
 			await ctx.withClient(client => client.updateDefaultDisappearingMode(duration))
-		},
-		setCallStanzaHandler: (handler: CallStanzaHandler | undefined) => {
-			ctx.callStanzaHandler = handler
-			ws.setCallStanzaHandlerRegistered(handler != null)
 		},
 		rejectCall: async (callId: string, callFrom: string) => {
 			const context = activeCallContexts.get(callId)

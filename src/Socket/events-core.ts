@@ -25,7 +25,7 @@ import type {
 	WhatsAppEvent,
 	WhatsAppEventCallbacks
 } from '@oxidezap/whatsapp-rust-bridge/host'
-import type { CanonicalEvent, CanonicalMessage } from '../Bridge/index.ts'
+import type { CanonicalEvent, CanonicalMessage, CanonicalReceipt } from '../Bridge/index.ts'
 import { adaptBridgeEvent, adaptBridgeMessageWire } from '../Bridge/index.ts'
 import { decodeHistorySyncWireBatch } from '../Bridge/history-sync-wire.ts'
 import { bridgeGroupMetadataToBaileys } from '../Compatibility/group-metadata.ts'
@@ -169,6 +169,33 @@ const emitInboundPushName = (
 	// whoever posted last would corrupt it, so stay silent instead.
 	if (isJidBroadcast(id)) return
 	ctx.ev.emit('contacts.update', [{ id, notify: evt.pushName }])
+}
+
+/**
+ * Receipt type to message status, mirroring upstream
+ * `getStatusFromReceiptType`. An absent type is a delivery receipt. The
+ * bridge canonicalizes absent and explicit delivered onto the same
+ * `delivered` value, so both land on DELIVERY_ACK here. Types upstream
+ * does not map (`played-self`, `sent`, `retry`, and the rest) stay
+ * undefined and emit nothing.
+ */
+const receiptStatusForType = (
+	receiptType: CanonicalReceipt['receiptType']
+): WAProto.WebMessageInfo.Status | undefined => {
+	switch (receiptType) {
+		case undefined:
+		case 'delivered':
+			return WAProto.WebMessageInfo.Status.DELIVERY_ACK
+		case 'sender':
+			return WAProto.WebMessageInfo.Status.SERVER_ACK
+		case 'read':
+		case 'read-self':
+			return WAProto.WebMessageInfo.Status.READ
+		case 'played':
+			return WAProto.WebMessageInfo.Status.PLAYED
+		default:
+			return undefined
+	}
 }
 
 const hasSameUpsertMetadata = (left: MessageUpsertMetadata, right: MessageUpsertMetadata) =>
@@ -640,26 +667,54 @@ const DISPATCHERS: DispatcherMap = {
 	},
 
 	receipt: (evt, { ctx }) => {
-		// Fan out one MessageUserReceiptUpdate per id (upstream emits
-		// per-id) and pick the timestamp slot from the receipt type so
-		// consumers branching on `receipt.readTimestamp` /
-		// `receipt.playedTimestamp` see the right field populated.
+		// Mirror upstream receipt handling since 7.2. A direct-chat receipt
+		// updates the message status on `messages.update` without touching
+		// `messageTimestamp`, and additionally carries its own time on
+		// `message-receipt.update` for delivery, read, and played. Group and
+		// status receipts only emit `message-receipt.update`, attributed to
+		// the acknowledging participant. Receipt types with no status
+		// mapping emit nothing.
+		const status = receiptStatusForType(evt.receiptType)
+		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
-		const receipt: { receiptTimestamp?: number; readTimestamp?: number; playedTimestamp?: number } = {}
-		if (evt.receiptType === 'read' || evt.receiptType === 'read-self') {
-			receipt.readTimestamp = evt.timestamp
-		} else if (evt.receiptType === 'played' || evt.receiptType === 'played-self') {
-			receipt.playedTimestamp = evt.timestamp
-		} else {
-			receipt.receiptTimestamp = evt.timestamp
+		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {
+			if (!evt.senderJid) return
+			const receiptKey = status === WAProto.WebMessageInfo.Status.DELIVERY_ACK ? 'receiptTimestamp' : 'readTimestamp'
+			ctx.ev.emit(
+				'message-receipt.update',
+				evt.messageIds.map(id => ({
+					key: { remoteJid: evt.chatJid, id, fromMe: evt.isFromMe, participant: evt.senderJid },
+					receipt: { userJid: jidNormalizedUser(evt.senderJid), [receiptKey]: evt.timestamp }
+				}))
+			)
+			return
 		}
 		ctx.ev.emit(
-			'message-receipt.update',
+			'messages.update',
 			evt.messageIds.map(id => ({
 				key: { remoteJid: evt.chatJid, id, fromMe: evt.isFromMe, participant },
-				receipt
+				update: { status }
 			}))
 		)
+		const receiptKey =
+			status === WAProto.WebMessageInfo.Status.DELIVERY_ACK
+				? 'receiptTimestamp'
+				: status === WAProto.WebMessageInfo.Status.READ
+					? 'readTimestamp'
+					: status === WAProto.WebMessageInfo.Status.PLAYED
+						? 'playedTimestamp'
+						: undefined
+		if (receiptKey && Number.isSafeInteger(evt.timestamp) && evt.timestamp > 0) {
+			const rawUserJid = evt.senderJid ?? (evt.isFromMe ? ctx.getMe()?.id : evt.chatJid)
+			const userJid = rawUserJid ? jidNormalizedUser(rawUserJid) : undefined
+			ctx.ev.emit(
+				'message-receipt.update',
+				evt.messageIds.map(id => ({
+					key: { remoteJid: evt.chatJid, id, fromMe: evt.isFromMe, participant },
+					receipt: { userJid, [receiptKey]: evt.timestamp }
+				}))
+			)
+		}
 	},
 
 	undecryptableMessage: (evt, { ctx }) => {
@@ -975,23 +1030,7 @@ const DISPATCHERS: DispatcherMap = {
 
 	// ── Raw passthrough ──
 	dirtyState: (evt, { callbacks }) => callbacks?.onDirtyState?.(evt),
-	rawNode: (evt, { ctx }) => {
-		const handler = ctx.callStanzaHandler
-		if (handler && evt.node.tag === 'call') {
-			const from = evt.node.attrs?.from
-			if (!from || !ctx.fullConfig.shouldIgnoreJid?.(from)) {
-				try {
-					const decision = handler(evt.node)
-					if (decision instanceof Promise) {
-						decision.catch(error => ctx.logger.error({ err: error }, 'call stanza handler failed'))
-					}
-				} catch (error) {
-					ctx.logger.error({ err: error }, 'call stanza handler failed')
-				}
-			}
-		}
-		emitCBEvents(ctx, evt.node)
-	},
+	rawNode: (evt, { ctx }) => emitCBEvents(ctx, evt.node),
 	notification: (evt, { ctx }) =>
 		ctx.logger.trace({ tag: evt.tag, attrs: evt.attrs }, 'bridge generic notification (no Baileys mapping)'),
 	mexNotification: (evt, { ctx }) => {

@@ -810,7 +810,7 @@ describe('dispatch: receipt fan-out', () => {
 		handler({
 			type: 'receipt',
 			data: {
-				source: { chat: jid('5511'), is_group: false, is_from_me: true },
+				source: { chat: jid('5511'), sender: jid('5511'), is_group: false, is_from_me: true },
 				message_ids: ['DM-1'],
 				type: 'read',
 				timestamp: readTimestamp
@@ -819,10 +819,18 @@ describe('dispatch: receipt fan-out', () => {
 
 		expect(upserts[0]?.messages[0]?.key.id).toBe('DM-1')
 		expect(toNumber(upserts[0]?.messages[0]?.messageTimestamp)).toBe(sendTimestamp)
-		// Since 7.2 a direct-chat receipt no longer overwrites
-		// `messageTimestamp` on `messages.update`. No update is emitted
-		// for the receipt at all, and the time rides on the receipt event.
-		expect(messageUpdates).toEqual([])
+		// Since 7.2 a direct-chat receipt updates status without touching
+		// `messageTimestamp`, and carries its own time on the receipt event.
+		// The update must not carry a messageTimestamp of its own.
+		expect(messageUpdates).toEqual([
+			[
+				{
+					key: { remoteJid: '5511@s.whatsapp.net', id: 'DM-1', fromMe: true, participant: undefined },
+					update: { status: proto.WebMessageInfo.Status.READ }
+				}
+			]
+		])
+		expect('messageTimestamp' in (messageUpdates[0]?.[0]?.update ?? {})).toBe(false)
 		expect(receiptUpdates[0]?.[0]?.key).toEqual({
 			remoteJid: '5511@s.whatsapp.net',
 			id: 'DM-1',
@@ -830,6 +838,7 @@ describe('dispatch: receipt fan-out', () => {
 			participant: undefined
 		})
 		expect(receiptUpdates[0]?.[0]?.receipt.readTimestamp).toBe(readTimestamp)
+		expect(receiptUpdates[0]?.[0]?.receipt.userJid).toBe('5511@s.whatsapp.net')
 		expect(receiptUpdates[0]?.[0]?.receipt.receiptTimestamp).toBeUndefined()
 	})
 })
