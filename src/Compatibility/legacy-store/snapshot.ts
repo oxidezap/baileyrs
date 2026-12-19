@@ -68,8 +68,12 @@ export const legacySnapshotKeys = async (
 		// MAC row keys have the form collection:hex. Their suffix survives
 		// legacy filename encoding, and the '-' skip keeps sibling
 		// collections that share a filename prefix out of a snapshot
-		// replacement listing. Full enumeration decodes the escapes
-		// instead, so IDs containing ':' or '/' round-trip through `get`.
+		// replacement listing. Full enumeration reverses the filename
+		// escapes per type, the way upstream does: `sender-key` ids carry
+		// a `::` separator that encodes to `--`, while a single `-` stays
+		// literal. `app-state-sync-key` ids are base64, where `__` can
+		// only be a mangled `/`. Every other type keeps its suffix as-is,
+		// so literal `-` and `__` in group ids survive enumeration.
 		const scanKeys = (type: string, prefix: string, decodeEscapes: boolean): string[] => {
 			const suffixLength = LegacyMultiFile.EXTENSION.length
 			const filenamePrefix = fileName(type, prefix).slice(0, -suffixLength)
@@ -83,12 +87,13 @@ export const legacySnapshotKeys = async (
 				if (decodeEscapes) {
 					const owner = KNOWN_RECORD_TYPES.find(candidate => filename.startsWith(`${candidate}-`))
 					if (owner && owner !== type) continue
-					matches.push(
-						prefix +
-							suffix
-								.replaceAll(LegacyMultiFile.PATH_SEPARATOR_REPLACEMENT, '/')
-								.replaceAll(LegacyMultiFile.COLON_REPLACEMENT, ':')
-					)
+					const decoded =
+						type === 'sender-key'
+							? suffix.replaceAll('--', '::')
+							: type === 'app-state-sync-key'
+								? suffix.replaceAll('__', '/')
+								: suffix
+					matches.push(prefix + decoded)
 				} else if (!suffix.includes(LegacyMultiFile.COLON_REPLACEMENT)) {
 					matches.push(prefix + suffix)
 				}
