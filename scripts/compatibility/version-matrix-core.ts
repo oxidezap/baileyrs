@@ -1,0 +1,249 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import { runCompatibilityAudit, strictAuditFailed, type AuditItem, type CompatibilityReport } from './audit-core.ts'
+
+export interface BaileysVersionPin {
+	version: string
+	commit: string
+	integrity: string
+	shasum: string
+}
+
+/**
+ * Exact npm artifacts for the inventory. `commit` is the peeled tag commit on
+ * WhiskeySockets/Baileys, and `integrity`/`shasum` are the registry values
+ * (`npm view baileys@<version> dist.integrity dist.shasum`). The runner
+ * recomputes both hashes from the downloaded tarball bytes and refuses to
+ * audit an install whose tarball does not match.
+ */
+export const BAILEYS_VERSION_PINS: readonly BaileysVersionPin[] = [
+	{
+		version: '7.0.0-rc14',
+		commit: '7e7b0757e3f9f3c7789fb1cfd2f241d5002a199a',
+		integrity: 'sha512-pewtrljhWx5JTUBvvkXZz1fL3JPiwzjBsnhx/DWf2LWBx1cZNH7J/sF22xDehba5mySWUQU4a1Pwt7lWARUxaA==',
+		shasum: 'd4495d44c839b16bc6da0eb3e3f2aeda38376040'
+	},
+	{
+		version: '7.0.0',
+		commit: '8e2544459b1e3015e278896aacd8f1f47045d82b',
+		integrity: 'sha512-qKDIq+N0xOqHoGYAfLCpWLrww36WN4ppJsrlFYMxPJlOo9860Nph0n3r9ezo3Jj29axBikpRXobxrzHETQhmcg==',
+		shasum: '75f7da671242d1cc363ccc76cf8568859faf7b2c'
+	},
+	{
+		version: '7.0.1',
+		commit: '6d89e12bbe6d1520505e8df8ea3cd405a25cd116',
+		integrity: 'sha512-gLuOD/PTpU/TIVyorPpBsnRmdZA4CpMOhHzbxCwB1QXTjwFuTmSiRagS9TQQub2rDW695hdKtUrx7jhiTGgzKw==',
+		shasum: '7c9d8261fa3fe141b9ed82f3cbd2067792fe3daf'
+	},
+	{
+		version: '7.0.2',
+		commit: '161a8bf3096a6e1096035bd9b0b065594edf2140',
+		integrity: 'sha512-p3U5hZlzzCcKwz2HC6kMv467Kfl51iUzQoGz1epvjCz2VwJHIOYp4O2EIc/L6yybR77fSLXvbfOCuHWsrk/tdg==',
+		shasum: '29c5dc85b9c45e4ce4c81c1c6b70f6c584147460'
+	},
+	{
+		version: '7.1.0',
+		commit: '67ddb767f7c9ee01b744bf43e32c2b1f8c2b44dc',
+		integrity: 'sha512-vufBUn1NL7jguzinFGfvpApduwDIrgSp1mynTFiQx1BKqEzqaAbz+tJZCqsVpOCwdFLL9kMvmAytFT6oEIvraQ==',
+		shasum: 'df2f282b251bf970cc439631e4eb01440421bfe1'
+	},
+	{
+		version: '7.1.1',
+		commit: '46c93ffb2c1d90400abcb14a4c31b7e4be732e66',
+		integrity: 'sha512-oN/OY4A/n9Yd2LiGuOxZuI38pR8IRKmLTUY30vYclRZI/13Pf1PU6oerz/6wO7tg3ddNvEaYkFNgbF130/RKIQ==',
+		shasum: '24b587946c996d36a09456ea1146228a906a1851'
+	},
+	{
+		version: '7.2.0',
+		commit: 'a21a6e4cdc23aaaed7d75ef8435c2279705c307c',
+		integrity: 'sha512-gnaIalct437AIBpjLUEMSUDTqllhtFZ6gHJ9nHaZPihW7TEEzGwSpfk65TrUAgyfObMx/wGpDBi8ERv2reW4Xg==',
+		shasum: '454fa7bd31f54571114871c6ed1e164430d528ee'
+	},
+	{
+		version: '7.2.1',
+		commit: 'ad949a85666cad3447b530e651e501f447e75486',
+		integrity: 'sha512-RjYsBBICJIGRixq8a4KyWHeklhOQNtDGzfAhmPPKoSGeIWgCX5xTpINOPqim1WRlyEPCn1K/Lhjjr2HNZ6qhlg==',
+		shasum: '399f865d17be3991e8d22f0150baae1a7f65583d'
+	},
+	{
+		version: '7.2.2',
+		commit: '4e5039ebdc5c76aa156e2665982d6cdb3a043973',
+		integrity: 'sha512-B1YJH6wNxbp7aU0/9yLslBZECYhkXhSsriuebKuoJA+m5wFMo61YMReZIxNRwLhEaE8+040wA8fRXNubUOSf7g==',
+		shasum: 'd5f0a26fd26c8b81924fc1f90d16988f7755f1d5'
+	},
+	{
+		version: '7.2.3',
+		commit: '20e78d40fc25d378b3b396209e428dac3d79905f',
+		integrity: 'sha512-tBWd54VCnOCbmkwbawb/C1jLY7ngv1+v90+QK/qOCIw/Iu0JHWNU68J6bZpBoPPt/iYYC3h4bh3tsVf6oj6oLQ==',
+		shasum: 'd5f81d33d6bbfe3715d9df205db55ec344444b31'
+	},
+	{
+		version: '7.2.4',
+		commit: 'e3e205501c4f74157332651ea75fa6b7a195c549',
+		integrity: 'sha512-4uw+0ZRzDiaJAuFtdDBqXTPObv1WvuPAXg7u1W+G4fApugXCbR0x8HJOtgkx78kpzuL87M39Ikkp0QNKgoM/vg==',
+		shasum: 'ec9da26a491d48ee9bffe5e628914d14e5ce1872'
+	}
+]
+
+export const tarballFileName = (version: string): string => `baileys-${version}.tgz`
+
+export const verifyTarballBytes = (bytes: Uint8Array, pin: BaileysVersionPin): void => {
+	const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`
+	if (integrity !== pin.integrity) {
+		throw new Error(
+			`baileys@${pin.version} tarball integrity mismatch: computed ${integrity}, expected ${pin.integrity}`
+		)
+	}
+	const shasum = createHash('sha1').update(bytes).digest('hex')
+	if (shasum !== pin.shasum) {
+		throw new Error(`baileys@${pin.version} tarball shasum mismatch: computed ${shasum}, expected ${pin.shasum}`)
+	}
+}
+
+interface PackageManifest {
+	version?: string
+	types?: string
+	typings?: string
+}
+
+/**
+ * Resolve the declaration entry of one isolated install from its own
+ * package.json. The version in the manifest must equal the pinned version,
+ * so an install directory cannot silently stand in for another release.
+ * Returns the absolute `.d.ts` path the auditor must receive.
+ */
+export const resolveDeclarationEntry = (packageDir: string, expectedVersion: string): string => {
+	const manifestPath = join(packageDir, 'package.json')
+	if (!existsSync(manifestPath)) throw new Error(`isolated install has no package.json: ${manifestPath}`)
+	const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as PackageManifest
+	if (manifest.version !== expectedVersion) {
+		throw new Error(`isolated install at ${packageDir} is baileys@${manifest.version}, expected ${expectedVersion}`)
+	}
+	const declaration = manifest.types ?? manifest.typings
+	if (!declaration) throw new Error(`baileys@${expectedVersion} does not declare a types entry in package.json`)
+	const entry = resolve(packageDir, declaration)
+	if (!existsSync(entry)) throw new Error(`baileys@${expectedVersion} declaration entry does not exist: ${entry}`)
+	return entry
+}
+
+const normalizeText = (value: string, replacements: ReadonlyArray<readonly [string, string]>): string => {
+	let result = value
+	for (const [from, to] of replacements) result = result.replaceAll(from, to)
+	return result
+}
+
+export interface VersionMatrixEntry {
+	version: string
+	commit: string
+	integrity: string
+	shasum: string
+	tarballVerified: boolean
+	declarationEntry: string
+	categories: CompatibilityReport['summary']['categories']
+	truncated: boolean
+	droppedItems: number
+	diagnostics: number
+	strictFailed: boolean
+	items?: AuditItem[]
+}
+
+export interface VersionMatrixSnapshot {
+	compiler: string
+	localEntry: string
+	versions: VersionMatrixEntry[]
+}
+
+/**
+ * Strip machine-specific paths so two runs of the same inputs produce byte
+ * identical snapshots. Only path prefixes change. Item order, statuses,
+ * expected/actual text, and counts pass through untouched.
+ */
+export const normalizeReport = (
+	report: CompatibilityReport,
+	pin: BaileysVersionPin,
+	options: { installPackageDir: string; declarationEntry: string; includeItems: boolean }
+): VersionMatrixEntry => {
+	const replacements: Array<readonly [string, string]> = [
+		[options.installPackageDir, `baileys@${pin.version}`],
+		[options.installPackageDir.replaceAll(sep, '/'), `baileys@${pin.version}`],
+		[dirname(options.declarationEntry), `baileys@${pin.version}`]
+	]
+	const normalizeItem = (item: AuditItem): AuditItem => ({
+		...item,
+		...(item.upstreamLocation ? { upstreamLocation: normalizeText(item.upstreamLocation, replacements) } : {}),
+		...(item.localLocation ? { localLocation: normalizeText(item.localLocation, replacements) } : {})
+	})
+	const entry: VersionMatrixEntry = {
+		version: pin.version,
+		commit: pin.commit,
+		integrity: pin.integrity,
+		shasum: pin.shasum,
+		tarballVerified: false,
+		declarationEntry: `baileys@${pin.version}/${options.declarationEntry.slice(options.installPackageDir.length + 1).replaceAll(sep, '/')}`,
+		categories: report.summary.categories,
+		truncated: report.truncated,
+		droppedItems: report.droppedItems,
+		diagnostics: report.diagnostics.length,
+		strictFailed: strictAuditFailed(report)
+	}
+	if (options.includeItems) {
+		entry.items = report.items.filter(item => item.status !== 'matched').map(normalizeItem)
+	}
+	return entry
+}
+
+export interface VersionMatrixOptions {
+	localEntry: string
+	installsDir: string
+	tarballsDir?: string
+	includeItems?: boolean
+	maxDepth?: number
+}
+
+/**
+ * Audit the local build against every pinned release. Each upstream entry is
+ * passed to the auditor by absolute path, resolved from that install's own
+ * manifest. The `baileys` package name is never used here, because that
+ * resolves the locally installed rc14 reference instead of the version
+ * under test.
+ */
+export const runVersionMatrix = (options: VersionMatrixOptions): VersionMatrixSnapshot => {
+	const localEntry = resolve(options.localEntry)
+	if (!existsSync(localEntry)) {
+		throw new Error(`local declaration entry does not exist: ${localEntry}; run npm run build first`)
+	}
+	const installsRoot = resolve(options.installsDir)
+	const compilerManifest = JSON.parse(
+		readFileSync(join(dirname(localEntry), '..', 'node_modules', 'typescript-compat-auditor', 'package.json'), 'utf8')
+	) as { version?: string }
+	const versions: VersionMatrixEntry[] = []
+	for (const pin of BAILEYS_VERSION_PINS) {
+		const packageDir = join(installsRoot, pin.version, 'package')
+		const declarationEntry = resolveDeclarationEntry(packageDir, pin.version)
+		let tarballVerified = false
+		if (options.tarballsDir) {
+			const tarballPath = join(resolve(options.tarballsDir), tarballFileName(pin.version))
+			if (!existsSync(tarballPath)) throw new Error(`tarball does not exist: ${tarballPath}`)
+			verifyTarballBytes(readFileSync(tarballPath), pin)
+			tarballVerified = true
+		}
+		const report = runCompatibilityAudit({
+			localEntry,
+			upstreamEntry: declarationEntry,
+			maxDepth: options.maxDepth
+		})
+		const entry = normalizeReport(report, pin, {
+			installPackageDir: packageDir,
+			declarationEntry,
+			includeItems: options.includeItems ?? false
+		})
+		entry.tarballVerified = tarballVerified
+		versions.push(entry)
+	}
+	return {
+		compiler: `typescript-compat-auditor@${compilerManifest.version ?? 'unknown'}`,
+		localEntry: 'lib/index.d.ts',
+		versions
+	}
+}

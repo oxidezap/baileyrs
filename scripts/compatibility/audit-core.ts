@@ -28,6 +28,9 @@ export interface CompatibilityReport {
 	localEntry: string
 	upstreamEntry: string
 	maxDepth: number
+	maxItems: number
+	truncated: boolean
+	droppedItems: number
 	scopes: AuditCategory[]
 	diagnostics: string[]
 	summary: CategorySummary & { categories: Record<AuditCategory, CategorySummary> }
@@ -55,6 +58,8 @@ interface AuditContext {
 	items: AuditItem[]
 	maxDepth: number
 	maxItems: number
+	truncated: boolean
+	droppedItems: number
 	seenPaths: Set<string>
 }
 
@@ -407,10 +412,19 @@ const exactTypeMatch = (
 }
 
 const addItem = (ctx: AuditContext, item: AuditItem) => {
-	if (ctx.items.length >= ctx.maxItems) return
 	const key = `${item.category}\u0000${item.path}\u0000${item.status}`
 	if (ctx.seenPaths.has(key)) return
 	ctx.seenPaths.add(key)
+	// Deduplicate before applying the cap so a repeated item never counts as
+	// truncation. An exact fit (items.length === maxItems with nothing left
+	// to add) stays complete. Anything past the cap marks the whole report
+	// truncated, and strict mode fails on that flag, so a dropped gap can
+	// never read as a pass.
+	if (ctx.items.length >= ctx.maxItems) {
+		ctx.truncated = true
+		ctx.droppedItems++
+		return
+	}
 	ctx.items.push(item)
 }
 
@@ -842,8 +856,28 @@ const compareEventPayload = (
 }
 
 const compareEvents = (ctx: AuditContext, upstream: ExportInfo | undefined, local: ExportInfo | undefined) => {
-	if (!upstream) return
+	// An upstream entry that resolves but does not export BaileysEventMap is
+	// zero evidence for the events scope, not a pass. Record the map itself
+	// as missing so strict mode fails and the gap is visible in the report.
+	if (!upstream) {
+		addItem(ctx, {
+			category: 'events',
+			path: 'BaileysEventMap',
+			status: 'missing',
+			detail: 'upstream declaration does not export BaileysEventMap'
+		})
+		return
+	}
 	const expectedEvents = ctx.checker.getPropertiesOfType(upstream.type)
+	if (expectedEvents.length === 0) {
+		addItem(ctx, {
+			category: 'events',
+			path: 'BaileysEventMap',
+			status: 'missing',
+			detail: 'upstream BaileysEventMap has no events',
+			upstreamLocation: upstream.location
+		})
+	}
 	const actualEvents = local
 		? new Map(ctx.checker.getPropertiesOfType(local.type).map(event => [event.name, event]))
 		: new Map()
@@ -928,6 +962,8 @@ export const runCompatibilityAudit = (options: AuditOptions): CompatibilityRepor
 		items: [],
 		maxDepth,
 		maxItems: options.maxItems ?? 50_000,
+		truncated: false,
+		droppedItems: 0,
 		seenPaths: new Set()
 	}
 
@@ -996,6 +1032,9 @@ export const runCompatibilityAudit = (options: AuditOptions): CompatibilityRepor
 		localEntry,
 		upstreamEntry,
 		maxDepth,
+		maxItems: ctx.maxItems,
+		truncated: ctx.truncated,
+		droppedItems: ctx.droppedItems,
 		scopes,
 		diagnostics,
 		summary,
@@ -1009,7 +1048,9 @@ export const runCompatibilityAudit = (options: AuditOptions): CompatibilityRepor
 }
 
 export const strictAuditFailed = (report: CompatibilityReport) =>
-	report.diagnostics.length > 0 || report.items.some(item => item.status === 'missing' || item.status === 'mismatch')
+	report.diagnostics.length > 0 ||
+	report.truncated ||
+	report.items.some(item => item.status === 'missing' || item.status === 'mismatch')
 
 const renderSummaryTable = (report: CompatibilityReport) => {
 	const rows = report.scopes.map(category => {
@@ -1058,6 +1099,11 @@ export const renderCompatibilityReport = (report: CompatibilityReport, options: 
 			`- Overall coverage: **${report.summary.coverage.toFixed(2)}%** (${report.summary.matched}/${report.summary.total})`,
 			`- Local: \`${report.localEntry}\``,
 			`- Upstream: \`${report.upstreamEntry}\``,
+			`- Max depth: ${report.maxDepth}`,
+			`- Max items: ${report.maxItems}`,
+			...(report.truncated
+				? [`- Incomplete: item limit reached, ${report.droppedItems} item(s) dropped, so this report is not a pass`]
+				: []),
 			'',
 			'| Category | Coverage | Matched | Upstream | Missing | Mismatch | Extra |',
 			'|---|---:|---:|---:|---:|---:|---:|',
@@ -1083,6 +1129,11 @@ export const renderCompatibilityReport = (report: CompatibilityReport, options: 
 		`Baileyrs compatibility: ${report.summary.coverage.toFixed(2)}% (${report.summary.matched}/${report.summary.total})`,
 		`local:    ${report.localEntry}`,
 		`upstream: ${report.upstreamEntry}`,
+		`max depth: ${report.maxDepth}`,
+		`max items: ${report.maxItems}`,
+		...(report.truncated
+			? [`incomplete: item limit reached, ${report.droppedItems} item(s) dropped, so this report is not a pass`]
+			: []),
 		'',
 		renderSummaryTable(report)
 	]
