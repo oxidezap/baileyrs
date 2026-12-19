@@ -90,6 +90,8 @@ export const UNSUPPORTED_CONFIG_KEYS = [
  * first version of the catalog shipped twelve keys short.
  */
 export const READ_CONFIG_KEYS = [
+	'autoConnect',
+	'reconnect',
 	'waWebSocketUrl',
 	'options',
 	'logger',

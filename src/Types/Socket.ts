@@ -14,6 +14,7 @@ import type { AuthenticationState, LIDMapping, SignalAuthState } from './Auth.ts
 import type { GroupMetadata } from './GroupMetadata.ts'
 import type { MediaConnInfo, WAMessageKey } from './Message.ts'
 import type { SignalRepositoryWithLIDStore } from './Signal.ts'
+import type { DisconnectInitiator } from './State.ts'
 
 export type WAVersion = [number, number, number]
 export type WABrowserDescription = [string, string, string]
@@ -157,6 +158,20 @@ export type SocketConfig = {
 	enableRecentMessageCache: boolean
 	/** Mark the client online after connecting. */
 	markOnlineOnConnect: boolean
+	/**
+	 * Connect as soon as the socket is created. Defaults to true. Set false
+	 * to create the socket idle and call `await sock.connect()` yourself;
+	 * such a socket stays usable across disconnects and reconnects by
+	 * itself according to `reconnect`.
+	 */
+	autoConnect?: boolean
+	/**
+	 * Reconnect policy for sockets created with `autoConnect: false`.
+	 * Ignored otherwise. True or omitted uses the default policy, false
+	 * never reconnects by itself, a function returns the delay in ms
+	 * before the next attempt or false to stop.
+	 */
+	reconnect?: boolean | ReconnectPolicy
 	/** Retry policy for compatibility key-store transactions. */
 	transactionOpts: { maxCommitRetries: number; delayBetweenTriesMs: number }
 	/** Request full history synchronization. */
@@ -213,3 +228,19 @@ export type SocketConfig = {
 		pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
 	) => SignalRepositoryWithLIDStore
 }
+
+export type ReconnectContext = {
+	/** the error that closed the connection */
+	error: Error | undefined
+	/** the Boom status code of `error`, if any (see `DisconnectReason`) */
+	statusCode: number | undefined
+	/** who ended the connection */
+	initiatedBy: DisconnectInitiator
+	/** 1 for the first reconnect after a connection opened or `connect()` was called */
+	attempt: number
+	/** whether the account is paired (`creds.me` is set) */
+	isLoggedIn: boolean
+}
+
+/** Returns the delay in ms before reconnecting, or `false` to stay disconnected. */
+export type ReconnectPolicy = (context: ReconnectContext) => number | false
