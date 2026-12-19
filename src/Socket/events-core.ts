@@ -29,7 +29,6 @@ import type { CanonicalEvent, CanonicalMessage, CanonicalReceipt } from '../Brid
 import { adaptBridgeEvent, adaptBridgeMessageWire } from '../Bridge/index.ts'
 import { decodeHistorySyncWireBatch } from '../Bridge/history-sync-wire.ts'
 import { bridgeGroupMetadataToBaileys } from '../Compatibility/group-metadata.ts'
-import { recordProbeReceipt } from '../Compatibility/probe-receipts.ts'
 import { DEF_CALLBACK_PREFIX, DEF_TAG_PREFIX, HISTORY_SYNC_PAUSED_TIMEOUT_MS } from '../Defaults/index.ts'
 import type {
 	BaileysEventMap,
@@ -438,13 +437,17 @@ const emitConnectionUpdate = (ctx: SocketContext, update: Partial<ConnectionStat
 const DISPATCHERS: DispatcherMap = {
 	// ── Connection lifecycle ──
 	connected: (_, { ctx }) => {
-		// Upstream marks the account unavailable on open when it is not marked online,
-		// from a listener that runs before the caller's, so a caller's presence wins.
-		if (ctx.fullConfig.markOnlineOnConnect === false) {
-			ctx
-				.withClient(client => client.sendPresence('unavailable'))
-				.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
-		}
+		// Mirror upstream chats.js on open: announce presence from a listener
+		// that runs before the caller's, so a caller's presence wins. The
+		// bridge automatic policy may announce available too. Sending it here
+		// as well matters when the engine automatic send never fires (the
+		// fresh-companion initial-sync path), which otherwise leaves this
+		// client's delivery receipts going out as inactive.
+		ctx
+			.withClient(client =>
+				client.sendPresence(ctx.fullConfig.markOnlineOnConnect === false ? 'unavailable' : 'available')
+			)
+			.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
 		emitConnectionUpdate(ctx, { connection: 'open' })
 	},
 	offlineSyncCompleted: (_, { ctx }) =>
@@ -683,15 +686,6 @@ const DISPATCHERS: DispatcherMap = {
 		// the acknowledging participant. Receipt types with no status
 		// mapping emit nothing.
 		const status = receiptStatusForType(evt.receiptType, evt.receiptTypeRaw)
-		recordProbeReceipt({
-			type: evt.receiptType ?? null,
-			raw: evt.receiptTypeRaw ?? null,
-			status: status ?? null,
-			sender: evt.senderJid ?? null,
-			group: evt.isGroup,
-			chat: evt.chatJid,
-			ids: evt.messageIds
-		})
 		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
 		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {

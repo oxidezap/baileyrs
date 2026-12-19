@@ -1,8 +1,9 @@
 /**
  * Upstream Baileys sends `available` on open when `markOnlineOnConnect` is true
- * and `unavailable` when it is false. The engine announces `available` on its
- * own unless the bridge's presence policy is `manual`, so `false` has to reach
- * the bridge as that policy, and the socket sends the `unavailable` itself.
+ * and `unavailable` when it is false. The socket mirrors that send itself, so
+ * the announcement does not depend on the engine automatic send firing. `false`
+ * also reaches the bridge as the manual presence policy, so the engine does
+ * not announce available on its own in that case.
  */
 
 import assert from 'node:assert/strict'
@@ -111,10 +112,10 @@ describe('markOnlineOnConnect', () => {
 		})
 	}
 
-	it('true, or left to its default, keeps the engine announcing available', async () => {
+	it('true, or left to its default, marks the account available on open', async () => {
 		assert.equal(await policiesFor(true), 'automatic')
 		assert.equal(await policiesFor(undefined), 'automatic')
-		assert.deepEqual(await presencesSentOnOpen(true), [])
-		assert.deepEqual(await presencesSentOnOpen(undefined), [])
+		assert.deepEqual(await presencesSentOnOpen(true), ['available'])
+		assert.deepEqual(await presencesSentOnOpen(undefined), ['available'])
 	})
 })

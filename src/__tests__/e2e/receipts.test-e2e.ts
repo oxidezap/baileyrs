@@ -17,7 +17,6 @@
 import process from 'node:process'
 import { after, before, describe, test } from 'node:test'
 import P from 'pino'
-import { probeReceipts } from '../../Compatibility/probe-receipts.ts'
 import { type WAMessage, WAMessageStubType } from '../../index.ts'
 import { toNumber } from '../../Utils/generics.ts'
 import { expect } from '../expect.ts'
@@ -132,12 +131,6 @@ describe('E2E: Receipts (group delivery)', { timeout: 60_000 }, () => {
 			updates.some(u => sentId !== '' && u.key.id === sentId && toNumber(u.receipt.receiptTimestamp) > 0)
 		)
 
-		const seenReceipts: unknown[] = []
-		const seenUpdates: unknown[] = []
-		alice.sock.ev.on('message-receipt.update', (payload: unknown) => seenReceipts.push(payload))
-		alice.sock.ev.on('messages.update', (payload: unknown) => seenUpdates.push(payload))
-		probeReceipts.length = 0
-
 		const sent = await alice.sock.sendMessage(groupJid, { text })
 		sentId = sent.key.id!
 
@@ -146,16 +139,7 @@ describe('E2E: Receipts (group delivery)', { timeout: 60_000 }, () => {
 		// Group sender sees at least one delivery receipt attributed to the
 		// member that acknowledged it; a missing participant would collapse
 		// multiple group acknowledgements into an ambiguous 1:1-shaped event.
-		let update: Awaited<typeof groupReceiptArrives>
-		try {
-			update = await groupReceiptArrives
-		} catch (error) {
-			const groupProbe = probeReceipts.filter(entry => entry.chat === groupJid)
-			throw new Error(
-				`probe group receipts dispatcher=${JSON.stringify(groupProbe)} listenerReceipts=${JSON.stringify(seenReceipts)} listenerUpdates=${JSON.stringify(seenUpdates)} cause=${String(error)}`,
-				{ cause: error }
-			)
-		}
+		const update = await groupReceiptArrives
 		const groupReceipt = update.find(u => u.key.id === sentId)
 		expect(groupReceipt).toBeDefined()
 		expect(groupReceipt!.receipt.receiptTimestamp).toBeGreaterThan(0)
