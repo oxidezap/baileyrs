@@ -399,3 +399,70 @@ test('simple writes refuse a caller transaction hidden from isTransaction', asyn
 		auth.close()
 	}
 })
+
+test('an invalid dbPath surfaces the open error, not module-unavailable advice', () =>
+	withDbPath(async dbPath => {
+		const badPath = join(dbPath, '..', 'missing-directory', 'auth.db')
+		await assert.rejects(useSqliteAuthState({ dbPath: badPath }), (err: unknown) => {
+			assert.ok(err instanceof Error)
+			assert.ok(!err.message.includes('not available in this Node.js runtime'))
+			assert.match(err.message, /unable to open|ENOENT|no such/i)
+			return true
+		})
+	}))
+
+test('close refuses while an externally started transaction is active', async () => {
+	const { database, real } = faultyDatabase()
+	const auth = await useSqliteAuthState({ database })
+	real.exec('BEGIN IMMEDIATE')
+	assert.throws(() => auth.close(), /externally started transaction is active/)
+	real.exec('ROLLBACK')
+	auth.close()
+	await assert.rejects(auth.state.store!.get('device', 'synthetic-device'), /closed/)
+})
+
+test('re-entrant writes during a store transaction are refused, not joined', async () => {
+	const inner = faultyDatabase()
+	const holder: { auth?: Awaited<ReturnType<typeof useSqliteAuthState>> } = {}
+	let armed = false
+	let seen: unknown
+	const database: NodeSqliteDatabase = {
+		get isTransaction() {
+			return inner.database.isTransaction
+		},
+		exec: (sql: string) => inner.database.exec(sql),
+		prepare: (sql: string) => {
+			const stmt = inner.database.prepare(sql)
+			if (!sql.includes('INSERT INTO baileyrs_auth_kv')) return stmt
+			return {
+				...stmt,
+				run: (...params: unknown[]) => {
+					if (armed) {
+						armed = false
+						void holder.auth!.state.store!.set('device', 'reentrant', enc({ synthetic: 1 })).then(
+							() => {
+								seen = 'resolved'
+							},
+							(err: unknown) => {
+								seen = err
+							}
+						)
+					}
+					return stmt.run(...params)
+				}
+			}
+		},
+		close: () => inner.database.close()
+	}
+	const auth = await useSqliteAuthState({ database })
+	holder.auth = auth
+	try {
+		armed = true
+		await auth.state.store!.commitPatch('regular', enc({ version: 1 }), [], [['regular:mac', enc([1])]], true)
+		assert.ok(seen instanceof Error && /reentrant/.test(seen.message))
+		assert.equal(await auth.state.store!.get('device', 'reentrant'), null)
+		assert.deepEqual(parse(await auth.state.store!.get('mutation_mac', 'regular:mac')), [1])
+	} finally {
+		auth.close()
+	}
+})

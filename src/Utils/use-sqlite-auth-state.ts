@@ -249,14 +249,24 @@ const openSqlite = async (dbPath: string): Promise<SqliteHandle> => {
 	} catch (err) {
 		throw unavailable(err)
 	}
-	let db: SqliteHandle
+	// Opening and configuring are separate from importing: a bad path or
+	// a failed pragma is an open failure, not a missing module, so the
+	// original error propagates unchanged instead of runtime advice.
+	let db: SqliteHandle | undefined
 	try {
 		db = wrapNodeSqlite(new DatabaseSync(dbPath))
 		// Connection-local setting; doing it here cannot write to a
 		// foreign database beyond opening it.
 		db.exec('PRAGMA busy_timeout = 5000')
 	} catch (err) {
-		throw unavailable(err)
+		if (db) {
+			try {
+				db.close()
+			} catch {
+				// best-effort — original error wins.
+			}
+		}
+		throw err
 	}
 	return db
 }
@@ -436,20 +446,27 @@ export const useSqliteAuthState = async (
 				throw new Error('sqlite auth store is closed; reopen it with useSqliteAuthState to resume')
 			}
 		}
+		const reentrantError = (): Error =>
+			new Error(
+				'reentrant sqlite auth store write during an active store transaction; ' +
+					'inside atomic callbacks use the transaction rows view instead of store methods'
+			)
 		const assertWritable = (): void => {
 			assertOpen()
-			if (ownedDepth === 0 && db.inTransaction()) throw externalTransactionError()
+			if (ownedDepth > 0) throw reentrantError()
+			if (db.inTransaction() === true) throw externalTransactionError()
 		}
-		// Runs `fn` in a transaction owned by this store. A re-entrant call
-		// from inside a running transaction joins that transaction only;
-		// an externally started transaction is refused before anything
-		// is written, so no write can resolve inside a caller transaction
-		// that a later caller rollback would silently undo.
+		// Runs `fn` in a transaction owned by this store. No legitimate
+		// caller re-enters during one: atomic callbacks receive a rows
+		// view, and every transaction here runs synchronously from
+		// `BEGIN` to `COMMIT`, so re-entry is refused rather than joined
+		// (a joined write could resolve before the outer commit is
+		// durable). An externally started transaction is likewise
+		// refused before anything is written, so no write can resolve
+		// inside a caller transaction that a later caller rollback
+		// would silently undo.
 		const runImmediate = (fn: () => void): void => {
-			if (ownedDepth > 0) {
-				fn()
-				return
-			}
+			if (ownedDepth > 0) throw reentrantError()
 			assertWritable()
 			ownedDepth++
 			try {
@@ -593,6 +610,12 @@ export const useSqliteAuthState = async (
 			close: () => {
 				if (closed) return
 				if (ownedDepth > 0) throw new Error('sqlite auth store cannot be closed during an active store transaction')
+				if (db.inTransaction() === true) {
+					throw new Error(
+						'sqlite auth store cannot be closed while an externally started transaction is active on the handle; ' +
+							'commit or roll back that transaction first'
+					)
+				}
 				// Only a successful underlying close marks the store
 				// closed. A failed close propagates, leaves the handle
 				// usable, and can be retried; committed rows are already
