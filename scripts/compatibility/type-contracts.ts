@@ -123,8 +123,12 @@ type UpstreamPublicLIDMappingStore = Pick<
 	UpstreamSignalRepositoryWithLIDStore['lidMapping'],
 	keyof UpstreamSignalRepositoryWithLIDStore['lidMapping']
 >
-type MakeSignalRepositoryParametersExact = Assert<
-	Exact<Parameters<LocalSocketConfig['makeSignalRepository']>, Parameters<UpstreamSocketConfig['makeSignalRepository']>>
+// The local auth parameter accepts the 7.2 `message-secret` key type on top
+// of the pinned rc14 store shape, so the parameter list is no longer exact.
+// What must still hold is that the local parameter list stays assignable
+// to the upstream one.
+type MakeSignalRepositoryParametersLocalToUpstream = Assert<
+	Assignable<Parameters<LocalSocketConfig['makeSignalRepository']>, Parameters<UpstreamSocketConfig['makeSignalRepository']>>
 >
 type MakeSignalRepositoryPublicReturnExact = Assert<
 	Exact<
@@ -159,7 +163,14 @@ type JoinRequestEventExact = Assert<Exact<LocalEventMap['group.join-request'], U
 //
 // Upstream's map is not copied verbatim: `app-state-sync.failed` (bridge 0.10.0, #55)
 // and the stub fields pinned below are deliberate, so a new addition still fails.
-const INTENDED_EVENT_ADDITIONS = ['app-state-sync.failed', 'labels.sublist'] as const
+const INTENDED_EVENT_ADDITIONS = [
+	'app-state-sync.failed',
+	'labels.sublist',
+	// Upstream 7.2 business events. They have no counterpart in the pinned
+	// rc14 map, so they are local additions against this pin.
+	'agent.update',
+	'chat-assignment.update'
+] as const
 // Bridge main adds a distinct sublist event; keep its extension contract exact.
 type LabelSublistEventExact = Assert<
 	Exact<
@@ -423,7 +434,7 @@ export type CompatibilityTypeAssertions = [
 	MediaDecryptionKeyInfoExact,
 	PossiblyExtendedCacheStoreExact,
 	SignalRepositoryExact,
-	MakeSignalRepositoryParametersExact,
+	MakeSignalRepositoryParametersLocalToUpstream,
 	MakeSignalRepositoryPublicReturnExact,
 	WAMediaUploadFunctionExact,
 	IdentityChangeContextUpstreamToLocal,

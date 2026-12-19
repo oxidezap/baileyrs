@@ -19,20 +19,7 @@ import { assertArgumentDomain } from '../Utils/argument-domain.ts'
 import { Boom } from '../Utils/boom.ts'
 import { generateWAMessage, getContentType, normalizeMessageContent } from '../Utils/messages-core.ts'
 import { jidNormalizedUser } from '../WABinary/index.ts'
-import { isJidBot, isJidGroup, isLidUser, isPnUser } from '../WABinary/jid-utils.ts'
-import {
-	buildScheduledMessageMetaNode,
-	encryptScheduledMessage,
-	forgetScheduledMessage,
-	getUnschedulableReason,
-	pendingScheduledMessageCacheKey,
-	rememberScheduledMessage,
-	resolveScheduledMessageCache,
-	sentScheduledMessageCacheKey,
-	type PendingScheduledMessage
-} from '../Compatibility/scheduled-messages.ts'
-import { unixTimestampSeconds } from '../Runtime/bytes.ts'
-import type { BinaryNode } from '../Types/BinaryNode.ts'
+import { assertSchedulableTimestamp, getUnschedulableReason } from '../Compatibility/scheduled-messages.ts'
 import type { SocketContext } from './types.ts'
 
 /** Extract the media content from a WAMessage (image, video, audio, document, sticker) */
@@ -95,6 +82,9 @@ export const makeMessageMethodsCore = (
 					userJid,
 					waClient: client
 				}
+				if (options?.scheduledTimestamp !== undefined) {
+					assertSchedulableTimestamp(jid, options.scheduledTimestamp, options)
+				}
 				const fullMsg = await generateWAMessage(jid, content, generationOptions)
 
 				const msg = normalizeMessageContent(fullMsg.message)
@@ -102,46 +92,19 @@ export const makeMessageMethodsCore = (
 
 				const contentType = getContentType(msg)
 
-				let scheduledMetaNode: BinaryNode | undefined
-				let scheduledRevealKeyId: string | undefined
-				let scheduledSentKeyId: string | undefined
 				if (options?.scheduledTimestamp !== undefined) {
-					const seconds =
-						options.scheduledTimestamp instanceof Date
-							? Math.floor(options.scheduledTimestamp.getTime() / 1000)
-							: Math.floor(Number(options.scheduledTimestamp))
-					const scheduledTimestamp = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0
-					if (!scheduledTimestamp) {
-						throw new Boom('scheduledTimestamp must be a Date or a time in unix seconds', { statusCode: 400 })
-					}
-					if (scheduledTimestamp <= unixTimestampSeconds()) {
-						throw new Boom('A message can only be scheduled for a time in the future', { statusCode: 400 })
-					}
-					if (!(isPnUser(jid) || isLidUser(jid) || isJidGroup(jid)) || isJidBot(jid)) {
-						throw new Boom('Messages can only be scheduled in individual chats and groups', { statusCode: 400 })
-					}
-					if (options.broadcast) {
-						throw new Boom('Edits, deletes, associations and statuses cannot be scheduled', { statusCode: 400 })
-					}
 					const reason = getUnschedulableReason(fullMsg.message)
 					if (reason) {
 						throw new Boom(`This message cannot be scheduled: ${reason}`, { statusCode: 400 })
 					}
-					const scheduled = encryptScheduledMessage(fullMsg.message!)
-					scheduledRevealKeyId = scheduled.revealKeyId
-					scheduledSentKeyId = fullMsg.key.id ?? undefined
-					scheduledMetaNode = buildScheduledMessageMetaNode(scheduled.revealKeyId, {
-						scheduledTimestamp,
-						revealKey: scheduled.revealKey
-					})
-					fullMsg.message = scheduled.wrapped
-					// Stored before the send, so a post that arrives with the ack finds it.
-					await rememberScheduledMessage(
-						resolveScheduledMessageCache(ctx.fullConfig, ctx),
-						{ remoteJid: jid, id: fullMsg.key.id ?? '', participant: fullMsg.key.participant ?? undefined },
-						scheduled,
-						scheduledTimestamp,
-						ctx.logger
+					// The native scheduled send lives in the Rust core. The
+					// bridge wasm surface does not expose its prepare,
+					// publish, or unschedule operations yet, so there is no
+					// honest send path to translate to. Refusing here beats
+					// building a second envelope protocol in the adapter.
+					throw new Boom(
+						'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
+						{ statusCode: 501 }
 					)
 				}
 
@@ -201,24 +164,10 @@ export const makeMessageMethodsCore = (
 								EMPTY_RELAY_NODES,
 								false
 							)
-						: client.relayMessageBytesWithOptions(
-								jid,
-								msgBytes,
-								messageId,
-								scheduledMetaNode ? [scheduledMetaNode] : EMPTY_RELAY_NODES,
-								false,
-								false
-							)
+						: client.relayMessageBytesWithOptions(jid, msgBytes, messageId, EMPTY_RELAY_NODES, false, false)
 				)
 
 				fullMsg.key.id = msgId || fullMsg.key.id
-				if (scheduledRevealKeyId && scheduledSentKeyId && fullMsg.key.id !== scheduledSentKeyId) {
-					// The relay drew its own stanza id. Move the sent mapping to
-					// the id the message actually went out with.
-					const cache = resolveScheduledMessageCache(ctx.fullConfig, ctx)
-					await cache.del(sentScheduledMessageCacheKey(jid, scheduledSentKeyId))
-					await cache.set(sentScheduledMessageCacheKey(jid, fullMsg.key.id ?? scheduledSentKeyId), scheduledRevealKeyId)
-				}
 
 				// Local echo of the message we just sent. Suppressed when
 				// `emitOwnEvents=false` so callers that explicitly opted out of seeing
@@ -364,51 +313,17 @@ export const makeMessageMethodsCore = (
 
 		/**
 		 * Cancels a message scheduled with this socket, before it is posted.
-		 * A MESSAGE_UNSCHEDULE protocol message carrying the reveal key id
-		 * in a `<meta type="scheduled_message">` node.
+		 * The native unschedule operation lives in the Rust core and is not
+		 * exposed on the bridge wasm surface yet, so there is no honest
+		 * cancel path to translate to.
 		 */
 		unscheduleMessage: async (jid: string, key: WAMessageKey): Promise<void> => {
-			if (!key.id) {
-				throw new Boom('The scheduled message key needs an id', { statusCode: 400 })
-			}
-			const cache = resolveScheduledMessageCache(ctx.fullConfig, ctx)
-			const revealKeyId = (await cache.get(sentScheduledMessageCacheKey(jid, key.id))) as string | undefined
-			if (!revealKeyId) {
-				throw new Boom('No scheduled message from this socket has this key', { statusCode: 404 })
-			}
-			const pending = (await cache.get(pendingScheduledMessageCacheKey(revealKeyId))) as
-				| PendingScheduledMessage
-				| undefined
-			if (!pending) {
-				await cache.del(sentScheduledMessageCacheKey(jid, key.id))
-				throw new Boom('This scheduled message was already posted or unscheduled', { statusCode: 404 })
-			}
-			const target: WAMessageKey = {
-				remoteJid: jid,
-				fromMe: true,
-				id: key.id,
-				...(key.participant ? { participant: key.participant } : {})
-			}
-			const bytes = encode('Message', {
-				protocolMessage: {
-					key: target,
-					type: WAProto.Message.ProtocolMessage.Type.MESSAGE_UNSCHEDULE
-				}
-			} as Record<string, unknown>)
-			await ctx.withClient(client =>
-				client.relayMessageBytesWithOptions(
-					jid,
-					bytes,
-					null,
-					[buildScheduledMessageMetaNode(revealKeyId)],
-					false,
-					false
-				)
+			void jid
+			void key
+			throw new Boom(
+				'unscheduling is not available yet: the bridge does not expose the scheduled unschedule operation',
+				{ statusCode: 501 }
 			)
-			await forgetScheduledMessage(cache, revealKeyId, { remoteJid: jid, id: key.id })
-			ctx.ev.emit('messages.update', [
-				{ key: target, update: { message: null, messageStubType: WAProto.WebMessageInfo.StubType.REVOKE } }
-			])
 		},
 
 		readMessages: async (keys: WAMessageKey[]) => {

@@ -1,19 +1,8 @@
-import { randomBytes } from '../Runtime/bytes.ts'
-import { BufferRuntime } from '../Runtime/buffer.ts'
-import { aesGcm256DecryptPortable, aesGcm256EncryptPortable } from '../Runtime/aes-gcm.ts'
+import { Boom } from '../Utils/boom.ts'
 import { normalizeMessageContent } from '../Media/content.ts'
-import { WAProto, type CacheStore, type WAMessageContent } from '../Types/index.ts'
-import { jidNormalizedUser } from '../WABinary/jid-utils.ts'
-import type { BinaryNode } from '../Types/BinaryNode.ts'
-
-/** Reveal key length in bytes */
-const REVEAL_KEY_BYTES = 32
-const REVEAL_IV_BYTES = 12
-
-export const pendingScheduledMessageCacheKey = (revealKeyId: string): string => `pending:${revealKeyId}`
-/** Maps the ID of a scheduled message you sent to its reveal key ID */
-export const sentScheduledMessageCacheKey = (chatJid: string, messageId: string): string =>
-	`sent:${jidNormalizedUser(chatJid)}:${messageId}`
+import type { WAMessageContent } from '../Types/index.ts'
+import { isJidBot, isJidGroup, isLidUser, isPnUser } from '../WABinary/jid-utils.ts'
+import { unixTimestampSeconds } from '../Runtime/bytes.ts'
 
 /**
  * Why a message can't be scheduled, or undefined when it can. Only text,
@@ -43,163 +32,34 @@ export const getUnschedulableReason = (message: WAMessageContent | undefined | n
 	return 'only text, one image or one video can be scheduled'
 }
 
-export interface EncryptedScheduledMessage {
-	revealKey: Uint8Array
-	revealKeyId: string
-	encIv: Uint8Array
-	encPayload: Uint8Array
-	messageSecret: Uint8Array
-	wrapped: WAMessageContent
+/** A `scheduledTimestamp` option in unix seconds, or 0 when it is not a valid time. */
+export const toScheduledSeconds = (value: Date | number): number => {
+	const seconds = value instanceof Date ? Math.floor(value.getTime() / 1000) : Math.floor(Number(value))
+	return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0
 }
 
 /**
- * Wraps a message for scheduling: a random 32-byte reveal key and a UUID
- * reveal key ID, the message encrypted with AES-256-GCM under the reveal
- * key, and an outer `conditionalRevealMessage` carrying the same
- * `messageSecret` as the inner message.
+ * The validation upstream runs before a scheduled send. The send itself
+ * belongs to the bridge scheduled operation, which the wasm surface does
+ * not expose yet, so callers throw the dependency error after this passes.
  */
-export const encryptScheduledMessage = (message: WAMessageContent): EncryptedScheduledMessage => {
-	const revealKey = randomBytes(REVEAL_KEY_BYTES)
-	const revealKeyId = globalThis.crypto.randomUUID()
-	const existingSecret = message.messageContextInfo?.messageSecret
-	const messageSecret = existingSecret && existingSecret.length ? new Uint8Array(existingSecret) : randomBytes(32)
-	const inner: WAMessageContent = {
-		...message,
-		messageContextInfo: { ...message.messageContextInfo, messageSecret }
+export const assertSchedulableTimestamp = (
+	jid: string,
+	value: Date | number,
+	options: { broadcast?: boolean }
+): number => {
+	const scheduledTimestamp = toScheduledSeconds(value)
+	if (!scheduledTimestamp) {
+		throw new Boom('scheduledTimestamp must be a Date or a time in unix seconds', { statusCode: 400 })
 	}
-	const encIv = randomBytes(REVEAL_IV_BYTES)
-	const encPayload = aesGcm256EncryptPortable(
-		revealKey,
-		encIv,
-		new Uint8Array(0),
-		WAProto.Message.encode(inner).finish()
-	)
-	const wrapped: WAMessageContent = {
-		conditionalRevealMessage: {
-			conditionalRevealMessageType:
-				WAProto.Message.ConditionalRevealMessage.ConditionalRevealMessageType.SCHEDULED_MESSAGE,
-			encIv,
-			encPayload,
-			revealKeyId
-		},
-		messageContextInfo: { messageSecret }
+	if (scheduledTimestamp <= unixTimestampSeconds()) {
+		throw new Boom('A message can only be scheduled for a time in the future', { statusCode: 400 })
 	}
-	return { revealKey, revealKeyId, encIv, encPayload, messageSecret, wrapped }
-}
-
-/** Decrypts a scheduled message with its reveal key, keeping the outer message secret when the inner has none. */
-export const decryptConditionalRevealMessage = (
-	message: WAProto.Message.IConditionalRevealMessage,
-	revealKey: Uint8Array,
-	outerMessageSecret?: Uint8Array
-): WAMessageContent => {
-	const { encIv, encPayload } = message
-	if (!encIv || !encPayload) {
-		throw new Error('conditional reveal message is missing encIv or encPayload')
+	if (!(isPnUser(jid) || isLidUser(jid) || isJidGroup(jid)) || isJidBot(jid)) {
+		throw new Boom('Messages can only be scheduled in individual chats and groups', { statusCode: 400 })
 	}
-	if (revealKey.length !== REVEAL_KEY_BYTES) {
-		throw new Error(`invalid reveal key length ${revealKey.length}`)
+	if (options.broadcast) {
+		throw new Boom('Edits, deletes, associations and statuses cannot be scheduled', { statusCode: 400 })
 	}
-	if (encIv.length !== REVEAL_IV_BYTES) {
-		throw new Error(`invalid conditional reveal IV length ${encIv.length}`)
-	}
-	const plaintext = aesGcm256DecryptPortable(
-		revealKey,
-		new Uint8Array(encIv),
-		new Uint8Array(0),
-		new Uint8Array(encPayload)
-	)
-	let inner = WAProto.Message.decode(plaintext) as WAMessageContent
-	const child = inner.associatedChildMessage?.message
-	if (child) {
-		inner = { ...child, messageContextInfo: inner.messageContextInfo }
-	}
-	if (outerMessageSecret?.length && !inner.messageContextInfo?.messageSecret?.length) {
-		inner = { ...inner, messageContextInfo: { ...inner.messageContextInfo, messageSecret: outerMessageSecret } }
-	}
-	return inner
-}
-
-/**
- * `<meta type="scheduled_message">` for a send: `st` and the key for
- * scheduling, only the key ID for unscheduling.
- */
-export const buildScheduledMessageMetaNode = (
-	revealKeyId: string,
-	schedule?: { scheduledTimestamp: number; revealKey: Uint8Array }
-): BinaryNode => ({
-	tag: 'meta',
-	attrs: schedule
-		? { type: 'scheduled_message', st: String(schedule.scheduledTimestamp) }
-		: { type: 'scheduled_message' },
-	content: [{ tag: 'key', attrs: { rkid: revealKeyId }, ...(schedule ? { content: schedule.revealKey } : {}) }]
-})
-
-const memoryCaches = new WeakMap<object, CacheStore>()
-
-/** The per-socket scheduled message cache: the configured store, or a memory one owned by this socket context. */
-export const resolveScheduledMessageCache = (
-	config: { scheduledMessageCache?: CacheStore },
-	owner: object
-): CacheStore => {
-	if (config.scheduledMessageCache) return config.scheduledMessageCache
-	let cache = memoryCaches.get(owner)
-	if (!cache) {
-		const store = new Map<string, unknown>()
-		cache = {
-			get: <T>(key: string) => store.get(key) as T | undefined,
-			set: (key: string, value: unknown) => {
-				store.set(key, value)
-			},
-			del: (key: string) => {
-				store.delete(key)
-			},
-			flushAll: () => store.clear()
-		}
-		memoryCaches.set(owner, cache)
-	}
-	return cache
-}
-
-export interface PendingScheduledMessage {
-	key: { remoteJid: string; fromMe: true; id: string; participant?: string }
-	encIv: string
-	encPayload: string
-	outerMessageSecret: string
-	revealKey: string
-	scheduledTimestamp: number
-}
-
-/** Keeps a scheduled message you sent, so it can be unscheduled before it posts. */
-export const rememberScheduledMessage = async (
-	cache: CacheStore,
-	messageKey: { remoteJid: string; id: string; participant?: string },
-	scheduled: EncryptedScheduledMessage,
-	scheduledTimestamp: number,
-	logger?: { warn: (obj: unknown, msg: string) => void }
-): Promise<void> => {
-	const pending: PendingScheduledMessage = {
-		key: { remoteJid: messageKey.remoteJid, fromMe: true, id: messageKey.id, participant: messageKey.participant },
-		encIv: BufferRuntime.from(scheduled.encIv).toString('base64'),
-		encPayload: BufferRuntime.from(scheduled.encPayload).toString('base64'),
-		outerMessageSecret: BufferRuntime.from(scheduled.messageSecret).toString('base64'),
-		revealKey: BufferRuntime.from(scheduled.revealKey).toString('base64'),
-		scheduledTimestamp
-	}
-	try {
-		await cache.set(pendingScheduledMessageCacheKey(scheduled.revealKeyId), pending)
-		await cache.set(sentScheduledMessageCacheKey(messageKey.remoteJid, messageKey.id), scheduled.revealKeyId)
-	} catch (error) {
-		logger?.warn({ error, key: messageKey }, 'scheduled message could not be stored')
-	}
-}
-
-/** Drops both cache records for a posted, revealed, or unscheduled message. */
-export const forgetScheduledMessage = async (
-	cache: CacheStore,
-	revealKeyId: string,
-	messageKey?: { remoteJid: string; id: string }
-): Promise<void> => {
-	await cache.del(pendingScheduledMessageCacheKey(revealKeyId))
-	if (messageKey) await cache.del(sentScheduledMessageCacheKey(messageKey.remoteJid, messageKey.id))
+	return scheduledTimestamp
 }

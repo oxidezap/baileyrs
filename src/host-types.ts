@@ -135,7 +135,6 @@ export type HostSocketConfig = {
 	options?: RequestInit
 	cache?: HostSocketCacheConfig
 	recentMessageCache?: { maxMessages?: number; ttlMs?: number }
-	scheduledMessageCache?: HostCacheStore
 	deviceProps?: Record<string, unknown>
 	wantedPreKeyCount?: number
 	dangerSkipCertChainVerify?: boolean
