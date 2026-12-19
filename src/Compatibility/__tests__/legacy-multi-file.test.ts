@@ -40,6 +40,34 @@ describe('legacy multi-file creds durability', () => {
 			assert.equal(auth.state.creds.noiseKey.public.length, 32)
 		}))
 
+	it('falls back to the .bak copy when the main creds JSON is not an object', () =>
+		withFolder(async folder => {
+			await writeCreds(folder, '.bak')
+			const goodBackup = await readFile(join(folder, 'creds.json.bak'), 'utf8')
+			// Both a falsy value and an array parse fine but are not usable creds.
+			for (const invalid of ['null', '[1,2]']) {
+				await writeFile(join(folder, 'creds.json'), invalid)
+				const auth = await useLegacyMultiFileAuthState(folder, { migrate: true })
+				assert.equal(auth.state.creds.noiseKey.public.length, 32)
+				await auth.saveCreds()
+				assert.equal(await readFile(join(folder, 'creds.json.bak'), 'utf8'), goodBackup)
+			}
+		}))
+
+	it('two loaders on one folder can save creds at the same time', () =>
+		withFolder(async folder => {
+			await writeCreds(folder)
+			const first = await useLegacyMultiFileAuthState(folder, { migrate: true })
+			const second = await useLegacyMultiFileAuthState(folder, { migrate: true })
+			for (let round = 0; round < 3; round++) {
+				await Promise.all([first.saveCreds(), second.saveCreds()])
+			}
+			const main = JSON.parse(await readFile(join(folder, 'creds.json'), 'utf8'), BufferJSON.reviver) as {
+				noiseKey: { public: Uint8Array }
+			}
+			assert.equal(main.noiseKey.public.length, 32)
+		}))
+
 	it('saveCreds writes atomically and rotates the previous file to .bak', () =>
 		withFolder(async folder => {
 			await writeCreds(folder)

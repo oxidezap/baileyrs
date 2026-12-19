@@ -28,7 +28,7 @@ export const makeQueryFunction = (
 		try {
 			return await queryNode(node, timeoutMs)
 		} catch (error) {
-			if (error instanceof Error && (error as { kind?: unknown }).kind === 'timeout') {
+			if (typeof error === 'object' && error !== null && (error as { kind?: unknown }).kind === 'timeout') {
 				throw new Boom(`Timed out waiting for response to query ${msgId}`, {
 					statusCode: DisconnectReason.timedOut,
 					data: { msgId, timeoutMs }
