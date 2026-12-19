@@ -323,7 +323,7 @@ export type StickerPackSticker = {
 export type StickerPackOptions = {
 	name: string
 	publisher: string
-	/** tray icon of the pack; needs `sharp` or `jimp` unless it is already a PNG */
+	/** tray icon of the pack; needs `sharp` unless it is already a PNG */
 	cover: WAMediaUpload
 	/** 1 to 60 stickers */
 	stickers: StickerPackSticker[]
