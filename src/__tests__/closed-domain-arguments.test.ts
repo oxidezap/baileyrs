@@ -309,7 +309,11 @@ const EXEMPT: Record<string, string> = {
 	'business.ts:minutesPastMidnight:which': 'a module-internal helper, called with a literal at both call sites',
 	'internals.ts:resyncAppState:collections': 'a no-op wrapper: nothing is forwarded to the bridge',
 	'server-queries.ts:createCallLink:_type': 'refused with a 501 whatever the value is',
-	'internals.ts:upsertMessage:type': 'published on the event bus, so the value comes back to the caller unchanged'
+	'internals.ts:upsertMessage:type': 'published on the event bus, so the value comes back to the caller unchanged',
+	'core.ts:makeClosePublish:initiatedBy':
+		'a module-internal helper whose initiator is computed inside this module and only published on the event bus',
+	'core.ts:publish:mode':
+		'a module-internal generation-end mode selected by this module at each call site, never forwarded to the bridge'
 }
 
 /** A type declared as a set of string literals, however it is spelled. */
