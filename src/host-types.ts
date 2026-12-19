@@ -277,6 +277,7 @@ export type HostMessageGenerationOptions = {
 	broadcast?: boolean
 	backgroundColor?: string
 	font?: number
+	scheduledTimestamp?: Date | number
 }
 
 type HostWASocketBase = {
@@ -326,6 +327,7 @@ type HostWASocketBase = {
 	fetchReachoutTimelock: (...args: unknown[]) => Promise<unknown>
 	setAutoReconnect: (...args: unknown[]) => unknown
 	waitForMessage: (...args: unknown[]) => Promise<unknown>
+	unscheduleMessage: (...args: unknown[]) => Promise<unknown>
 	assertSessions: (...args: unknown[]) => Promise<unknown>
 	getUSyncDevices: (...args: unknown[]) => Promise<unknown>
 }

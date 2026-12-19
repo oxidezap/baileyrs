@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { generateWAMessageContent } from '../Utils/messages.ts'
+import { generateWAMessage, generateWAMessageContent } from '../Utils/messages.ts'
 import { isBoom } from '../Utils/boom.ts'
 import { buildStoredZip, prepareStickerPackMessage, MAX_STICKERS_PER_PACK } from '../Compatibility/sticker-pack.ts'
 import {
@@ -249,6 +249,59 @@ describe('sticker packs', () => {
 			),
 			/at most 60 stickers/
 		)
+	})
+
+	it('rejects a channel recipient through the send path before any upload', async () => {
+		let uploads = 0
+		await assert.rejects(
+			generateWAMessage(
+				'120363000000000000@newsletter',
+				{ stickerPack: { name: 'Cats', publisher: 'Me', cover: png, stickers: [{ data: webp }] } },
+				{
+					userJid: '15550000000@s.whatsapp.net',
+					upload: async () => {
+						uploads++
+						return {
+							url: 'https://example.test/pack.zip',
+							directPath: '/pack.zip',
+							mediaKey: new Uint8Array(32),
+							fileEncSha256: new Uint8Array(32),
+							fileSha256: new Uint8Array(32),
+							fileLength: 0
+						} as never
+					}
+				} as never
+			),
+			error => isBoom(error) && error.output.statusCode === 400
+		)
+		assert.equal(uploads, 0)
+	})
+
+	it('reads raw byte streams without iterating them byte by byte', async () => {
+		let uploaded: Buffer | undefined
+		await prepareStickerPackMessage(
+			{
+				name: 'Cats',
+				publisher: 'Me',
+				cover: { stream: new Uint8Array(png) } as never,
+				stickers: [{ data: { stream: new Uint8Array(webp) } as never }]
+			},
+			{
+				upload: async media => {
+					uploaded = media
+					return {
+						url: 'https://example.test/pack.zip',
+						directPath: '/pack.zip',
+						mediaKey: new Uint8Array(32),
+						fileEncSha256: new Uint8Array(32),
+						fileSha256: new Uint8Array(32),
+						fileLength: media.length
+					} as never
+				}
+			}
+		)
+		assert.ok(uploaded)
+		assert.ok((uploaded as Buffer).includes(webp))
 	})
 
 	it('refuses without an upload function instead of using a wrong media type', async () => {

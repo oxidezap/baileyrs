@@ -77,7 +77,7 @@ const readMedia = async (
 	let limit = maxBytes
 	let sniffed = false
 	try {
-		for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+		const take = (chunk: unknown): void => {
 			const buffer = chunk instanceof Uint8Array ? chunk : BufferRuntime.from(chunk as Uint8Array)
 			chunks.push(buffer)
 			length += buffer.length
@@ -90,6 +90,14 @@ const readMedia = async (
 					statusCode: 400
 				})
 			}
+		}
+		// On non-Node hosts getStream hands back the raw bytes for buffer
+		// and data-URL inputs. Iterating those yields single byte numbers,
+		// so take them as one chunk instead.
+		if (stream instanceof Uint8Array) {
+			take(stream)
+		} else {
+			for await (const chunk of stream as AsyncIterable<Uint8Array>) take(chunk)
 		}
 	} finally {
 		;(stream as { destroy?: () => void }).destroy?.()
