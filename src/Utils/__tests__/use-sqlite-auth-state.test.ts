@@ -134,9 +134,11 @@ test('a failure inside a patch rolls the whole patch back', async () => {
 })
 
 test('a failed close propagates, keeps the store usable, and can be retried', async () => {
-	const { database, state } = faultyDatabase()
+	const { database, state, real } = faultyDatabase()
 	const auth = await useSqliteAuthState({ database })
 	await auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+	const pragma = real.prepare('PRAGMA synchronous').get() as { synchronous: number }
+	assert.equal(pragma.synchronous, 2)
 	state.closeFailures = 1
 	assert.throws(() => auth.close(), /forced close failure/)
 	assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
@@ -176,6 +178,22 @@ test('rejects a caller-supplied upstream database without closing the caller han
 	raw.close()
 })
 
+test('rejects extra tables or views beside a valid Baileyrs marker', () =>
+	withDbPath(async dbPath => {
+		const first = await useSqliteAuthState({ dbPath })
+		first.close()
+		const raw = new DatabaseSync(dbPath)
+		raw.exec('CREATE TABLE other_tool (id TEXT PRIMARY KEY)')
+		raw.close()
+		await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
+		assert.deepEqual(tablesOf(dbPath), ['baileyrs_auth_kv', 'baileyrs_auth_meta', 'other_tool'])
+		const rawView = new DatabaseSync(dbPath)
+		rawView.exec('DROP TABLE other_tool')
+		rawView.exec('CREATE VIEW other_view AS SELECT key FROM baileyrs_auth_kv')
+		rawView.close()
+		await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
+	}))
+
 test('rejects unknown foreign tables and unknown drivers before creating a file', () =>
 	withDbPath(async dbPath => {
 		const raw = new DatabaseSync(dbPath)
@@ -205,7 +223,12 @@ test('prefix listing and deletion treat %, _, backslash, and quotes literally', 
 			assert.equal(await store.get('synthetic', 'a_b'), null)
 			assert.notEqual(await store.get('synthetic', 'abc'), null)
 			assert.equal(await store.deletePrefix!('synthetic', 'a%'), 2)
-			assert.equal((await store.listKeys!('synthetic')).length, 3)
+			for (const key of ['\u{1f600}suffix', '\u{1f600}other', 'x\u{1f600}']) {
+				await store.set('synthetic', key, enc(key.length))
+			}
+			assert.deepEqual(await store.listKeys!('synthetic', '\u{1f600}'), ['\u{1f600}other', '\u{1f600}suffix'])
+			assert.equal(await store.deletePrefix!('synthetic', '\u{1f600}'), 2)
+			assert.equal((await store.listKeys!('synthetic')).length, 4)
 		} finally {
 			auth.close()
 		}

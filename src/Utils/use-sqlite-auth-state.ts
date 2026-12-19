@@ -412,9 +412,10 @@ const rowText = (row: unknown, field: string): string | undefined => {
  * projection, atomic callbacks, and device hydration; it does not
  * reimplement Signal key storage and it never logs stored values.
  *
- * Why SQLite here: one file with transactional writes. Every store
- * operation either commits fully before resolving or leaves the previous
- * state untouched, including multi-row patches.
+ * Why SQLite here: one file with transactional writes. WAL runs with
+ * `synchronous = FULL`, so a write that resolves has been synced to
+ * disk. Every store operation either commits fully before resolving or
+ * leaves the previous state untouched, including multi-row patches.
  *
  * Lifecycle:
  *   - `close()` closes the underlying handle. A second `close()` after a
@@ -460,7 +461,7 @@ export const useSqliteAuthState = async (
 		// Format guard runs before any write pragma or DDL, so refusing a
 		// foreign database leaves its file untouched.
 		const tableRows: string[] = []
-		for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").iterate()) {
+		for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").iterate()) {
 			const name = rowText(row, 'name')
 			if (name !== undefined && !name.startsWith('sqlite_')) tableRows.push(name)
 		}
@@ -468,13 +469,15 @@ export const useSqliteAuthState = async (
 		if (tables.has('creds') || tables.has('signal_keys')) throw upstreamFormatError()
 		if (tables.has(META_TABLE)) {
 			const format = rowText(db.prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(FORMAT_KEY), 'value')
-			if (format !== FORMAT_VALUE || !tables.has(KV_TABLE)) throw unknownFormatError(tableRows)
+			if (format !== FORMAT_VALUE || tables.size !== 2 || !tables.has(KV_TABLE)) {
+				throw unknownFormatError(tableRows)
+			}
 		} else if (tables.size > 0) {
 			throw unknownFormatError(tableRows)
 		}
 
 		db.exec('PRAGMA journal_mode = WAL')
-		db.exec('PRAGMA synchronous = NORMAL')
+		db.exec('PRAGMA synchronous = FULL')
 
 		if (!tables.has(META_TABLE)) {
 			db.immediateTransaction(() => {
@@ -493,9 +496,13 @@ export const useSqliteAuthState = async (
 			),
 			remove: db.prepare(`DELETE FROM ${KV_TABLE} WHERE store = ? AND key = ?`),
 			// `substr` comparison keeps `%`, `_`, and quotes in a prefix
-			// literal; a LIKE pattern would treat them as wildcards.
-			listKeys: db.prepare(`SELECT key FROM ${KV_TABLE} WHERE store = ? AND substr(key, 1, ?) = ? ORDER BY key`),
-			removePrefix: db.prepare(`DELETE FROM ${KV_TABLE} WHERE store = ? AND substr(key, 1, ?) = ?`)
+			// literal; a LIKE pattern would treat them as wildcards. The
+			// length comes from SQLite itself, whose character count
+			// differs from JavaScript string length for astral symbols.
+			listKeys: db.prepare(
+				`SELECT key FROM ${KV_TABLE} WHERE store = ? AND substr(key, 1, length(?)) = ? ORDER BY key`
+			),
+			removePrefix: db.prepare(`DELETE FROM ${KV_TABLE} WHERE store = ? AND substr(key, 1, length(?)) = ?`)
 		}
 
 		let closed = false
@@ -522,7 +529,7 @@ export const useSqliteAuthState = async (
 				return stmts.remove.run(storeName, key).changes > 0
 			},
 			deletePrefix: (storeName, prefix) => {
-				stmts.removePrefix.run(storeName, prefix.length, prefix)
+				stmts.removePrefix.run(storeName, prefix, prefix)
 			}
 		}
 
@@ -574,12 +581,12 @@ export const useSqliteAuthState = async (
 			async listKeys(storeName, prefix = '') {
 				assertOpen()
 				const out: string[] = []
-				for (const row of stmts.listKeys.iterate(storeName, prefix.length, prefix)) out.push(rowKeyString(row))
+				for (const row of stmts.listKeys.iterate(storeName, prefix, prefix)) out.push(rowKeyString(row))
 				return out
 			},
 			async deletePrefix(storeName, prefix) {
 				assertOpen()
-				return stmts.removePrefix.run(storeName, prefix.length, prefix).changes
+				return stmts.removePrefix.run(storeName, prefix, prefix).changes
 			},
 			capabilities: { batch: true, enumerate: true, prefixDelete: true },
 			async flush() {
