@@ -114,10 +114,17 @@ describe('legacy multi-file creds durability', () => {
 			const keys = auth.state.keys
 			const senderKeyId = '5511@s.whatsapp.net::47'
 			await keys.set({ 'sender-key': { [senderKeyId]: new Uint8Array([9, 8, 7]) } })
+			// `sender-key-memory` filenames share the `sender-key-` prefix.
+			// Enumeration for one type must never return the other's records.
+			await keys.set({ 'sender-key-memory': { group1: { '5511@s.whatsapp.net': true } } })
 
 			const ids: string[] = []
 			for await (const id of keys.listIds!('sender-key')) ids.push(id)
 			assert.deepEqual(ids, [senderKeyId])
+
+			const memoryIds: string[] = []
+			for await (const id of keys.listIds!('sender-key-memory')) memoryIds.push(id)
+			assert.deepEqual(memoryIds, ['group1'])
 
 			const entries: Array<readonly [string, Uint8Array]> = []
 			for await (const entry of keys.list!('sender-key')) entries.push(entry)
