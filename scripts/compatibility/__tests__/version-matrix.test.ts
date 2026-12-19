@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import type { CompatibilityReport } from '../audit-core.ts'
 import {
@@ -179,6 +180,23 @@ describe('upstream version matrix pins', () => {
 		assert.equal(strictMatrixFailed(snapshot([entry({ truncated: true, evidenceComplete: false })])), true)
 		assert.equal(strictMatrixFailed(snapshot([entry({ diagnostics: 2, evidenceComplete: false })])), true)
 		assert.equal(strictMatrixFailed(snapshot([])), true)
+	})
+
+	it('committed summary snapshot covers all eleven pins with complete evidence', () => {
+		const fixturePath = resolve(fileURLToPath(new URL('.', import.meta.url)), 'fixtures', 'version-matrix-summary.json')
+		const snapshot = JSON.parse(readFileSync(fixturePath, 'utf8')) as VersionMatrixSnapshot
+		assert.equal(snapshot.maxDepth, 3)
+		assert.deepEqual(
+			snapshot.versions.map(entry => entry.version),
+			BAILEYS_VERSION_PINS.map(pin => pin.version)
+		)
+		for (const entry of snapshot.versions) {
+			assert.equal(entry.tarballVerified, true, entry.version)
+			assert.equal(entry.evidenceComplete, true, entry.version)
+			assert.equal(entry.truncated, false, entry.version)
+		}
+		const rc14 = snapshot.versions[0]!
+		assert.equal(rc14.categories.events.coverage, 100)
 	})
 
 	it('strict CLI mode requires tarballs', () => {
