@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@oxidezap/baileyrs)](https://www.npmjs.com/package/@oxidezap/baileyrs)
 
-A WhatsApp Web library for JavaScript with a [Baileys 7.0.0-rc14](https://github.com/WhiskeySockets/Baileys/tree/v7.0.0-rc14) compatible API, backed by [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust).
+A WhatsApp Web library for JavaScript with a Baileys-compatible API aligned to upstream [7.2.4](https://github.com/WhiskeySockets/Baileys/tree/v7.2.4) in the areas listed under [Compatibility notes](#compatibility-notes), backed by [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust). The reference pin used by the compatibility audits stays at 7.0.0-rc14 until the proto facade moves to upstream's protococktail package. See the gaps listed there.
 
 ## Installation
 
@@ -129,6 +129,9 @@ A pending pair code can outlive the QR refs without a `connection.update` event.
 - Send audio stickers with `sock.sendMessage(jid, { sticker, audio })`. Each track uploads separately. `audio` also accepts `{ media, mimetype?, seconds?, ptt?, waveform?, backgroundArgb? }`.
 - `additionalStaticMediaHosts` accepts exact HTTPS authorities such as `cdn.example:8443`. Omit schemes, paths and wildcards. This option adds neither upload hosts nor TLS trust. Host adapters must reject redirects or return the original visible 3xx response. Opaque and status-zero redirects fail.
 - If community creation succeeds but configuration fails, retain `createdJid`, `step`, `kind` and `cause` and resume on that community.
+- Since the 7.2 alignment, `sock.query()` and `sock.waitForMessage()` reject with a 408 Boom on timeout instead of resolving `undefined`, and reusing an in-flight tag rejects with a 409 Boom. Business agent and chat assignment sync actions emit `agent.update` and `chat-assignment.update`. Username sets and removals emit `contacts.update` with the username, or an explicit `undefined` on removal. `fetchBlocklist()` emits `blocklist.set`. Direct-chat receipts keep the message send timestamp on `messages.update` and carry their own time on `message-receipt.update`.
+- Send `interactive`, `replyButtons`, `template`, `list`, and `nativeFlowResponse` content. A raw `buttonsMessage` send is refused with a 400. Schedule a send with `scheduledTimestamp` in the message options and cancel it with `unscheduleMessage(jid, key)` before it posts. Records live in `scheduledMessageCache`, which defaults to per-socket memory. `setCallStanzaHandler(handler)` registers a `<call>` stanza observer. The engine owns call acks, so a handler decision does not take over the ack.
+- Not yet aligned with 7.2.4. The explicit lifecycle (`autoConnect`, `connect`, `disconnect`, `destroy`) is not implemented, because this socket already persists across transient drops through the supervised bridge loop and terminal close stays once-only. `getAgents`, `getChatAssignment`, `getAssignedChats`, `assignChat`, and `unassignChat` have no bridge operation to read or write the assignment directory. Sticker pack sends need a custom `options.upload`, because the bridge codec has no `sticker-pack` media type yet, and the pack preview thumbnail is not rendered. The `proto` facade is still generated from the rc14 pin. Moving it to upstream's protococktail package needs facade work plus a bridge schema aligned to the newer WhatsApp Web revision. Voice and video calling stays with the separate `baileys-voip` package. None of the scheduled, sticker pack, or call paths above was verified against a real phone.
 
 ## Development
 
