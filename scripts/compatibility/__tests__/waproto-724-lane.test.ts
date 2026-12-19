@@ -144,6 +144,16 @@ flag?:(boolean|null);}
 		assert.deepEqual(report.bridgeSource, { sha256: digest, pinned: true })
 	})
 
+	it('pins field 142 in the vendored source as the known bridge delta', () => {
+		// The SDK pin (WhatsApp 2.3000.1054751086) ends Message at 141 in
+		// this range. Field 142 arriving here is the exact delta the lane
+		// reports against the bridge codec, owned by the SDK schema pin.
+		const fields = parseProto(protoText).messages.get('Message') ?? []
+		const field = fields.find(entry => entry.number === 142)
+		assert.equal(field?.name, 'audioStickerPackMessage')
+		assert.equal(field?.type, 'FutureProofMessage')
+	})
+
 	it('refuses misaligned metadata instead of comparing against the wrong schema', () => {
 		assert.throws(() => validateMetadata({ revision: 999, waVersion: [2, 3000, 999] }, metadata.revision), /misaligned/)
 		assert.throws(
