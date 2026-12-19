@@ -134,6 +134,11 @@ A pending pair code can outlive the QR refs without a `connection.update` event.
 
 [Build and tests](AGENTS.md) · [Examples](Example) · [Benchmarks](benchmarks/README.md) · [Fuzzing](src/__fuzz__/README.md) · [Changelog](CHANGELOG.md)
 
+## Scriptc experiment
+
+The [ping-pong bot experiment](experiments/scriptc/README.md) records what builds
+and runs with Scriptc 0.5.1.
+
 ## Disclaimer
 
 Baileyrs is an unofficial library for education and interoperability, unaffiliated with WhatsApp or Meta. WhatsApp is a trademark of its owners. Use it at your own risk. The authors are not responsible for misuse, account bans or violations of WhatsApp's terms.

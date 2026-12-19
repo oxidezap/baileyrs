@@ -1,0 +1,1 @@
+{"ffi_format":1,"functions":[{"name":"scriptcTryOfdLock","symbol":"baileyrs_try_lock","params":["i32"],"returns":"i32"}],"libraries":["./lock.a"],"system_libraries":[]}

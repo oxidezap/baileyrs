@@ -227,7 +227,8 @@ export class WebSocketClient extends EventEmitter {
 	async close(): Promise<void> {
 		if (this.closeState.phase !== 'open') return this.closeState.done
 
-		const done: Promise<void> = Promise.resolve().then(async () => {
+		let done: Promise<void>
+		done = Promise.resolve().then(async () => {
 			try {
 				await this.getClient()?.disconnect()
 			} finally {

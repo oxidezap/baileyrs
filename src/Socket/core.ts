@@ -820,10 +820,10 @@ const createWASocketFactoryInner = (
 	 * that client is still disconnecting and being freed, and the replacement
 	 * socket the consumer builds next overlaps it on the same auth folder.
 	 *
-	 * `initPromise` is declared below and swallows its own failures, so this
-	 * neither hits its TDZ (nothing can call `end` during the synchronous
-	 * construction below) nor masks the teardown error.
+	 * `initPromise` is assigned before `end()` can finish and swallows its
+	 * own failures, so it does not mask a teardown error.
 	 */
+	let initPromise: Promise<void>
 	const end = (error: Error | undefined): Promise<void> => {
 		// Called from inside an end handler, the teardown is already running and
 		// is waiting for that handler to return. Handing back its promise would
@@ -840,7 +840,7 @@ const createWASocketFactoryInner = (
 	// rule the code enforces: dispatch a terminal close any sooner and line 401
 	// becomes a `ReferenceError` inside a bridge callback, where no `try/catch`
 	// of ours can reach it. Ordering it here makes the dependency structural.
-	const initPromise = init().catch(err => {
+	initPromise = init().catch(err => {
 		// A failure caused by an explicit shutdown must keep its existing
 		// Connection Closed behavior and must not publish a second lifecycle.
 		if (owner.isClosing()) return owner.discard()

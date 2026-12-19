@@ -55,11 +55,11 @@ function canonicalize(value: unknown, seen: Set<object>): Canonical | typeof ABS
 		return value
 	}
 	if (typeof value === 'bigint') return { [CanonicalTag.BIGINT]: value.toString() }
+	if (typeof value !== 'object') return { [CanonicalTag.UNSUPPORTED]: typeof value }
 	if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
 		return { [CanonicalTag.BYTES]: Buffer.from(value).toString(JsonByteEncoding.BASE64) }
 	}
 	if (value instanceof Date) return { [CanonicalTag.DATE]: value.toISOString() }
-	if (typeof value !== 'object') return { [CanonicalTag.UNSUPPORTED]: typeof value }
 	if (seen.has(value)) throw new TypeError('cannot fingerprint a cyclic legacy store value')
 	seen.add(value)
 	try {

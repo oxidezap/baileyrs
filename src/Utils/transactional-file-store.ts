@@ -4,7 +4,7 @@ import { requireOfflineMigration, type StoreMigrationOptions } from './store-mig
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AuthenticationState } from '../Types/index.ts'
-import { atomicCallbacks, rowKey, type AtomicRows, type OrdinaryStoreCallbacks } from './atomic-store.ts'
+import { atomicCallbacks, AtomicMapView, rowKey, type AtomicRows, type OrdinaryStoreCallbacks } from './atomic-store.ts'
 import { createSnapshotTransactions } from './snapshot-transactions.ts'
 
 type Store = NonNullable<AuthenticationState['store']>
@@ -85,7 +85,7 @@ export const transactionalFileStore = async (
 				activeFlushes--
 			}
 		},
-		...atomicCallbacks(transaction),
+		...atomicCallbacks(change => transaction(rows => change(new AtomicMapView(rows)))),
 		get: (store, key) =>
 			namespaces.has(store) ? snapshot.read(rows => rows.get(rowKey(store, key)) ?? null) : ordinary.get(store, key),
 		set(store, key, value) {
@@ -148,7 +148,7 @@ export const transactionalFileStore = async (
 		(...args: A): R => {
 			admissions++
 			const returned = callback(...args)
-			const tracked = Promise.resolve(returned)
+			const tracked: Promise<unknown> = Promise.resolve(returned)
 			pendingCallbacks.add(tracked)
 			void tracked.then(
 				() => pendingCallbacks.delete(tracked),
