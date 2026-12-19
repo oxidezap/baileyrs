@@ -19,7 +19,11 @@ import { assertArgumentDomain } from '../Utils/argument-domain.ts'
 import { Boom } from '../Utils/boom.ts'
 import { generateWAMessage, getContentType, normalizeMessageContent } from '../Utils/messages-core.ts'
 import { jidNormalizedUser } from '../WABinary/index.ts'
-import { assertSchedulableTimestamp, getUnschedulableReason } from '../Compatibility/scheduled-messages.ts'
+import {
+	assertSchedulableTimestamp,
+	getUnschedulableContentReason,
+	getUnschedulableReason
+} from '../Compatibility/scheduled-messages.ts'
 import type { SocketContext } from './types.ts'
 
 /** Extract the media content from a WAMessage (image, video, audio, document, sticker) */
@@ -84,6 +88,16 @@ export const makeMessageMethodsCore = (
 				}
 				if (options?.scheduledTimestamp !== undefined) {
 					assertSchedulableTimestamp(jid, options.scheduledTimestamp, options)
+					// Refuse unschedulable content before generation reads or
+					// uploads any media.
+					const contentReason = getUnschedulableContentReason(content)
+					if (contentReason) {
+						throw new Boom(`This message cannot be scheduled: ${contentReason}`, { statusCode: 400 })
+					}
+					// Generation helpers reject the option themselves. The
+					// send path strips it so its own validation and refusal
+					// below stay the only scheduled-send outcome.
+					generationOptions.scheduledTimestamp = undefined
 				}
 				const fullMsg = await generateWAMessage(jid, content, generationOptions)
 

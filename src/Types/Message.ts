@@ -536,6 +536,11 @@ export type MessageContentGenerationOptions = MediaGenerationOptions & {
 	getProfilePicUrl?: (jid: string, type: 'image' | 'preview') => Promise<string | undefined>
 	getCallLink?: (type: 'audio' | 'video', event?: { startTime: number }) => Promise<string | undefined>
 	jid?: string
+	/**
+	 * Accepted so the send path can strip it with a clear error. Generation
+	 * itself rejects it, because a generated message carries no schedule.
+	 */
+	scheduledTimestamp?: Date | number
 }
 export type MessageGenerationOptions = MessageContentGenerationOptions & MessageGenerationOptionsFromContent
 

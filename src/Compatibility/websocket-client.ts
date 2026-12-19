@@ -34,6 +34,7 @@ export class WebSocketClient extends EventEmitter {
 	private readonly emitter?: RuntimeEventEmitter
 	private readonly getClient: () => WasmWhatsAppClient | undefined
 	private listenerMutationDepth = 0
+	private callStanzaHandlerRegistered = false
 
 	constructor(
 		url: string | URL,
@@ -71,7 +72,26 @@ export class WebSocketClient extends EventEmitter {
 	}
 
 	get hasRawNodeListeners(): boolean {
-		return this.eventNames().some(eventName => isRawNodeEventName(eventName))
+		return this.callStanzaHandlerRegistered || this.eventNames().some(eventName => isRawNodeEventName(eventName))
+	}
+
+	/**
+	 * A registered call stanza handler needs raw `<call>` nodes delivered
+	 * even when no `CB:` or `TAG:` listener exists, so registration counts
+	 * as a raw consumer for forwarding purposes.
+	 */
+	setCallStanzaHandlerRegistered(registered: boolean): void {
+		if (this.callStanzaHandlerRegistered === registered) return
+		const wasEnabled = this.hasRawNodeListeners
+		this.callStanzaHandlerRegistered = registered
+		const enabled = this.hasRawNodeListeners
+		if (enabled !== wasEnabled) {
+			try {
+				this.getClient()?.setRawNodeForwarding(enabled)
+			} catch {
+				// The native handle may already have been freed during shutdown.
+			}
+		}
 	}
 
 	private mutateListeners<T>(mutation: () => T): T {

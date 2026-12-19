@@ -3,7 +3,11 @@ import { describe, it } from 'node:test'
 import { generateWAMessageContent } from '../Utils/messages.ts'
 import { isBoom } from '../Utils/boom.ts'
 import { buildStoredZip, prepareStickerPackMessage, MAX_STICKERS_PER_PACK } from '../Compatibility/sticker-pack.ts'
-import { assertSchedulableTimestamp, getUnschedulableReason } from '../Compatibility/scheduled-messages.ts'
+import {
+	assertSchedulableTimestamp,
+	getUnschedulableContentReason,
+	getUnschedulableReason
+} from '../Compatibility/scheduled-messages.ts'
 import { expect } from './expect.ts'
 
 const noopOptions = { logger: undefined, waClient: undefined as never }
@@ -134,6 +138,38 @@ describe('scheduled send validation', () => {
 		)
 	})
 
+	it('generation helpers refuse scheduledTimestamp instead of ignoring it', async () => {
+		await assert.rejects(
+			generateWAMessageContent({ text: 'hi' }, { ...noopOptions, scheduledTimestamp: 1730003600 } as never),
+			error => isBoom(error) && error.output.statusCode === 501
+		)
+	})
+
+	it('classifies caller content before any media work', () => {
+		const future = Math.floor(Date.now() / 1000) + 3600
+		assert.equal(getUnschedulableContentReason({ text: 'hi' }), undefined)
+		assert.equal(getUnschedulableContentReason({ image: Buffer.from('x') }), undefined)
+		assert.equal(getUnschedulableContentReason({ video: Buffer.from('x') }), undefined)
+		assert.equal(
+			getUnschedulableContentReason({ audio: Buffer.from('x') }),
+			'only text, one image or one video can be scheduled'
+		)
+		assert.equal(
+			getUnschedulableContentReason({ video: Buffer.from('x'), ptv: true }),
+			'only text, one image or one video can be scheduled'
+		)
+		assert.equal(
+			getUnschedulableContentReason({ image: Buffer.from('x'), viewOnce: true } as never),
+			'view once media cannot be scheduled'
+		)
+		assert.equal(getUnschedulableContentReason({ text: '  ' }), 'scheduled text cannot be empty')
+		assert.equal(
+			getUnschedulableContentReason({ delete: { remoteJid: '5511@s.whatsapp.net', id: 'x' } }),
+			'only text, one image or one video can be scheduled'
+		)
+		void future
+	})
+
 	it('rejects invalid timestamps, past times, wrong chats, and broadcasts', () => {
 		const future = Math.floor(Date.now() / 1000) + 3600
 		assert.throws(
@@ -183,6 +219,15 @@ describe('sticker packs', () => {
 				]),
 			/duplicate ZIP entry/
 		)
+	})
+
+	it('writes the standard CRC-32 checksum into both ZIP headers', () => {
+		const zip = buildStoredZip([{ name: 'check.txt', data: Buffer.from('123456789') }])
+		// CRC-32 of the ASCII string "123456789" is the standard check value.
+		assert.equal(zip.readUInt32LE(14), 0xcbf43926)
+		const centralOffset = zip.indexOf(Buffer.from('PK\x01\x02'))
+		assert.ok(centralOffset > 0)
+		assert.equal(zip.readUInt32LE(centralOffset + 16), 0xcbf43926)
 	})
 
 	it('validates the pack before any upload', async () => {
