@@ -239,13 +239,21 @@ describe('business directory reads', () => {
 		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
 
 		const startedAt = Date.now()
-		await assert.rejects(methods.getAgents(), error => {
-			assert.ok(isBoom(error))
-			assert.equal(error.output.statusCode, 409)
-			const cause = (error as { cause?: { output?: { statusCode?: number } } }).cause
-			assert.equal(cause?.output?.statusCode, 408)
-			return true
-		})
+		// The adapter timer is unref'd, as in production where the live
+		// socket keeps the loop busy. Keep a ref'd handle here so the
+		// fake's hanging sync cannot drain the loop first.
+		const keepAlive = setInterval(() => {}, 1000)
+		try {
+			await assert.rejects(methods.getAgents(), error => {
+				assert.ok(isBoom(error))
+				assert.equal(error.output.statusCode, 409)
+				const cause = (error as { cause?: { output?: { statusCode?: number } } }).cause
+				assert.equal(cause?.output?.statusCode, 408)
+				return true
+			})
+		} finally {
+			clearInterval(keepAlive)
+		}
 		assert.ok(Date.now() - startedAt < 5000, 'the read must not wait on a dead gateway sync')
 	})
 
