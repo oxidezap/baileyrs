@@ -896,6 +896,24 @@ describe('dispatch: business agents, assignments and usernames', () => {
 		expect('username' in (updates[1]?.[0] ?? {})).toBe(true)
 	})
 
+	it('a sync-action clear re-arms username learning for the next set', () => {
+		const { ctx, ev } = makeCtx()
+		const updates: BaileysEventMap['contacts.update'][] = []
+		ev.on('contacts.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+		const lid = jid('1000', 'lid')
+
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+		handler({ type: 'contact_update', data: { jid: lid, action: { username: null } } } as never)
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+
+		expect(updates).toEqual([
+			[{ id: '1000@lid', username: 'alice' }],
+			[{ id: '1000@lid', username: undefined }],
+			[{ id: '1000@lid', username: 'alice' }]
+		])
+	})
+
 	it('fetchBlocklist emits blocklist.set with the fetched list', async () => {
 		const { ctx, ev } = makeCtx()
 		const emitted: BaileysEventMap['blocklist.set'][] = []

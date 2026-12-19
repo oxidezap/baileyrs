@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -52,6 +52,53 @@ describe('legacy multi-file creds durability', () => {
 			assert.equal(backup.noiseKey.public.length, 32)
 			const main = JSON.parse(await readFile(join(folder, 'creds.json'), 'utf8'), BufferJSON.reviver) as typeof backup
 			assert.deepEqual(main.noiseKey.public, backup.noiseKey.public)
+		}))
+
+	it('saving after backup recovery keeps the good backup intact', () =>
+		withFolder(async folder => {
+			await writeCreds(folder)
+			await writeCreds(folder, '.bak')
+			const goodBackup = await readFile(join(folder, 'creds.json.bak'), 'utf8')
+			await writeFile(join(folder, 'creds.json'), '{torn')
+			const auth = await useLegacyMultiFileAuthState(folder, { migrate: true })
+			await auth.saveCreds()
+			assert.equal(await readFile(join(folder, 'creds.json.bak'), 'utf8'), goodBackup)
+			const main = JSON.parse(await readFile(join(folder, 'creds.json'), 'utf8'), BufferJSON.reviver) as {
+				noiseKey: { public: Uint8Array }
+			}
+			assert.equal(main.noiseKey.public.length, 32)
+		}))
+
+	it('saveCreds writes the creds file with owner-only permissions', () =>
+		withFolder(async folder => {
+			await writeCreds(folder)
+			const auth = await useLegacyMultiFileAuthState(folder, { migrate: true })
+			await auth.saveCreds()
+			if (process.platform !== 'win32') {
+				const mode = (await stat(join(folder, 'creds.json'))).mode & 0o777
+				assert.equal(mode, 0o600)
+			}
+		}))
+
+	it('keys enumeration preserves sender-key IDs containing separators', () =>
+		withFolder(async folder => {
+			await writeCreds(folder)
+			const auth = await useLegacyMultiFileAuthState(folder, { migrate: true })
+			const keys = auth.state.keys
+			const senderKeyId = '5511@s.whatsapp.net::47'
+			await keys.set({ 'sender-key': { [senderKeyId]: new Uint8Array([9, 8, 7]) } })
+
+			const ids: string[] = []
+			for await (const id of keys.listIds!('sender-key')) ids.push(id)
+			assert.deepEqual(ids, [senderKeyId])
+
+			const entries: Array<readonly [string, Uint8Array]> = []
+			for await (const entry of keys.list!('sender-key')) entries.push(entry)
+			assert.deepEqual(
+				entries.map(([id]) => id),
+				[senderKeyId]
+			)
+			assert.deepEqual(Array.from(entries[0]?.[1] ?? []), [9, 8, 7])
 		}))
 
 	it('keys list and listIds enumerate stored records', () =>
