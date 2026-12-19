@@ -122,7 +122,6 @@ describe('shared chat themes', () => {
 			clearChatTheme: counting,
 			setChatThemeCustomImage: counting
 		})
-		{}
 
 		const expect400 = async (run: () => Promise<void>) => {
 			await assert.rejects(run, error => {
