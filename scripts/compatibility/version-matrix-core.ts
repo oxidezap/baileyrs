@@ -1,6 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { runCompatibilityAudit, strictAuditFailed, type AuditItem, type CompatibilityReport } from './audit-core.ts'
 
 export interface BaileysVersionPin {
@@ -88,6 +91,61 @@ export const BAILEYS_VERSION_PINS: readonly BaileysVersionPin[] = [
 
 export const tarballFileName = (version: string): string => `baileys-${version}.tgz`
 
+/** Repository root, derived from this module so custom `--local` paths work. */
+export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+
+const listRelativeFiles = (rootDir: string, dir = rootDir, out: string[] = []): string[] => {
+	for (const name of readdirSync(dir)) {
+		const full = join(dir, name)
+		if (lstatSync(full).isDirectory()) listRelativeFiles(rootDir, full, out)
+		else out.push(relative(rootDir, full).replaceAll(sep, '/'))
+	}
+	return out
+}
+
+const fileDigest = (filePath: string): string => {
+	if (lstatSync(filePath).isSymbolicLink()) return `link:${readlinkSync(filePath)}`
+	return `sha256:${createHash('sha256').update(readFileSync(filePath)).digest('hex')}`
+}
+
+/**
+ * Bind the audited install tree to the verified tarball bytes. The tarball
+ * is extracted to a scratch directory and every file in the install must
+ * match the extracted file with the same relative path, so a locally
+ * patched extraction cannot pass as the verified artifact.
+ */
+export const verifyInstallMatchesTarball = (tarballPath: string, packageDir: string): void => {
+	const scratch = mkdtempSync(join(tmpdir(), 'baileyrs-matrix-tarball-'))
+	try {
+		try {
+			execFileSync('tar', ['-xzf', tarballPath, '-C', scratch], { stdio: 'pipe' })
+		} catch (error) {
+			throw new Error(
+				`failed to extract ${tarballPath} with the system tar for install verification: ${error instanceof Error ? error.message : String(error)}`
+			)
+		}
+		const extractedDir = join(scratch, 'package')
+		const expected = new Set(listRelativeFiles(extractedDir))
+		const actual = new Set(listRelativeFiles(packageDir))
+		const differences: string[] = []
+		for (const name of expected) if (!actual.has(name)) differences.push(`missing ${name}`)
+		for (const name of actual) if (!expected.has(name)) differences.push(`extra ${name}`)
+		for (const name of expected) {
+			if (!actual.has(name)) continue
+			if (fileDigest(join(extractedDir, name)) !== fileDigest(join(packageDir, name))) {
+				differences.push(`changed ${name}`)
+			}
+		}
+		if (differences.length > 0) {
+			throw new Error(
+				`install at ${packageDir} does not match verified tarball ${tarballPath}: ${differences.slice(0, 10).join('; ')}`
+			)
+		}
+	} finally {
+		rmSync(scratch, { recursive: true, force: true })
+	}
+}
+
 export const verifyTarballBytes = (bytes: Uint8Array, pin: BaileysVersionPin): void => {
 	const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`
 	if (integrity !== pin.integrity) {
@@ -162,12 +220,24 @@ export interface VersionMatrixSnapshot {
 export const normalizeReport = (
 	report: CompatibilityReport,
 	pin: BaileysVersionPin,
-	options: { installPackageDir: string; declarationEntry: string; includeItems: boolean }
+	options: { installPackageDir: string; declarationEntry: string; includeItems: boolean; rootDir?: string }
 ): VersionMatrixEntry => {
+	const rootDir = resolve(options.rootDir ?? repoRoot)
+	// `locationOf` in the auditor records paths relative to the working
+	// directory, so both the absolute install path and the cwd-relative
+	// prefix must be replaced or the snapshot depends on where the
+	// installs directory lives. Local locations get the repository root
+	// stripped so they keep their stable in-repo form.
+	const relativePackageDir = relative(process.cwd(), resolve(options.installPackageDir)).replaceAll(sep, '/')
 	const replacements: Array<readonly [string, string]> = [
 		[options.installPackageDir, `baileys@${pin.version}`],
 		[options.installPackageDir.replaceAll(sep, '/'), `baileys@${pin.version}`],
-		[dirname(options.declarationEntry), `baileys@${pin.version}`]
+		...(relativePackageDir && !relativePackageDir.startsWith('..')
+			? ([[relativePackageDir, `baileys@${pin.version}`]] as const)
+			: []),
+		[dirname(options.declarationEntry), `baileys@${pin.version}`],
+		[`${rootDir}/`, ''],
+		[`${rootDir.replaceAll(sep, '/')}/`, '']
 	]
 	const normalizeItem = (item: AuditItem): AuditItem => ({
 		...item,
@@ -214,9 +284,19 @@ export const runVersionMatrix = (options: VersionMatrixOptions): VersionMatrixSn
 		throw new Error(`local declaration entry does not exist: ${localEntry}; run npm run build first`)
 	}
 	const installsRoot = resolve(options.installsDir)
-	const compilerManifest = JSON.parse(
-		readFileSync(join(dirname(localEntry), '..', 'node_modules', 'typescript-compat-auditor', 'package.json'), 'utf8')
-	) as { version?: string }
+	// Resolve the compiler from this module location, not from the local
+	// entry path, so a custom build directory outside the repository works.
+	let compilerVersion = 'unknown'
+	try {
+		const compilerManifest = JSON.parse(
+			readFileSync(join(repoRoot, 'node_modules', 'typescript-compat-auditor', 'package.json'), 'utf8')
+		) as { version?: string }
+		compilerVersion = compilerManifest.version ?? 'unknown'
+	} catch {
+		compilerVersion = 'unknown'
+	}
+	const relativeLocal = relative(repoRoot, localEntry).replaceAll(sep, '/')
+	const recordedLocalEntry = relativeLocal && !relativeLocal.startsWith('..') ? relativeLocal : basename(localEntry)
 	const versions: VersionMatrixEntry[] = []
 	for (const pin of BAILEYS_VERSION_PINS) {
 		const packageDir = join(installsRoot, pin.version, 'package')
@@ -226,6 +306,7 @@ export const runVersionMatrix = (options: VersionMatrixOptions): VersionMatrixSn
 			const tarballPath = join(resolve(options.tarballsDir), tarballFileName(pin.version))
 			if (!existsSync(tarballPath)) throw new Error(`tarball does not exist: ${tarballPath}`)
 			verifyTarballBytes(readFileSync(tarballPath), pin)
+			verifyInstallMatchesTarball(tarballPath, packageDir)
 			tarballVerified = true
 		}
 		const report = runCompatibilityAudit({
@@ -236,14 +317,15 @@ export const runVersionMatrix = (options: VersionMatrixOptions): VersionMatrixSn
 		const entry = normalizeReport(report, pin, {
 			installPackageDir: packageDir,
 			declarationEntry,
-			includeItems: options.includeItems ?? false
+			includeItems: options.includeItems ?? false,
+			rootDir: repoRoot
 		})
 		entry.tarballVerified = tarballVerified
 		versions.push(entry)
 	}
 	return {
-		compiler: `typescript-compat-auditor@${compilerManifest.version ?? 'unknown'}`,
-		localEntry: 'lib/index.d.ts',
+		compiler: `typescript-compat-auditor@${compilerVersion}`,
+		localEntry: recordedLocalEntry,
 		versions
 	}
 }
