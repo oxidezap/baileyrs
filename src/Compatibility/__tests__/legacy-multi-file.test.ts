@@ -116,15 +116,17 @@ describe('legacy multi-file creds durability', () => {
 			await keys.set({ 'sender-key': { [senderKeyId]: new Uint8Array([9, 8, 7]) } })
 			// `sender-key-memory` filenames share the `sender-key-` prefix.
 			// Enumeration for one type must never return the other's records.
-			await keys.set({ 'sender-key-memory': { group1: { '5511@s.whatsapp.net': true } } })
+			await keys.set({ 'sender-key-memory': { '12345-67890@g.us': { '5511@s.whatsapp.net': true } } })
 
 			const ids: string[] = []
 			for await (const id of keys.listIds!('sender-key')) ids.push(id)
 			assert.deepEqual(ids, [senderKeyId])
 
+			// The literal hyphen in a group id is not an escaped colon. Only
+			// the sender-key `--` separator decodes, as upstream does.
 			const memoryIds: string[] = []
 			for await (const id of keys.listIds!('sender-key-memory')) memoryIds.push(id)
-			assert.deepEqual(memoryIds, ['group1'])
+			assert.deepEqual(memoryIds, ['12345-67890@g.us'])
 
 			const entries: Array<readonly [string, Uint8Array]> = []
 			for await (const entry of keys.list!('sender-key')) entries.push(entry)
