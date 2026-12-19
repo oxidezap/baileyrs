@@ -19,11 +19,7 @@ import { assertArgumentDomain } from '../Utils/argument-domain.ts'
 import { Boom } from '../Utils/boom.ts'
 import { generateWAMessage, getContentType, normalizeMessageContent } from '../Utils/messages-core.ts'
 import { jidNormalizedUser } from '../WABinary/index.ts'
-import {
-	assertSchedulableTimestamp,
-	getUnschedulableContentReason,
-	getUnschedulableReason
-} from '../Compatibility/scheduled-messages.ts'
+import { assertSchedulableTimestamp, getUnschedulableContentReason } from '../Compatibility/scheduled-messages.ts'
 import type { SocketContext } from './types.ts'
 
 /** Extract the media content from a WAMessage (image, video, audio, document, sticker) */
@@ -94,10 +90,17 @@ export const makeMessageMethodsCore = (
 					if (contentReason) {
 						throw new Boom(`This message cannot be scheduled: ${contentReason}`, { statusCode: 400 })
 					}
-					// Generation helpers reject the option themselves. The
-					// send path strips it so its own validation and refusal
-					// below stay the only scheduled-send outcome.
-					generationOptions.scheduledTimestamp = undefined
+					// The native scheduled send lives in the Rust core. The
+					// bridge wasm surface does not expose its prepare,
+					// publish, or unschedule operations yet, so there is no
+					// honest send path to translate to. Refusing before
+					// generation beats uploading media for a send that will
+					// not happen, and beats building a second envelope
+					// protocol in the adapter.
+					throw new Boom(
+						'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
+						{ statusCode: 501 }
+					)
 				}
 				const fullMsg = await generateWAMessage(jid, content, generationOptions)
 
@@ -105,22 +108,6 @@ export const makeMessageMethodsCore = (
 				if (!msg) throw new Boom('Failed to generate message content', { statusCode: 400 })
 
 				const contentType = getContentType(msg)
-
-				if (options?.scheduledTimestamp !== undefined) {
-					const reason = getUnschedulableReason(fullMsg.message)
-					if (reason) {
-						throw new Boom(`This message cannot be scheduled: ${reason}`, { statusCode: 400 })
-					}
-					// The native scheduled send lives in the Rust core. The
-					// bridge wasm surface does not expose its prepare,
-					// publish, or unschedule operations yet, so there is no
-					// honest send path to translate to. Refusing here beats
-					// building a second envelope protocol in the adapter.
-					throw new Boom(
-						'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
-						{ statusCode: 501 }
-					)
-				}
 
 				if (contentType === 'protocolMessage') {
 					const protoMsg = msg.protocolMessage

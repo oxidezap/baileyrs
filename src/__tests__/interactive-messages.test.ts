@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
+import { makeMessageMethods } from '../Socket/messages.ts'
+import type { SocketContext } from '../Socket/types.ts'
 import { generateWAMessage, generateWAMessageContent } from '../Utils/messages.ts'
 import { isBoom } from '../Utils/boom.ts'
 import { buildStoredZip, prepareStickerPackMessage, MAX_STICKERS_PER_PACK } from '../Compatibility/sticker-pack.ts'
@@ -168,6 +171,47 @@ describe('scheduled send validation', () => {
 			'only text, one image or one video can be scheduled'
 		)
 		void future
+	})
+
+	it('refuses a scheduled image before any media upload', async () => {
+		let uploads = 0
+		const logger = {
+			level: 'silent',
+			child: () => logger,
+			trace: () => undefined,
+			debug: () => undefined,
+			info: () => undefined,
+			warn: () => undefined,
+			error: () => undefined
+		}
+		const client = {
+			waUploadToServer: async () => {
+				uploads++
+				throw new Error('scheduled sends must not upload')
+			},
+			relayMessageBytesWithOptions: async () => {
+				throw new Error('scheduled sends must not relay')
+			}
+		}
+		const ev = Object.assign(new EventEmitter(), {
+			createBufferedFunction: <A extends unknown[], R>(work: (...a: A) => Promise<R>) => work
+		})
+		const ctx = {
+			ev,
+			logger,
+			fullConfig: { options: {}, emitOwnEvents: false },
+			getUser: () => ({ id: '15550000000@s.whatsapp.net' }),
+			getMe: () => ({ id: '15550000000@s.whatsapp.net' }),
+			withClient: async <T>(operation: (client: unknown) => T | Promise<T>) => operation(client)
+		} as unknown as SocketContext
+		const methods = makeMessageMethods(ctx)
+		const future = Math.floor(Date.now() / 1000) + 3600
+
+		await assert.rejects(
+			methods.sendMessage('15550000001@s.whatsapp.net', { image: Buffer.from('x') }, { scheduledTimestamp: future }),
+			error => isBoom(error) && error.output.statusCode === 501
+		)
+		assert.equal(uploads, 0)
 	})
 
 	it('rejects invalid timestamps, past times, wrong chats, and broadcasts', () => {
