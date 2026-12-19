@@ -121,7 +121,7 @@ export const verifyInstallMatchesTarball = (tarballPath: string, packageDir: str
 			execFileSync('tar', ['-xzf', tarballPath, '-C', scratch], { stdio: 'pipe' })
 		} catch (error) {
 			throw new Error(
-				`failed to extract ${tarballPath} with the system tar for install verification: ${error instanceof Error ? error.message : String(error)}`
+				`failed to extract ${tarballPath} with the system tar for install verification: ${error instanceof Error ? error.message : String(error)}`, { cause: error }
 			)
 		}
 		const extractedDir = join(scratch, 'package')
