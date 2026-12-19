@@ -36,11 +36,13 @@ export const legacySnapshotKeys = async (
 
 	const decode = (bytes: Uint8Array | undefined | null): unknown =>
 		bytes ? JSON.parse(Buffer.from(bytes).toString(), BufferJSON.reviver) : null
-	const transactionView = (rows: AtomicRows, mutated: () => void): LegacyKeysStore => ({
-		get: async (type, ids) =>
-			Object.fromEntries(ids.map(id => [id, decode(rows.get(rowKey('legacy', fileName(type, id))))])),
-		listKeys: (type, prefix) => {
-			// MAC row keys have the form collection:hex. Their suffix survives legacy filename encoding.
+	const transactionView = (rows: AtomicRows, mutated: () => void): LegacyKeysStore => {
+		// MAC row keys have the form collection:hex. Their suffix survives
+		// legacy filename encoding, and the '-' skip keeps sibling
+		// collections that share a filename prefix out of a snapshot
+		// replacement listing. Full enumeration decodes the escapes
+		// instead, so IDs containing ':' or '/' round-trip through `get`.
+		const scanKeys = (type: string, prefix: string, decodeEscapes: boolean): string[] => {
 			const suffixLength = LegacyMultiFile.EXTENSION.length
 			const filenamePrefix = fileName(type, prefix).slice(0, -suffixLength)
 			const encodedPrefix = rowPrefix('legacy', filenamePrefix)
@@ -50,20 +52,35 @@ export const legacySnapshotKeys = async (
 				const [, filename]: [string, string] = JSON.parse(key)
 				if (!filename.endsWith(LegacyMultiFile.EXTENSION)) continue
 				const suffix = filename.slice(filenamePrefix.length, -suffixLength)
-				if (!suffix.includes(LegacyMultiFile.COLON_REPLACEMENT)) matches.push(prefix + suffix)
+				if (decodeEscapes) {
+					matches.push(
+						prefix +
+							suffix
+								.replaceAll(LegacyMultiFile.PATH_SEPARATOR_REPLACEMENT, '/')
+								.replaceAll(LegacyMultiFile.COLON_REPLACEMENT, ':')
+					)
+				} else if (!suffix.includes(LegacyMultiFile.COLON_REPLACEMENT)) {
+					matches.push(prefix + suffix)
+				}
 			}
 			return matches
-		},
-		set: async data => {
-			for (const [type, values] of Object.entries(data))
-				for (const [id, value] of Object.entries(values ?? {})) {
-					const key = rowKey('legacy', fileName(type, id))
-					mutated()
-					if (value == null) rows.delete(key)
-					else rows.set(key, Buffer.from(JSON.stringify(value, BufferJSON.replacer)))
-				}
 		}
-	})
+		return {
+			get: async (type, ids) =>
+				Object.fromEntries(ids.map(id => [id, decode(rows.get(rowKey('legacy', fileName(type, id))))])),
+			listKeys: (type, prefix) => scanKeys(type, prefix, false),
+			listKeysAll: type => scanKeys(type, '', true),
+			set: async data => {
+				for (const [type, values] of Object.entries(data))
+					for (const [id, value] of Object.entries(values ?? {})) {
+						const key = rowKey('legacy', fileName(type, id))
+						mutated()
+						if (value == null) rows.delete(key)
+						else rows.set(key, Buffer.from(JSON.stringify(value, BufferJSON.replacer)))
+					}
+			}
+		}
+	}
 	const transaction = <T>(work: (keys: LegacyKeysStore) => Promise<T>): Promise<T> => {
 		let dirty = false
 		return store.transaction(
@@ -87,6 +104,11 @@ export const legacySnapshotKeys = async (
 		set: data =>
 			transaction(async keys => {
 				await keys.set(data)
+			}),
+		listKeysAll: type =>
+			transaction(async keys => {
+				if (!keys.listKeysAll) throw new Error('legacy snapshot does not support full enumeration')
+				return keys.listKeysAll(type)
 			}),
 		bridgeTransaction: transaction
 	}

@@ -80,18 +80,27 @@ export async function useLegacyMultiFileAuthState(
 	}
 
 	const credsPath = join(folder, safeLegacyFileName(LegacyMultiFile.CREDS_FILE))
+	// Set when the loaded creds came from the backup. The first save after
+	// recovery must not rotate the corrupt primary over that good backup.
+	let recoveredFromBackup = false
 	const readCreds = async (): Promise<unknown | null> => {
 		const primary = await tryReadData(credsPath)
 		if (primary.kind === 'ok') return primary.value
 		const backup = await tryReadData(`${credsPath}.bak`)
 		if (primary.kind === 'missing') {
-			if (backup.kind === 'ok') return backup.value
+			if (backup.kind === 'ok') {
+				recoveredFromBackup = true
+				return backup.value
+			}
 			if (backup.kind === 'corrupt') throw new AuthFileCorruptError(`${credsPath}.bak`, backup.cause)
 			return null
 		}
 		// Primary is corrupt. The rotated backup from the last good write is
 		// the recovery path, matching upstream `readData` fallback.
-		if (backup.kind === 'ok') return backup.value
+		if (backup.kind === 'ok') {
+			recoveredFromBackup = true
+			return backup.value
+		}
 		throw new AuthFileCorruptError(credsPath, primary.cause)
 	}
 
@@ -100,7 +109,12 @@ export async function useLegacyMultiFileAuthState(
 		const filePath = join(folder, safeLegacyFileName(file))
 		const run = async (): Promise<void> => {
 			const tmpPath = `${filePath}.tmp`
-			await writeFile(tmpPath, JSON.stringify(data, BufferJSON.replacer))
+			await writeFile(tmpPath, JSON.stringify(data, BufferJSON.replacer), { mode: 0o600 })
+			if (recoveredFromBackup && filePath === credsPath) {
+				recoveredFromBackup = false
+				await rename(tmpPath, filePath)
+				return
+			}
 			try {
 				await rename(filePath, `${filePath}.bak`)
 			} catch (error) {
@@ -135,6 +149,7 @@ export async function useLegacyMultiFileAuthState(
 		},
 		set: data => backend.set(data),
 		...(backend.listKeys ? { listKeys: (type, prefix) => backend.listKeys!(type, prefix) } : {}),
+		...(backend.listKeysAll ? { listKeysAll: (type: string) => backend.listKeysAll!(type) } : {}),
 		...(backend.bridgeTransaction
 			? {
 					bridgeTransaction: <T>(work: (keys: LegacyKeysStore) => Promise<T>) =>
@@ -144,9 +159,28 @@ export async function useLegacyMultiFileAuthState(
 	})
 	const snapshot = normalizeKeys(rawSnapshot)
 
+	// One transaction for the whole enumeration. Reading each record
+	// through the outer store would reload the full snapshot per ID.
+	const enumerate = async <T extends keyof SignalDataTypeMap>(
+		type: T
+	): Promise<Array<readonly [string, SignalDataTypeMap[T]]>> => {
+		if (!snapshot.bridgeTransaction) throw new Error('legacy key store does not support enumeration')
+		return snapshot.bridgeTransaction(async keys => {
+			const ids = keys.listKeysAll ? await keys.listKeysAll(type) : await keys.listKeys?.(type, '')
+			if (!ids) throw new Error('legacy key store does not support enumeration')
+			const values = await keys.get(type, [...ids])
+			const entries: Array<readonly [string, SignalDataTypeMap[T]]> = []
+			for (const id of ids) {
+				const value = values[id]
+				if (value != null) entries.push([id, value as SignalDataTypeMap[T]] as const)
+			}
+			return entries
+		})
+	}
 	const listIds = async function* (type: string): AsyncIterable<string> {
 		if (!snapshot.bridgeTransaction) throw new Error('legacy key store does not support enumeration')
 		const ids = await snapshot.bridgeTransaction(async keys => {
+			if (keys.listKeysAll) return keys.listKeysAll(type)
 			if (!keys.listKeys) throw new Error('legacy key store does not support enumeration')
 			return keys.listKeys(type, '')
 		})
@@ -155,10 +189,7 @@ export async function useLegacyMultiFileAuthState(
 	const list = async function* <T extends keyof SignalDataTypeMap>(
 		type: T
 	): AsyncIterable<readonly [string, SignalDataTypeMap[T]]> {
-		for await (const id of listIds(type)) {
-			const value = (await snapshot.get(type, [id]))[id]
-			if (value != null) yield [id, value as SignalDataTypeMap[T]] as const
-		}
+		for (const entry of await enumerate(type)) yield entry
 	}
 
 	return {
