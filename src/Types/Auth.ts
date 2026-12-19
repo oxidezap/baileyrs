@@ -94,9 +94,11 @@ export type AuthenticationCreds = SignalCreds & {
 /**
  * The `messageContextInfo.messageSecret` of one message. Records are kept
  * per message so edits, reactions, and poll votes addressed at that
- * message can be decrypted later. Custom key stores must accept this type
- * and should implement `listIds` so secrets of cleared or deleted chats
- * can be removed.
+ * message can be decrypted later. The shape matches upstream 7.2 for
+ * interop types. Baileyrs stores do not accept this type yet, because the
+ * native projection has no route for the bridge's raw `msg_secret` rows,
+ * so it stays out of {@link SignalDataTypeMap} instead of throwing at
+ * runtime behind a type that promises support.
  */
 export type MessageSecretRecord = {
 	/** the 32-byte secret */
@@ -119,7 +121,6 @@ export type SignalDataTypeMap = {
 	'device-list': string[]
 	tctoken: { token: Buffer; timestamp?: string; senderTimestamp?: number }
 	'identity-key': Uint8Array
-	'message-secret': MessageSecretRecord
 }
 
 /** @deprecated Signal keys are managed by the Rust bridge. */
