@@ -111,8 +111,12 @@ export async function useLegacyMultiFileAuthState(
 			const tmpPath = `${filePath}.tmp`
 			await writeFile(tmpPath, JSON.stringify(data, BufferJSON.replacer), { mode: 0o600 })
 			if (recoveredFromBackup && filePath === credsPath) {
-				recoveredFromBackup = false
+				// Clear the flag only after the promotion succeeds. If the
+				// rename fails, the next save must still skip rotation, or
+				// it would overwrite the sole good backup with the corrupt
+				// primary.
 				await rename(tmpPath, filePath)
+				recoveredFromBackup = false
 				return
 			}
 			try {

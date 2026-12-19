@@ -121,7 +121,8 @@ export const verifyInstallMatchesTarball = (tarballPath: string, packageDir: str
 			execFileSync('tar', ['-xzf', tarballPath, '-C', scratch], { stdio: 'pipe' })
 		} catch (error) {
 			throw new Error(
-				`failed to extract ${tarballPath} with the system tar for install verification: ${error instanceof Error ? error.message : String(error)}`, { cause: error }
+				`failed to extract ${tarballPath} with the system tar for install verification: ${error instanceof Error ? error.message : String(error)}`,
+				{ cause: error }
 			)
 		}
 		const extractedDir = join(scratch, 'package')
@@ -197,6 +198,14 @@ export interface VersionMatrixEntry {
 	integrity: string
 	shasum: string
 	tarballVerified: boolean
+	/**
+	 * Whether this entry is complete evidence: tarball verified against the
+	 * pinned hashes and install tree, nothing truncated, no compiler
+	 * diagnostics, and non-zero event evidence. Version differences in the
+	 * category counts do not affect this flag. A complete entry is still
+	 * only declaration evidence, not runtime parity.
+	 */
+	evidenceComplete: boolean
 	declarationEntry: string
 	categories: CompatibilityReport['summary']['categories']
 	truncated: boolean
@@ -209,8 +218,19 @@ export interface VersionMatrixEntry {
 export interface VersionMatrixSnapshot {
 	compiler: string
 	localEntry: string
+	/** Field recursion bound for every audit in this snapshot. Evidence past this depth is not collected. */
+	maxDepth: number
 	versions: VersionMatrixEntry[]
 }
+
+/**
+ * Qualification gate for a matrix snapshot. Fails when any entry has
+ * incomplete evidence: an unverified tarball, truncated items, compiler
+ * diagnostics, or zero event evidence. Differences between versions are
+ * inventory findings and never fail this gate by themselves.
+ */
+export const strictMatrixFailed = (snapshot: VersionMatrixSnapshot): boolean =>
+	snapshot.versions.length === 0 || snapshot.versions.some(entry => !entry.evidenceComplete)
 
 /**
  * Strip machine-specific paths so two runs of the same inputs produce byte
@@ -220,7 +240,13 @@ export interface VersionMatrixSnapshot {
 export const normalizeReport = (
 	report: CompatibilityReport,
 	pin: BaileysVersionPin,
-	options: { installPackageDir: string; declarationEntry: string; includeItems: boolean; rootDir?: string }
+	options: {
+		installPackageDir: string
+		declarationEntry: string
+		includeItems: boolean
+		rootDir?: string
+		tarballVerified?: boolean
+	}
 ): VersionMatrixEntry => {
 	const rootDir = resolve(options.rootDir ?? repoRoot)
 	// `locationOf` in the auditor records paths relative to the working
@@ -249,7 +275,12 @@ export const normalizeReport = (
 		commit: pin.commit,
 		integrity: pin.integrity,
 		shasum: pin.shasum,
-		tarballVerified: false,
+		tarballVerified: options.tarballVerified ?? false,
+		evidenceComplete:
+			(options.tarballVerified ?? false) &&
+			!report.truncated &&
+			report.diagnostics.length === 0 &&
+			report.summary.categories.events.total > 0,
 		declarationEntry: `baileys@${pin.version}/${options.declarationEntry.slice(options.installPackageDir.length + 1).replaceAll(sep, '/')}`,
 		categories: report.summary.categories,
 		truncated: report.truncated,
@@ -318,14 +349,15 @@ export const runVersionMatrix = (options: VersionMatrixOptions): VersionMatrixSn
 			installPackageDir: packageDir,
 			declarationEntry,
 			includeItems: options.includeItems ?? false,
-			rootDir: repoRoot
+			rootDir: repoRoot,
+			tarballVerified
 		})
-		entry.tarballVerified = tarballVerified
 		versions.push(entry)
 	}
 	return {
 		compiler: `typescript-compat-auditor@${compilerVersion}`,
 		localEntry: recordedLocalEntry,
+		maxDepth: options.maxDepth ?? 3,
 		versions
 	}
 }
