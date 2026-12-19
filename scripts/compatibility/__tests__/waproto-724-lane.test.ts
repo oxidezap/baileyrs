@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { runLane, validateMetadata } from '../waproto-724-lane.ts'
+import { parseBridge, runLane, validateMetadata } from '../waproto-724-lane.ts'
 import type { WaprotoMetadata } from '../waproto-724-lane.ts'
 
 const fixtureDir = resolve(fileURLToPath(new URL('.', import.meta.url)), '../fixtures/waproto-7.2.4')
@@ -35,6 +35,7 @@ NON_E2EE=2,
 describe('waproto 7.2.4 opt-in lane', () => {
 	it('reports the deliberately missing oneof field and nothing else on the covered set', () => {
 		const report = runLane({ protoText, bridgeText: bridgeFixture, metadata }) as {
+			groupingVerified: boolean
 			messages: Array<{
 				name: string
 				declaration: string
@@ -47,7 +48,7 @@ describe('waproto 7.2.4 opt-in lane', () => {
 			enums: Array<{ name: string; missingInBridge: string[]; valueMismatches: unknown[] }>
 		}
 
-		assert.equal((report as { groupingVerified: boolean }).groupingVerified, false)
+		assert.equal(report.groupingVerified, false)
 		const [embedded, identity, serverEvent, message] = report.messages
 		assert.equal(embedded?.declaration, 'exact')
 		assert.deepEqual(embedded?.missingInBridge, ['embeddedMusic'])
@@ -79,6 +80,20 @@ describe('waproto 7.2.4 opt-in lane', () => {
 			assert.deepEqual(entry.missingInBridge, [])
 			assert.deepEqual(entry.valueMismatches, [])
 		}
+	})
+
+	it('keeps parent namespaces across anonymous braces and implements clauses', () => {
+		const schema = parseBridge(`
+declare namespace proto {
+namespace BizAIMetadataSync {
+type Longish = { low: number; high: number };
+class ServerEvent implements IServerEvent { }
+interface IServerEvent {
+protocolEvent?:(number|null);}
+}
+}
+`)
+		assert.ok(schema.interfaces.has('BizAIMetadataSync.ServerEvent'))
 	})
 
 	it('refuses misaligned metadata instead of comparing against the wrong schema', () => {

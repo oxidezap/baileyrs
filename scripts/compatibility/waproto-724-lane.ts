@@ -135,17 +135,23 @@ const parseBridge = (text: string): BridgeSchema => {
 	const enums = new Map<string, Map<string, number>>()
 	const stack: string[] = []
 	const qualified = (simple: string) =>
-		[...stack.filter(name => name !== 'proto' && name !== '$protobuf'), simple].join('.')
-	const token = /(namespace|interface|enum|class)\s+([A-Za-z0-9_]+)\s*(?:extends[^{]*)?\{|\}/g
+		[...stack.filter(name => name !== '' && name !== 'proto' && name !== '$protobuf'), simple].join('.')
+	// Every brace counts: anonymous blocks (type literals, class bodies)
+	// push a placeholder so their closing brace cannot pop a namespace.
+	const token = /(?:(namespace|interface|enum|class)\s+([A-Za-z0-9_]+)\s*(?:(?:extends|implements)[^{]*)?\{)|(\{)|(\})/g
 	let match: RegExpExecArray | null
 	while ((match = token.exec(text)) !== null) {
-		if (match[0] === '}') {
+		if (match[3] === '{') {
+			stack.push('')
+			continue
+		}
+		if (match[4] === '}') {
 			stack.pop()
 			continue
 		}
 		const kind = match[1]!
 		if (kind === 'interface' && !/^I[A-Z]/.test(match[2]!)) {
-			stack.push(match[2]!)
+			stack.push('')
 			continue
 		}
 		const name = kind === 'interface' ? match[2]!.slice(1) : match[2]!
@@ -170,7 +176,7 @@ const parseBridge = (text: string): BridgeSchema => {
 			const key = qualified(name)
 			if (!enums.has(key)) enums.set(key, values)
 		}
-		stack.push(name)
+		stack.push(kind === 'namespace' ? name : '')
 	}
 	return { interfaces, enums }
 }
