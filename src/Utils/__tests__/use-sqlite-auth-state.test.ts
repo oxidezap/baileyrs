@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { assertStoreCallbacks } from '../atomic-store.ts'
+import { useSqliteAuthState, type NodeSqliteDatabase } from '../use-sqlite-auth-state.ts'
+
+const enc = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value))
+const parse = (value: Uint8Array | null): unknown => (value ? JSON.parse(new TextDecoder().decode(value)) : null)
+
+const withDbPath = async (work: (dbPath: string) => Promise<void>): Promise<void> => {
+	const folder = await mkdtemp(join(tmpdir(), 'baileyrs-sqlite-auth-'))
+	try {
+		await work(join(folder, 'auth.db'))
+	} finally {
+		await rm(folder, { recursive: true, force: true })
+	}
+}
+
+const tablesOf = (dbPath: string): string[] => {
+	const db = new DatabaseSync(dbPath, { readOnly: true })
+	try {
+		return db
+			.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+			.all()
+			.map(row => String((row as { name: unknown }).name))
+	} finally {
+		db.close()
+	}
+}
+
+/** Fault-injecting node:sqlite-shaped handle backed by a real in-memory database. */
+const faultyDatabase = () => {
+	const real = new DatabaseSync(':memory:')
+	const state = { armed: false, closeFailures: 0, closeCalls: 0 }
+	const database: NodeSqliteDatabase = {
+		get isTransaction() {
+			return real.isTransaction
+		},
+		exec: (sql: string) => {
+			real.exec(sql)
+		},
+		prepare: (sql: string) => {
+			const stmt = real.prepare(sql)
+			return {
+				get: (...params: unknown[]) => (stmt.get as (...args: unknown[]) => unknown)(...params),
+				run: (...params: unknown[]) => {
+					if (state.armed && sql.includes('INSERT INTO baileyrs_auth_kv')) {
+						state.armed = false
+						throw new Error('forced write failure')
+					}
+					return (stmt.run as (...args: unknown[]) => unknown)(...params)
+				},
+				iterate: (...params: unknown[]) => (stmt.iterate as (...args: unknown[]) => Iterator<unknown>)(...params)
+			}
+		},
+		close: () => {
+			state.closeCalls++
+			if (state.closeFailures > 0) {
+				state.closeFailures--
+				throw new Error('forced close failure')
+			}
+			real.close()
+		}
+	}
+	return { database, state, real }
+}
+
+test('creates a new store with the bridge callbacks, projection, and stats round-trip', () =>
+	withDbPath(async dbPath => {
+		const auth = await useSqliteAuthState({ dbPath })
+		try {
+			assertStoreCallbacks(auth.state.store)
+			assert.equal(auth.state.creds.registered, false)
+			assert.deepEqual(await auth.state.keys.get('session', ['15550000001.0']), {})
+			await auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+			await auth.state.store!.setMany!('session', [
+				['synthetic-a', enc([1])],
+				['synthetic-b', enc([2])]
+			])
+			assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
+			assert.equal((await auth.state.store!.getMany!('session', ['synthetic-a', 'missing'])).length, 1)
+			assert.equal((await auth.state.store!.listKeys!('session')).length, 2)
+			// saveCreds is a documented no-op for this backend; it must not
+			// invent a device row in the byte store.
+			await auth.saveCreds()
+			assert.equal(await auth.state.store!.get('session', 'synthetic-missing'), null)
+		} finally {
+			auth.close()
+		}
+	}))
+
+test('reopen after close resumes persisted rows', () =>
+	withDbPath(async dbPath => {
+		const first = await useSqliteAuthState({ dbPath })
+		await first.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+		await first.state.store!.commitPatch('regular', enc({ version: 1 }), [], [['regular:mac', enc([7])]], true)
+		first.close()
+		first.close()
+		await assert.rejects(first.state.store!.get('device', 'synthetic-device'), /closed/)
+		const second = await useSqliteAuthState({ dbPath })
+		try {
+			assert.deepEqual(parse(await second.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
+			assert.deepEqual(parse(await second.state.store!.get('sync_version', 'regular')), { version: 1 })
+			assert.equal((await second.state.store!.listKeys!('mutation_mac')).length, 1)
+		} finally {
+			second.close()
+		}
+	}))
+
+test('a failure inside a patch rolls the whole patch back', async () => {
+	const { database, state, real } = faultyDatabase()
+	const auth = await useSqliteAuthState({ database })
+	try {
+		await auth.state.store!.commitPatch('regular', enc({ version: 1 }), [], [['regular:mac', enc([1])]], true)
+		state.armed = true
+		await assert.rejects(
+			auth.state.store!.commitPatch('regular', enc({ version: 2 }), [], [['regular:bad', enc([2])]], true),
+			/forced write failure/
+		)
+		assert.deepEqual(parse(await auth.state.store!.get('sync_version', 'regular')), { version: 1 })
+		assert.equal(await auth.state.store!.get('mutation_mac', 'regular:bad'), null)
+		assert.deepEqual(parse(await auth.state.store!.get('mutation_mac', 'regular:mac')), [1])
+		// The store stays usable after the rollback.
+		await auth.state.store!.commitPatch('regular', enc({ version: 3 }), [], [['regular:mac', enc([3])]], true)
+		assert.deepEqual(parse(await auth.state.store!.get('sync_version', 'regular')), { version: 3 })
+	} finally {
+		assert.equal(real.isTransaction, false)
+		auth.close()
+	}
+})
+
+test('a failed close propagates, keeps the store usable, and can be retried', async () => {
+	const { database, state } = faultyDatabase()
+	const auth = await useSqliteAuthState({ database })
+	await auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+	state.closeFailures = 1
+	assert.throws(() => auth.close(), /forced close failure/)
+	assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
+	const callsBeforeRetry = state.closeCalls
+	auth.close()
+	assert.equal(state.closeCalls, callsBeforeRetry + 1)
+	auth.close()
+	assert.equal(state.closeCalls, callsBeforeRetry + 1)
+	await assert.rejects(auth.state.store!.get('device', 'synthetic-device'), /closed/)
+})
+
+test('rejects an upstream Baileys SQLite database without modifying it', () =>
+	withDbPath(async dbPath => {
+		const raw = new DatabaseSync(dbPath)
+		raw.exec('CREATE TABLE creds (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+		raw.exec(
+			'CREATE TABLE signal_keys (type TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (type, id))'
+		)
+		raw.prepare('INSERT INTO creds (key, value) VALUES (?, ?)').run('__creds__', 'synthetic')
+		raw.close()
+		const before = tablesOf(dbPath)
+		await assert.rejects(
+			useSqliteAuthState({ dbPath }),
+			/upstream Baileys SQLite format.*Stop all writers.*new `dbPath`/s
+		)
+		assert.deepEqual(tablesOf(dbPath), before)
+	}))
+
+test('rejects a caller-supplied upstream database without closing the caller handle', async () => {
+	const raw = new DatabaseSync(':memory:')
+	raw.exec(
+		'CREATE TABLE signal_keys (type TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (type, id))'
+	)
+	await assert.rejects(useSqliteAuthState({ database: raw as unknown as NodeSqliteDatabase }), /upstream Baileys/)
+	const row = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").get() as { name: string }
+	assert.equal(row.name, 'signal_keys')
+	raw.close()
+})
+
+test('rejects unknown foreign tables and unknown drivers before creating a file', () =>
+	withDbPath(async dbPath => {
+		const raw = new DatabaseSync(dbPath)
+		raw.exec('CREATE TABLE other_tool (id TEXT PRIMARY KEY)')
+		raw.close()
+		await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
+		const missingPath = `${dbPath}.missing`
+		await assert.rejects(
+			useSqliteAuthState({ dbPath: missingPath, driver: 'bogus' as never }),
+			/Unknown `useSqliteAuthState` driver/
+		)
+		assert.equal(existsSync(missingPath), false)
+	}))
+
+test('prefix listing and deletion treat %, _, backslash, and quotes literally', () =>
+	withDbPath(async dbPath => {
+		const auth = await useSqliteAuthState({ dbPath })
+		try {
+			const store = auth.state.store!
+			for (const key of ['a%b', 'a%_', 'a_b', 'a\\b', "a'b", 'abc']) {
+				await store.set('synthetic', key, enc(key.length))
+			}
+			assert.deepEqual(await store.listKeys!('synthetic', 'a%'), ['a%_', 'a%b'])
+			assert.deepEqual(await store.listKeys!('synthetic', 'a_'), ['a_b'])
+			assert.deepEqual(await store.listKeys!('synthetic', "a'"), ["a'b"])
+			assert.equal(await store.deletePrefix!('synthetic', 'a_'), 1)
+			assert.equal(await store.get('synthetic', 'a_b'), null)
+			assert.notEqual(await store.get('synthetic', 'abc'), null)
+			assert.equal(await store.deletePrefix!('synthetic', 'a%'), 2)
+			assert.equal((await store.listKeys!('synthetic')).length, 3)
+		} finally {
+			auth.close()
+		}
+	}))
+
+test('concurrent patches on two handles of the same file lose no collections', () =>
+	withDbPath(async dbPath => {
+		const first = await useSqliteAuthState({ dbPath })
+		const second = await useSqliteAuthState({ dbPath })
+		try {
+			await Promise.all(
+				Array.from({ length: 10 }, (_, index) => {
+					const store = index % 2 === 0 ? first.state.store! : second.state.store!
+					return store.commitPatch(
+						`collection${index}`,
+						enc({ index }),
+						[],
+						[[`collection${index}:mac`, enc([index])]],
+						false
+					)
+				})
+			)
+			assert.equal((await first.state.store!.listKeys!('sync_version')).length, 10)
+			assert.equal((await second.state.store!.listKeys!('mutation_mac')).length, 10)
+		} finally {
+			first.close()
+			second.close()
+		}
+		const reopened = await useSqliteAuthState({ dbPath })
+		try {
+			assert.equal((await reopened.state.store!.listKeys!('sync_version')).length, 10)
+		} finally {
+			reopened.close()
+		}
+	}))
+
+test('explicit better-sqlite3 driver names the built-in alternative when unavailable', () =>
+	withDbPath(async dbPath => {
+		let installed = true
+		try {
+			await import(String('better-sqlite3'))
+		} catch {
+			installed = false
+		}
+		if (installed) return
+		await assert.rejects(
+			useSqliteAuthState({ dbPath, driver: 'better-sqlite3' }),
+			/better-sqlite3.*install.*node:sqlite/s
+		)
+	}))

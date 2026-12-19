@@ -95,6 +95,8 @@ sock.ev.on('creds.update', saveCreds)
 
 The transactional snapshot becomes authoritative. Keep the old per-key files as backups. Existing native stores also need `{ migrate: true }` on their first transactional upgrade. Omit it on later opens. Use `useMultiFileAuthState` for native binary storage.
 
+For a new single-file store, `useSqliteAuthState({ dbPath })` creates a Baileyrs-format SQLite database and returns `{ state, saveCreds, close }`. It uses Node's built-in `node:sqlite` when available, or `better-sqlite3` if you install that optional peer. It rejects an upstream Baileys SQLite database (`creds`/`signal_keys` tables) explicitly instead of migrating it in place; verified migration is a separate step, so stop writers and use a new `dbPath`.
+
 Custom upstream `{ creds, keys }` stores need `keys.bridgeTransaction` with backend-wide isolation and durable commits, plus `listKeys(type, prefix)` on the transaction view. Enumeration must include historical `bridge-mutation-mac` rows missing from the index. Keep saving `creds.update`.
 
 Before rollback, stop all writers and back up the directory. Run `prepareLegacyAuthRollback(folder, { offline: true })` for JSON or `prepareNativeAuthRollback(folder, { offline: true })` for native storage. Open the older adapter only after the export succeeds. If it fails, leave the old files closed until you can finish the export. Sessions imported with pending out-of-order gaps can need a fresh Signal handshake after rollback. Engines older than 0.2.8 cannot read seed-only skipped-key records. Preserve native-only rows during a downgrade.
