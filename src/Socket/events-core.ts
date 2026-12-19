@@ -1030,23 +1030,7 @@ const DISPATCHERS: DispatcherMap = {
 
 	// ── Raw passthrough ──
 	dirtyState: (evt, { callbacks }) => callbacks?.onDirtyState?.(evt),
-	rawNode: (evt, { ctx }) => {
-		const handler = ctx.callStanzaHandler
-		if (handler && evt.node.tag === 'call') {
-			const from = evt.node.attrs?.from
-			if (!from || !ctx.fullConfig.shouldIgnoreJid?.(from)) {
-				try {
-					const decision = handler(evt.node)
-					if (decision instanceof Promise) {
-						decision.catch(error => ctx.logger.error({ err: error }, 'call stanza handler failed'))
-					}
-				} catch (error) {
-					ctx.logger.error({ err: error }, 'call stanza handler failed')
-				}
-			}
-		}
-		emitCBEvents(ctx, evt.node)
-	},
+	rawNode: (evt, { ctx }) => emitCBEvents(ctx, evt.node),
 	notification: (evt, { ctx }) =>
 		ctx.logger.trace({ tag: evt.tag, attrs: evt.attrs }, 'bridge generic notification (no Baileys mapping)'),
 	mexNotification: (evt, { ctx }) => {

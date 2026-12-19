@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'events'
-import type { CallStanzaHandler, Contact, SocketConfig } from '../Types/index.ts'
+import type { Contact, SocketConfig } from '../Types/index.ts'
 import type { makeEventBuffer } from '../Utils/event-buffer.ts'
 import type { ILogger } from '../Utils/logger.ts'
 import type { ClientOperations } from './client-operations.ts'
@@ -22,8 +22,6 @@ export interface SocketContext extends ClientOperations {
 	 * as `onUnexpectedError`, so the two are one reporter rather than two.
 	 */
 	reportUnexpectedError: (err: unknown, msg: string) => void
-	/** Registered `<call>` stanza observer, set through `sock.setCallStanzaHandler`. */
-	callStanzaHandler?: CallStanzaHandler
 }
 
 /** Convert a bridge Jid struct to a string */

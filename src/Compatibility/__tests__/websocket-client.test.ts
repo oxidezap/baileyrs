@@ -66,34 +66,6 @@ describe('native WebSocket compatibility facade', () => {
 		assert.equal(socket.readyState, 3)
 	})
 
-	it('a registered call stanza handler keeps raw forwarding enabled on its own', () => {
-		const rawForwardingCalls: boolean[] = []
-		const client = { setRawNodeForwarding: (enabled: boolean) => rawForwardingCalls.push(enabled) }
-		const ws = new WebSocketClient(
-			'wss://web.whatsapp.com/ws/chat',
-			{} as SocketConfig,
-			() => client as unknown as WasmWhatsAppClient
-		)
-
-		assert.equal(ws.hasRawNodeListeners, false)
-		ws.setCallStanzaHandlerRegistered(true)
-		assert.equal(ws.hasRawNodeListeners, true)
-		assert.deepEqual(rawForwardingCalls, [true])
-
-		// Registering again does not re-toggle.
-		ws.setCallStanzaHandlerRegistered(true)
-		assert.deepEqual(rawForwardingCalls, [true])
-
-		// An unrelated raw listener keeps forwarding on after the handler clears.
-		const callback = () => undefined
-		ws.on('CB:call', callback)
-		ws.setCallStanzaHandlerRegistered(false)
-		assert.deepEqual(rawForwardingCalls, [true])
-
-		ws.off('CB:call', callback)
-		assert.deepEqual(rawForwardingCalls, [true, false])
-	})
-
 	it('tracks every EventEmitter subscription API without duplicate toggles', () => {
 		const rawForwardingCalls: boolean[] = []
 		const client = {
