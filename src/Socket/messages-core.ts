@@ -21,8 +21,16 @@ import { generateWAMessage, getContentType, normalizeMessageContent } from '../U
 import { jidNormalizedUser } from '../WABinary/index.ts'
 import {
 	assertSchedulableTimestamp,
+	forgetScheduledMessage,
 	getUnschedulableContentReason,
-	getUnschedulableReason
+	getUnschedulableReason,
+	parseScheduledMessageResult,
+	parseScheduledUnscheduleResult,
+	pendingScheduledMessageCacheKey,
+	rememberScheduledMessage,
+	resolveScheduledMessageCache,
+	sentScheduledMessageCacheKey,
+	type PendingScheduledMessage
 } from '../Compatibility/scheduled-messages.ts'
 import type { SocketContext } from './types.ts'
 
@@ -86,8 +94,9 @@ export const makeMessageMethodsCore = (
 					userJid,
 					waClient: client
 				}
+				let scheduledSeconds: number | undefined
 				if (options?.scheduledTimestamp !== undefined) {
-					assertSchedulableTimestamp(jid, options.scheduledTimestamp, options)
+					scheduledSeconds = assertSchedulableTimestamp(jid, options.scheduledTimestamp, options)
 					// Refuse unschedulable content before generation reads or
 					// uploads any media.
 					const contentReason = getUnschedulableContentReason(content)
@@ -111,15 +120,30 @@ export const makeMessageMethodsCore = (
 					if (reason) {
 						throw new Boom(`This message cannot be scheduled: ${reason}`, { statusCode: 400 })
 					}
-					// The native scheduled send lives in the Rust core. The
-					// bridge wasm surface does not expose its prepare,
-					// publish, or unschedule operations yet, so there is no
-					// honest send path to translate to. Refusing here beats
-					// building a second envelope protocol in the adapter.
-					throw new Boom(
-						'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
-						{ statusCode: 501 }
+					const innerBytes = encode('Message', fullMsg.message as Record<string, unknown>)
+					const scheduled = parseScheduledMessageResult(
+						await client.scheduleMessage(jid, innerBytes, scheduledSeconds!)
 					)
+					if (scheduled.acknowledgement === 'rejected') {
+						throw new Boom('scheduled message was rejected by the server', { statusCode: 502 })
+					}
+					await rememberScheduledMessage(
+						resolveScheduledMessageCache(ctx.fullConfig, ctx),
+						{ remoteJid: jid, id: scheduled.messageId, participant: fullMsg.key.participant ?? undefined },
+						scheduled,
+						ctx.logger
+					)
+					fullMsg.key.id = scheduled.messageId
+					if (scheduled.envelope.length > 0) {
+						fullMsg.message = WAProto.Message.decode(scheduled.envelope)
+					}
+					if (ctx.fullConfig.emitOwnEvents !== false) {
+						ctx.ev.emit('messages.upsert', {
+							messages: [fullMsg],
+							type: 'append'
+						} as BaileysEventMap['messages.upsert'])
+					}
+					return fullMsg
 				}
 
 				if (contentType === 'protocolMessage') {
@@ -332,12 +356,39 @@ export const makeMessageMethodsCore = (
 		 * cancel path to translate to.
 		 */
 		unscheduleMessage: async (jid: string, key: WAMessageKey): Promise<void> => {
-			void jid
-			void key
-			throw new Boom(
-				'unscheduling is not available yet: the bridge does not expose the scheduled unschedule operation',
-				{ statusCode: 501 }
+			if (!key.id) {
+				throw new Boom('The scheduled message key needs an id', { statusCode: 400 })
+			}
+			const cache = resolveScheduledMessageCache(ctx.fullConfig, ctx)
+			const revealKeyId = (await cache.get(sentScheduledMessageCacheKey(jid, key.id))) as string | undefined
+			if (!revealKeyId) {
+				throw new Boom('No scheduled message from this socket has this key', { statusCode: 404 })
+			}
+			const pending = (await cache.get(pendingScheduledMessageCacheKey(revealKeyId))) as
+				| PendingScheduledMessage
+				| undefined
+			if (!pending) {
+				await cache.del(sentScheduledMessageCacheKey(jid, key.id))
+				throw new Boom('This scheduled message was already posted or unscheduled', { statusCode: 404 })
+			}
+			const target: WAMessageKey = {
+				remoteJid: jid,
+				fromMe: true,
+				id: key.id,
+				...(key.participant ? { participant: key.participant } : {})
+			}
+			const result = parseScheduledUnscheduleResult(
+				await ctx.withClient(client => client.unscheduleMessage(jid, key.id!, revealKeyId, key.participant))
 			)
+			if (result.acknowledgement !== 'accepted') {
+				throw new Boom(`scheduled message could not be unscheduled: ${result.acknowledgement}`, {
+					statusCode: 502
+				})
+			}
+			await forgetScheduledMessage(cache, revealKeyId, { remoteJid: jid, id: key.id })
+			ctx.ev.emit('messages.update', [
+				{ key: target, update: { message: null, messageStubType: WAProto.WebMessageInfo.StubType.REVOKE } }
+			])
 		},
 
 		readMessages: async (keys: WAMessageKey[]) => {

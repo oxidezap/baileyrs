@@ -1,6 +1,6 @@
 import { Boom } from '../Utils/boom.ts'
 import { normalizeMessageContent } from '../Media/content.ts'
-import type { AnyMessageContent, WAMessageContent } from '../Types/index.ts'
+import type { AnyMessageContent, CacheStore, WAMessageContent } from '../Types/index.ts'
 import { isJidBot, isJidGroup, isLidUser, isPnUser } from '../WABinary/jid-utils.ts'
 import { unixTimestampSeconds } from '../Runtime/bytes.ts'
 
@@ -117,4 +117,135 @@ export const getUnschedulableContentReason = (content: AnyMessageContent): strin
 		return record.ptv ? 'only text, one image or one video can be scheduled' : undefined
 	}
 	return 'only text, one image or one video can be scheduled'
+}
+
+/** Result the bridge returns for a scheduled send. Envelope is the sealed proto the core published. */
+export interface ScheduledMessageResult {
+	messageId: string
+	revealKeyId: string
+	revealKey: Uint8Array
+	scheduledAt: number
+	acknowledgement: string
+	envelope: Uint8Array
+}
+
+export interface ScheduledUnscheduleResult {
+	messageId: string
+	acknowledgement: string
+}
+
+const malformedScheduledResult = (what: string): Boom =>
+	new Boom(`bridge returned a malformed ${what} result`, { statusCode: 502 })
+
+const asRecord = (value: unknown, what: string): Record<string, unknown> => {
+	if (typeof value !== 'object' || value === null) throw malformedScheduledResult(what)
+	return value as Record<string, unknown>
+}
+
+const asStringField = (record: Record<string, unknown>, field: string, what: string): string => {
+	const value = record[field]
+	if (typeof value !== 'string' || !value) throw malformedScheduledResult(what)
+	return value
+}
+
+const asBytesField = (record: Record<string, unknown>, field: string, what: string): Uint8Array => {
+	const value = record[field]
+	if (!(value instanceof Uint8Array)) throw malformedScheduledResult(what)
+	return value
+}
+
+/** Validate the bridge scheduled-send result at the boundary before trusting its fields. */
+export const parseScheduledMessageResult = (value: unknown): ScheduledMessageResult => {
+	const record = asRecord(value, 'scheduled message')
+	const scheduledAt = record.scheduledAt
+	if (typeof scheduledAt !== 'number' || !Number.isSafeInteger(scheduledAt) || scheduledAt <= 0) {
+		throw malformedScheduledResult('scheduled message')
+	}
+	return {
+		messageId: asStringField(record, 'messageId', 'scheduled message'),
+		revealKeyId: asStringField(record, 'revealKeyId', 'scheduled message'),
+		revealKey: asBytesField(record, 'revealKey', 'scheduled message'),
+		scheduledAt,
+		acknowledgement: asStringField(record, 'acknowledgement', 'scheduled message'),
+		envelope: asBytesField(record, 'envelope', 'scheduled message')
+	}
+}
+
+/** Validate the bridge unschedule result at the boundary before trusting its fields. */
+export const parseScheduledUnscheduleResult = (value: unknown): ScheduledUnscheduleResult => {
+	const record = asRecord(value, 'scheduled unschedule')
+	return {
+		messageId: asStringField(record, 'messageId', 'scheduled unschedule'),
+		acknowledgement: asStringField(record, 'acknowledgement', 'scheduled unschedule')
+	}
+}
+
+export const pendingScheduledMessageCacheKey = (revealKeyId: string): string => `pending:${revealKeyId}`
+
+/** Maps the ID of a scheduled message you sent to its reveal key ID */
+export const sentScheduledMessageCacheKey = (chatJid: string, messageId: string): string =>
+	`sent:${jidNormalizedUser(chatJid)}:${messageId}`
+
+export interface PendingScheduledMessage {
+	key: { remoteJid: string; id: string; participant?: string }
+	revealKeyId: string
+	revealKey: Uint8Array
+	scheduledAt: number
+}
+
+const memoryCaches = new WeakMap<object, CacheStore>()
+
+/** The per-socket scheduled message cache: the configured store, or a memory one owned by this socket context. */
+export const resolveScheduledMessageCache = (
+	config: { scheduledMessageCache?: CacheStore },
+	owner: object
+): CacheStore => {
+	if (config.scheduledMessageCache) return config.scheduledMessageCache
+	let cache = memoryCaches.get(owner)
+	if (!cache) {
+		const store = new Map<string, unknown>()
+		cache = {
+			get: <T>(key: string) => store.get(key) as T | undefined,
+			set: (key: string, value: unknown) => {
+				store.set(key, value)
+			},
+			del: (key: string) => {
+				store.delete(key)
+			},
+			flushAll: () => store.clear()
+		}
+		memoryCaches.set(owner, cache)
+	}
+	return cache
+}
+
+/** Keeps a scheduled message you sent, so it can be unscheduled before it posts. */
+export const rememberScheduledMessage = async (
+	cache: CacheStore,
+	messageKey: { remoteJid: string; id: string; participant?: string },
+	result: ScheduledMessageResult,
+	logger?: { warn: (obj: unknown, msg: string) => void }
+): Promise<void> => {
+	const pending: PendingScheduledMessage = {
+		key: { remoteJid: messageKey.remoteJid, id: messageKey.id, participant: messageKey.participant },
+		revealKeyId: result.revealKeyId,
+		revealKey: result.revealKey,
+		scheduledAt: result.scheduledAt
+	}
+	try {
+		await cache.set(pendingScheduledMessageCacheKey(result.revealKeyId), pending)
+		await cache.set(sentScheduledMessageCacheKey(messageKey.remoteJid, messageKey.id), result.revealKeyId)
+	} catch (error) {
+		logger?.warn({ error, key: messageKey }, 'scheduled message could not be stored')
+	}
+}
+
+/** Drops both cache records for a posted, revealed, or unscheduled message. */
+export const forgetScheduledMessage = async (
+	cache: CacheStore,
+	revealKeyId: string,
+	messageKey?: { remoteJid: string; id: string }
+): Promise<void> => {
+	await cache.del(pendingScheduledMessageCacheKey(revealKeyId))
+	if (messageKey) await cache.del(sentScheduledMessageCacheKey(messageKey.remoteJid, messageKey.id))
 }
