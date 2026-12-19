@@ -5,8 +5,10 @@
  * It parses the vendored v7.2.4 schema inputs (WAProto.proto plus
  * metadata.json, tied to the packaged protococktail bytes by the fixture
  * test) and compares a small representative set against a bridge
- * `proto-types.d.ts`, so schema coverage is measured on fields, oneofs,
- * enums, and types rather than declaration counts alone. Run:
+ * `proto-types.d.ts` on field presence, qualified declaration identity,
+ * normalized types, oneof membership, and enum values. Organization
+ * differences between the proto source and the bridge schema are reported,
+ * never silently accepted through short-name matching. Run:
  *
  *   node scripts/compatibility/waproto-724-lane.ts --bridge-types <proto-types.d.ts>
  */
@@ -110,9 +112,9 @@ const parseProto = (text: string): ProtoSchema => {
 }
 
 interface BridgeSchema {
-	// Simple interface name to fields. Nested bridge interfaces live in
-	// parent namespaces under their simple name, so qualified lookups go
-	// through the simple name and duplicates are reported as ambiguity.
+	// Qualified declaration path (root `proto` namespace stripped) to
+	// fields. A declaration under the wrong parent is a different key,
+	// so short-name collisions across namespaces cannot pass silently.
 	interfaces: Map<string, Map<string, string>>
 	enums: Map<string, Map<string, number>>
 }
@@ -129,64 +131,150 @@ const balancedBody = (text: string, openIndex: number): string => {
 const parseBridge = (text: string): BridgeSchema => {
 	const interfaces = new Map<string, Map<string, string>>()
 	const enums = new Map<string, Map<string, number>>()
-	for (const match of text.matchAll(/interface I([A-Za-z0-9_]+)\s*\{/g)) {
-		const body = balancedBody(text, match.index! + match[0].length - 1)
-		const fields = new Map<string, string>()
-		for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:\(([^()]*(?:\([^()]*\))?[^()]*)\);/g)) {
-			fields.set(field[1]!, field[2]!.trim())
-		}
-		for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:([A-Za-z0-9_$.[\]|]+);/g)) {
-			if (!fields.has(field[1]!)) fields.set(field[1]!, field[2]!.trim())
-		}
-		const name = match[1]!
-		if (interfaces.has(name)) {
-			// Duplicate simple names across namespaces make the lookup
-			// unsafe; keep the first and let the report flag the collision
-			// through the field diff instead of guessing.
+	const stack: string[] = []
+	const qualified = (simple: string) =>
+		[...stack.filter(name => name !== 'proto' && name !== '$protobuf'), simple].join('.')
+	const token = /(namespace|interface|enum|class)\s+([A-Za-z0-9_]+)\s*(?:extends[^{]*)?\{|\}/g
+	let match: RegExpExecArray | null
+	while ((match = token.exec(text)) !== null) {
+		if (match[0] === '}') {
+			stack.pop()
 			continue
 		}
-		interfaces.set(name, fields)
-	}
-	for (const match of text.matchAll(/enum ([A-Za-z0-9_]+)\s*\{/g)) {
-		const body = balancedBody(text, match.index! + match[0].length - 1)
-		const values = new Map<string, number>()
-		for (const value of body.matchAll(/([A-Za-z0-9_]+)\s*=\s*(-?\d+)/g)) {
-			values.set(value[1]!, Number(value[2]))
+		const kind = match[1]!
+		if (kind === 'interface' && !/^I[A-Z]/.test(match[2]!)) {
+			stack.push(match[2]!)
+			continue
 		}
-		enums.set(match[1]!, values)
+		const name = kind === 'interface' ? match[2]!.slice(1) : match[2]!
+		const openIndex = match.index + match[0].length - 1
+		if (kind === 'interface') {
+			const body = balancedBody(text, openIndex)
+			const fields = new Map<string, string>()
+			for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:\(([^()]*(?:\([^()]*\))?[^()]*)\);/g)) {
+				fields.set(field[1]!, field[2]!.trim())
+			}
+			for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:([A-Za-z0-9_$.[\]|]+);/g)) {
+				if (!fields.has(field[1]!)) fields.set(field[1]!, field[2]!.trim())
+			}
+			const key = qualified(name)
+			if (!interfaces.has(key)) interfaces.set(key, fields)
+		} else if (kind === 'enum') {
+			const body = balancedBody(text, openIndex)
+			const values = new Map<string, number>()
+			for (const value of body.matchAll(/([A-Za-z0-9_]+)\s*=\s*(-?\d+)/g)) {
+				values.set(value[1]!, Number(value[2]))
+			}
+			const key = qualified(name)
+			if (!enums.has(key)) enums.set(key, values)
+		}
+		stack.push(name)
 	}
 	return { interfaces, enums }
 }
+
+const stripInterfacePrefix = (path: string): string =>
+	path
+		.split('.')
+		.map((segment, index, parts) =>
+			index === parts.length - 1 && /^I[A-Z]/.test(segment) ? segment.slice(1) : segment
+		)
+		.join('.')
 
 const normalizeBridgeType = (type: string): string => {
 	let unwrapped = type.trim()
 	if (unwrapped.startsWith('(') && unwrapped.endsWith(')')) unwrapped = unwrapped.slice(1, -1)
 	if (unwrapped.endsWith('|null')) unwrapped = unwrapped.slice(0, -5)
-	return unwrapped.replace(/^proto\./, '').replace(/\.I([A-Z])/, '.$1')
+	return stripInterfacePrefix(unwrapped.replace(/^proto\./, ''))
+}
+
+/** Resolve a proto field type through proto scoping: nested in the owner first, then top-level. */
+const resolveProtoType = (proto: ProtoSchema, owner: string, type: string): string => {
+	const nested = `${owner}.${type}`
+	if (proto.messages.has(nested) || proto.enums.has(nested)) return nested
+	const ownerParts = owner.split('.')
+	for (let length = ownerParts.length - 1; length > 0; length--) {
+		const candidate = `${ownerParts.slice(0, length).join('.')}.${type}`
+		if (proto.messages.has(candidate) || proto.enums.has(candidate)) return candidate
+	}
+	return type
+}
+
+const expectedBridgeType = (proto: ProtoSchema, owner: string, field: ProtoField): string => {
+	if (field.type === 'uint64' || field.type === 'int64' || field.type === 'fixed64' || field.type === 'sfixed64')
+		return 'Long'
+	if (
+		field.type === 'uint32' ||
+		field.type === 'int32' ||
+		field.type === 'fixed32' ||
+		field.type === 'sfixed32' ||
+		field.type === 'float' ||
+		field.type === 'double'
+	) {
+		return 'number'
+	}
+	const primitives = ['string', 'bool', 'bytes', 'double', 'float']
+	if (primitives.includes(field.type)) return field.type === 'bytes' ? 'Uint8Array' : field.type
+	return resolveProtoType(proto, owner, field.type)
+}
+
+interface OneofGroupReport {
+	oneof: string
+	fields: string[]
+	presentInBridge: string[]
+	missingInBridge: string[]
 }
 
 interface MessageDelta {
 	name: string
+	declaration: 'exact' | 'organization-mismatch' | 'missing'
+	bridgePath?: string
 	missingInBridge: string[]
 	extraInBridge: string[]
 	typeMismatches: Array<{ field: string; proto: string; bridge: string }>
-	oneofFieldsMissingInBridge: string[]
+	oneofGroups: OneofGroupReport[]
+}
+
+const findBridgeDeclaration = (
+	bridge: BridgeSchema,
+	protoName: string
+): { key: string; fields: Map<string, string>; exact: boolean } | undefined => {
+	const exactFields = bridge.interfaces.get(protoName)
+	if (exactFields) return { key: protoName, fields: exactFields, exact: true }
+	const leaf = protoName.slice(protoName.lastIndexOf('.') + 1)
+	for (const [key, fields] of bridge.interfaces) {
+		if (key.slice(key.lastIndexOf('.') + 1) === leaf) return { key, fields, exact: false }
+	}
+	return undefined
 }
 
 const compareMessages = (proto: ProtoSchema, bridge: BridgeSchema, names: readonly string[]): MessageDelta[] =>
 	names.map(name => {
 		const protoFields = proto.messages.get(name) ?? []
-		const simpleName = name.slice(name.lastIndexOf('.') + 1)
-		const bridgeFields = bridge.interfaces.get(simpleName)
-		if (!bridgeFields) {
+		const groups = new Map<string, string[]>()
+		for (const field of protoFields) {
+			if (field.oneof) groups.set(field.oneof, [...(groups.get(field.oneof) ?? []), field.name])
+		}
+		const groupReports = (present: (field: string) => boolean): OneofGroupReport[] =>
+			[...groups.entries()].map(([oneof, fields]) => ({
+				oneof,
+				fields,
+				presentInBridge: fields.filter(present),
+				missingInBridge: fields.filter(field => !present(field))
+			}))
+
+		const found = findBridgeDeclaration(bridge, name)
+		if (!found) {
 			return {
 				name,
+				declaration: 'missing',
 				missingInBridge: protoFields.map(field => field.name),
 				extraInBridge: [],
 				typeMismatches: [],
-				oneofFieldsMissingInBridge: protoFields.filter(field => field.oneof).map(field => field.name)
+				oneofGroups: groupReports(() => false)
 			}
 		}
+		const bridgeFields = found.fields
 		const missingInBridge: string[] = []
 		const typeMismatches: MessageDelta['typeMismatches'] = []
 		for (const field of protoFields) {
@@ -196,47 +284,45 @@ const compareMessages = (proto: ProtoSchema, bridge: BridgeSchema, names: readon
 				continue
 			}
 			const normalized = normalizeBridgeType(bridgeType)
-			const expected =
-				field.type === 'uint64' || field.type === 'int64' || field.type === 'fixed64' || field.type === 'sfixed64'
-					? 'Long'
-					: field.type === 'uint32' ||
-						  field.type === 'int32' ||
-						  field.type === 'fixed32' ||
-						  field.type === 'sfixed32' ||
-						  field.type === 'float' ||
-						  field.type === 'double'
-						? 'number'
-						: field.type
-			// Bridge references keep the interface `I` prefix and qualify
-			// nested message types by their parent, where the proto
-			// source resolves the same type by its simple name.
-			const leaf = (value: string) => value.slice(value.lastIndexOf('.') + 1).replace(/^I([A-Z])/, '$1')
-			if (normalized !== expected && leaf(normalized) !== leaf(expected) && normalized !== field.type) {
-				typeMismatches.push({ field: field.name, proto: field.type, bridge: normalized })
+			const expected = expectedBridgeType(proto, name, field)
+			if (normalized !== expected) {
+				typeMismatches.push({ field: field.name, proto: expected, bridge: normalized })
 			}
 		}
 		return {
 			name,
+			declaration: found.exact ? 'exact' : 'organization-mismatch',
+			...(found.exact ? {} : { bridgePath: found.key }),
 			missingInBridge,
 			extraInBridge: [...bridgeFields.keys()].filter(fieldName => !protoFields.some(field => field.name === fieldName)),
 			typeMismatches,
-			oneofFieldsMissingInBridge: protoFields
-				.filter(field => field.oneof && missingInBridge.includes(field.name))
-				.map(field => field.name)
+			oneofGroups: groupReports(fieldName => bridgeFields.has(fieldName))
 		}
 	})
 
 const compareEnums = (proto: ProtoSchema, bridge: BridgeSchema, names: readonly string[]) =>
 	names.map(name => {
-		const simpleName = name.slice(name.lastIndexOf('.') + 1)
 		const protoValues = proto.enums.get(name) ?? new Map<string, number>()
-		const bridgeValues = bridge.enums.get(simpleName) ?? new Map<string, number>()
+		let bridgeValues = bridge.enums.get(name)
+		let organizationMismatch = false
+		if (!bridgeValues) {
+			const leaf = name.slice(name.lastIndexOf('.') + 1)
+			for (const [key, values] of bridge.enums) {
+				if (key.slice(key.lastIndexOf('.') + 1) === leaf) {
+					bridgeValues = values
+					organizationMismatch = true
+					break
+				}
+			}
+		}
+		bridgeValues ??= new Map<string, number>()
 		return {
 			name,
-			missingInBridge: [...protoValues.keys()].filter(value => !bridgeValues.has(value)),
+			organizationMismatch,
+			missingInBridge: [...protoValues.keys()].filter(value => !bridgeValues!.has(value)),
 			valueMismatches: [...protoValues.entries()]
-				.filter(([value, number]) => bridgeValues.has(value) && bridgeValues.get(value) !== number)
-				.map(([value, number]) => ({ value, proto: number, bridge: bridgeValues.get(value)! }))
+				.filter(([value, number]) => bridgeValues!.has(value) && bridgeValues!.get(value) !== number)
+				.map(([value, number]) => ({ value, proto: number, bridge: bridgeValues!.get(value)! }))
 		}
 	})
 
@@ -266,6 +352,11 @@ const runLane = (input: {
 	const bridge = parseBridge(input.bridgeText)
 	return {
 		revision: input.metadata.revision,
+		// Bridge declaration types flatten oneofs into optional fields,
+		// so group membership is reported from the proto side and
+		// presence on the bridge side. Grouping itself is not encoded
+		// in the bridge types and cannot be verified from them.
+		groupingVerified: false,
 		messages: compareMessages(proto, bridge, REPRESENTATIVE_MESSAGES),
 		enums: compareEnums(proto, bridge, REPRESENTATIVE_ENUMS)
 	}

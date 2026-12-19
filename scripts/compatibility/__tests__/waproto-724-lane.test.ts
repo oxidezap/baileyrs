@@ -37,21 +37,41 @@ describe('waproto 7.2.4 opt-in lane', () => {
 		const report = runLane({ protoText, bridgeText: bridgeFixture, metadata }) as {
 			messages: Array<{
 				name: string
+				declaration: string
+				bridgePath?: string
 				missingInBridge: string[]
 				extraInBridge: string[]
 				typeMismatches: unknown[]
-				oneofFieldsMissingInBridge: string[]
+				oneofGroups: Array<{ oneof: string; fields: string[]; presentInBridge: string[]; missingInBridge: string[] }>
 			}>
 			enums: Array<{ name: string; missingInBridge: string[]; valueMismatches: unknown[] }>
 		}
 
+		assert.equal((report as { groupingVerified: boolean }).groupingVerified, false)
 		const [embedded, identity, serverEvent, message] = report.messages
+		assert.equal(embedded?.declaration, 'exact')
 		assert.deepEqual(embedded?.missingInBridge, ['embeddedMusic'])
-		assert.deepEqual(embedded?.oneofFieldsMissingInBridge, ['embeddedMusic'])
+		assert.deepEqual(embedded?.oneofGroups, [
+			{
+				oneof: 'content',
+				fields: ['embeddedMessage', 'embeddedMusic'],
+				presentInBridge: ['embeddedMessage'],
+				missingInBridge: ['embeddedMusic']
+			}
+		])
 		assert.deepEqual(embedded?.extraInBridge, [])
 		assert.deepEqual(identity?.missingInBridge, [])
 		assert.deepEqual(identity?.typeMismatches, [])
 		assert.deepEqual(serverEvent?.missingInBridge, [])
+		assert.equal(serverEvent?.declaration, 'exact')
+
+		// The same declarations under a wrong parent namespace must not
+		// satisfy the qualified names, however similar their fields look.
+		const wrongNamespace = bridgeFixture.replace('namespace BizAIMetadataSync', 'namespace Wrong')
+		const wrongReport = runLane({ protoText, bridgeText: wrongNamespace, metadata }) as typeof report
+		const wrongServerEvent = wrongReport.messages[2]
+		assert.equal(wrongServerEvent?.declaration, 'organization-mismatch')
+		assert.equal(wrongServerEvent?.bridgePath, 'Wrong.ServerEvent')
 		// Message is part of the representative set but absent from the
 		// miniature fixture, so the lane must say so in full.
 		assert.ok((message?.missingInBridge.length ?? 0) > 0)
