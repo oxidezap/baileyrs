@@ -1,0 +1,524 @@
+{
+  "compiler": "typescript-compat-auditor@6.0.3",
+  "localEntry": "lib/index.d.ts",
+  "maxDepth": 3,
+  "versions": [
+    {
+      "version": "7.0.0-rc14",
+      "commit": "7e7b0757e3f9f3c7789fb1cfd2f241d5002a199a",
+      "integrity": "sha512-pewtrljhWx5JTUBvvkXZz1fL3JPiwzjBsnhx/DWf2LWBx1cZNH7J/sF22xDehba5mySWUQU4a1Pwt7lWARUxaA==",
+      "shasum": "d4495d44c839b16bc6da0eb3e3f2aeda38376040",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.0.0-rc14/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 362,
+          "missing": 60,
+          "mismatched": 0,
+          "extra": 95,
+          "total": 422,
+          "coverage": 85.78
+        },
+        "functions": {
+          "matched": 7640,
+          "missing": 92,
+          "mismatched": 171,
+          "extra": 0,
+          "total": 7903,
+          "coverage": 96.67
+        },
+        "fields": {
+          "matched": 12947,
+          "missing": 96,
+          "mismatched": 104,
+          "extra": 1528,
+          "total": 13147,
+          "coverage": 98.48
+        },
+        "events": {
+          "matched": 905,
+          "missing": 0,
+          "mismatched": 0,
+          "extra": 89,
+          "total": 905,
+          "coverage": 100
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.0.0",
+      "commit": "8e2544459b1e3015e278896aacd8f1f47045d82b",
+      "integrity": "sha512-qKDIq+N0xOqHoGYAfLCpWLrww36WN4ppJsrlFYMxPJlOo9860Nph0n3r9ezo3Jj29axBikpRXobxrzHETQhmcg==",
+      "shasum": "75f7da671242d1cc363ccc76cf8568859faf7b2c",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.0.0/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 362,
+          "missing": 60,
+          "mismatched": 0,
+          "extra": 95,
+          "total": 422,
+          "coverage": 85.78
+        },
+        "functions": {
+          "matched": 7640,
+          "missing": 92,
+          "mismatched": 171,
+          "extra": 0,
+          "total": 7903,
+          "coverage": 96.67
+        },
+        "fields": {
+          "matched": 12947,
+          "missing": 96,
+          "mismatched": 104,
+          "extra": 1528,
+          "total": 13147,
+          "coverage": 98.48
+        },
+        "events": {
+          "matched": 905,
+          "missing": 0,
+          "mismatched": 0,
+          "extra": 89,
+          "total": 905,
+          "coverage": 100
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.0.1",
+      "commit": "6d89e12bbe6d1520505e8df8ea3cd405a25cd116",
+      "integrity": "sha512-gLuOD/PTpU/TIVyorPpBsnRmdZA4CpMOhHzbxCwB1QXTjwFuTmSiRagS9TQQub2rDW695hdKtUrx7jhiTGgzKw==",
+      "shasum": "7c9d8261fa3fe141b9ed82f3cbd2067792fe3daf",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.0.1/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 362,
+          "missing": 60,
+          "mismatched": 0,
+          "extra": 95,
+          "total": 422,
+          "coverage": 85.78
+        },
+        "functions": {
+          "matched": 7640,
+          "missing": 92,
+          "mismatched": 171,
+          "extra": 0,
+          "total": 7903,
+          "coverage": 96.67
+        },
+        "fields": {
+          "matched": 12947,
+          "missing": 96,
+          "mismatched": 104,
+          "extra": 1528,
+          "total": 13147,
+          "coverage": 98.48
+        },
+        "events": {
+          "matched": 905,
+          "missing": 0,
+          "mismatched": 0,
+          "extra": 89,
+          "total": 905,
+          "coverage": 100
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.0.2",
+      "commit": "161a8bf3096a6e1096035bd9b0b065594edf2140",
+      "integrity": "sha512-p3U5hZlzzCcKwz2HC6kMv467Kfl51iUzQoGz1epvjCz2VwJHIOYp4O2EIc/L6yybR77fSLXvbfOCuHWsrk/tdg==",
+      "shasum": "29c5dc85b9c45e4ce4c81c1c6b70f6c584147460",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.0.2/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 362,
+          "missing": 64,
+          "mismatched": 0,
+          "extra": 95,
+          "total": 426,
+          "coverage": 84.98
+        },
+        "functions": {
+          "matched": 7640,
+          "missing": 95,
+          "mismatched": 174,
+          "extra": 0,
+          "total": 7909,
+          "coverage": 96.6
+        },
+        "fields": {
+          "matched": 12941,
+          "missing": 105,
+          "mismatched": 110,
+          "extra": 1528,
+          "total": 13156,
+          "coverage": 98.37
+        },
+        "events": {
+          "matched": 905,
+          "missing": 0,
+          "mismatched": 0,
+          "extra": 89,
+          "total": 905,
+          "coverage": 100
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.1.0",
+      "commit": "67ddb767f7c9ee01b744bf43e32c2b1f8c2b44dc",
+      "integrity": "sha512-vufBUn1NL7jguzinFGfvpApduwDIrgSp1mynTFiQx1BKqEzqaAbz+tJZCqsVpOCwdFLL9kMvmAytFT6oEIvraQ==",
+      "shasum": "df2f282b251bf970cc439631e4eb01440421bfe1",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.1.0/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 367,
+          "missing": 105,
+          "mismatched": 0,
+          "extra": 90,
+          "total": 472,
+          "coverage": 77.75
+        },
+        "functions": {
+          "matched": 6279,
+          "missing": 348,
+          "mismatched": 1548,
+          "extra": 0,
+          "total": 8175,
+          "coverage": 76.81
+        },
+        "fields": {
+          "matched": 11505,
+          "missing": 373,
+          "mismatched": 1588,
+          "extra": 1502,
+          "total": 13466,
+          "coverage": 85.44
+        },
+        "events": {
+          "matched": 861,
+          "missing": 1,
+          "mismatched": 44,
+          "extra": 89,
+          "total": 906,
+          "coverage": 95.03
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.1.1",
+      "commit": "46c93ffb2c1d90400abcb14a4c31b7e4be732e66",
+      "integrity": "sha512-oN/OY4A/n9Yd2LiGuOxZuI38pR8IRKmLTUY30vYclRZI/13Pf1PU6oerz/6wO7tg3ddNvEaYkFNgbF130/RKIQ==",
+      "shasum": "24b587946c996d36a09456ea1146228a906a1851",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.1.1/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 367,
+          "missing": 106,
+          "mismatched": 0,
+          "extra": 64,
+          "total": 473,
+          "coverage": 77.59
+        },
+        "functions": {
+          "matched": 6290,
+          "missing": 348,
+          "mismatched": 1537,
+          "extra": 0,
+          "total": 8175,
+          "coverage": 76.94
+        },
+        "fields": {
+          "matched": 11539,
+          "missing": 379,
+          "mismatched": 1554,
+          "extra": 1491,
+          "total": 13472,
+          "coverage": 85.65
+        },
+        "events": {
+          "matched": 861,
+          "missing": 1,
+          "mismatched": 44,
+          "extra": 89,
+          "total": 906,
+          "coverage": 95.03
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.2.0",
+      "commit": "a21a6e4cdc23aaaed7d75ef8435c2279705c307c",
+      "integrity": "sha512-gnaIalct437AIBpjLUEMSUDTqllhtFZ6gHJ9nHaZPihW7TEEzGwSpfk65TrUAgyfObMx/wGpDBi8ERv2reW4Xg==",
+      "shasum": "454fa7bd31f54571114871c6ed1e164430d528ee",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.2.0/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 369,
+          "missing": 203,
+          "mismatched": 0,
+          "extra": 62,
+          "total": 572,
+          "coverage": 64.51
+        },
+        "functions": {
+          "matched": 8125,
+          "missing": 444,
+          "mismatched": 1394,
+          "extra": 0,
+          "total": 9963,
+          "coverage": 81.55
+        },
+        "fields": {
+          "matched": 14190,
+          "missing": 536,
+          "mismatched": 1799,
+          "extra": 556,
+          "total": 16525,
+          "coverage": 85.87
+        },
+        "events": {
+          "matched": 938,
+          "missing": 21,
+          "mismatched": 36,
+          "extra": 20,
+          "total": 995,
+          "coverage": 94.27
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.2.1",
+      "commit": "ad949a85666cad3447b530e651e501f447e75486",
+      "integrity": "sha512-RjYsBBICJIGRixq8a4KyWHeklhOQNtDGzfAhmPPKoSGeIWgCX5xTpINOPqim1WRlyEPCn1K/Lhjjr2HNZ6qhlg==",
+      "shasum": "399f865d17be3991e8d22f0150baae1a7f65583d",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.2.1/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 369,
+          "missing": 206,
+          "mismatched": 0,
+          "extra": 62,
+          "total": 575,
+          "coverage": 64.17
+        },
+        "functions": {
+          "matched": 8125,
+          "missing": 447,
+          "mismatched": 1394,
+          "extra": 0,
+          "total": 9966,
+          "coverage": 81.53
+        },
+        "fields": {
+          "matched": 14175,
+          "missing": 540,
+          "mismatched": 1805,
+          "extra": 556,
+          "total": 16520,
+          "coverage": 85.81
+        },
+        "events": {
+          "matched": 938,
+          "missing": 21,
+          "mismatched": 36,
+          "extra": 20,
+          "total": 995,
+          "coverage": 94.27
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.2.2",
+      "commit": "4e5039ebdc5c76aa156e2665982d6cdb3a043973",
+      "integrity": "sha512-B1YJH6wNxbp7aU0/9yLslBZECYhkXhSsriuebKuoJA+m5wFMo61YMReZIxNRwLhEaE8+040wA8fRXNubUOSf7g==",
+      "shasum": "d5f0a26fd26c8b81924fc1f90d16988f7755f1d5",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.2.2/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 375,
+          "missing": 207,
+          "mismatched": 0,
+          "extra": 56,
+          "total": 582,
+          "coverage": 64.43
+        },
+        "functions": {
+          "matched": 8127,
+          "missing": 472,
+          "mismatched": 1393,
+          "extra": 0,
+          "total": 9992,
+          "coverage": 81.34
+        },
+        "fields": {
+          "matched": 14333,
+          "missing": 570,
+          "mismatched": 1810,
+          "extra": 560,
+          "total": 16713,
+          "coverage": 85.76
+        },
+        "events": {
+          "matched": 948,
+          "missing": 21,
+          "mismatched": 36,
+          "extra": 18,
+          "total": 1005,
+          "coverage": 94.33
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.2.3",
+      "commit": "20e78d40fc25d378b3b396209e428dac3d79905f",
+      "integrity": "sha512-tBWd54VCnOCbmkwbawb/C1jLY7ngv1+v90+QK/qOCIw/Iu0JHWNU68J6bZpBoPPt/iYYC3h4bh3tsVf6oj6oLQ==",
+      "shasum": "d5f81d33d6bbfe3715d9df205db55ec344444b31",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.2.3/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 375,
+          "missing": 207,
+          "mismatched": 0,
+          "extra": 56,
+          "total": 582,
+          "coverage": 64.43
+        },
+        "functions": {
+          "matched": 8127,
+          "missing": 472,
+          "mismatched": 1393,
+          "extra": 0,
+          "total": 9992,
+          "coverage": 81.34
+        },
+        "fields": {
+          "matched": 14333,
+          "missing": 573,
+          "mismatched": 1810,
+          "extra": 560,
+          "total": 16716,
+          "coverage": 85.74
+        },
+        "events": {
+          "matched": 948,
+          "missing": 21,
+          "mismatched": 36,
+          "extra": 18,
+          "total": 1005,
+          "coverage": 94.33
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    },
+    {
+      "version": "7.2.4",
+      "commit": "e3e205501c4f74157332651ea75fa6b7a195c549",
+      "integrity": "sha512-4uw+0ZRzDiaJAuFtdDBqXTPObv1WvuPAXg7u1W+G4fApugXCbR0x8HJOtgkx78kpzuL87M39Ikkp0QNKgoM/vg==",
+      "shasum": "ec9da26a491d48ee9bffe5e628914d14e5ce1872",
+      "tarballVerified": true,
+      "evidenceComplete": true,
+      "declarationEntry": "baileys@7.2.4/lib/index.d.ts",
+      "categories": {
+        "exports": {
+          "matched": 375,
+          "missing": 249,
+          "mismatched": 0,
+          "extra": 56,
+          "total": 624,
+          "coverage": 60.1
+        },
+        "functions": {
+          "matched": 8127,
+          "missing": 521,
+          "mismatched": 1393,
+          "extra": 0,
+          "total": 10041,
+          "coverage": 80.94
+        },
+        "fields": {
+          "matched": 14333,
+          "missing": 626,
+          "mismatched": 1810,
+          "extra": 560,
+          "total": 16769,
+          "coverage": 85.47
+        },
+        "events": {
+          "matched": 948,
+          "missing": 21,
+          "mismatched": 36,
+          "extra": 18,
+          "total": 1005,
+          "coverage": 94.33
+        }
+      },
+      "truncated": false,
+      "droppedItems": 0,
+      "diagnostics": 0,
+      "strictFailed": true
+    }
+  ]
+}
