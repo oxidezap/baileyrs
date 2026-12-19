@@ -5,6 +5,7 @@ import type { AuthenticationCreds, LIDMapping } from './Auth.ts'
 import type { BusinessAgentUpdate, ChatAssignmentUpdate } from './BusinessAgent.ts'
 import type { WACallEvent } from './Call.ts'
 import type { Chat, ChatUpdate, PresenceData } from './Chat.ts'
+import type { ChatThemeUpdate } from './ChatTheme.ts'
 import type { Contact } from './Contact.ts'
 import type {
 	GroupMetadata,
@@ -129,6 +130,11 @@ export type BaileysEventMap = BusinessEventMap & {
 
 	/** Receive an update on a call, including when the call was received, rejected, accepted */
 	call: WACallEvent[]
+	/**
+	 * A shared chat theme was set or cleared in a DM or group. Baileyrs
+	 * extension, not upstream parity. Additive to normal message delivery.
+	 */
+	'chat-theme.update': ChatThemeUpdate
 	'labels.sublist': Omit<CanonicalLabelSublist, 'type'>
 	'labels.edit': Label & { actionTimestamp?: string }
 	'labels.association': { association: LabelAssociation; type: 'add' | 'remove'; actionTimestamp?: string }

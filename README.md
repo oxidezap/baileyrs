@@ -123,6 +123,7 @@ A pending pair code can outlive the QR refs without a `connection.update` event.
 
 - History contacts arrive in `messaging-history.set`. `shouldSyncHistoryMessage` receives `syncType`, `chunkOrder`, `progress`, `fileLength` as `Long`, and `peerDataRequestSessionId` before download. Returning `false` permanently acknowledges the chunk. Initial sync continues independently.
 - `markOnlineOnConnect: false` disables automatic `available` announcements and sends `unavailable` on open. The phone stops receiving notifications while a companion is available.
+- Shared chat themes are a Baileyrs extension, not upstream 7.2.4 parity. `sock.setChatTheme(jid, theme)` and `sock.clearChatTheme(jid)` set or clear the theme for a DM or group, and a custom image wallpaper travels as `{ kind: 'custom', image }`. Inbound changes arrive on `chat-theme.update` without replacing normal message delivery. What receivers do with a partial theme is not verified against a live client, WA Web does not implement shared themes, and a successful send is not proof that any client rendered it.
 - Socket construction warns about [ignored Baileys options](src/Socket/unsupported-config.ts), including `getMessage` and `cachedGroupMetadata`.
 - The `proto` facade keeps Baileys field names and includes additive bridge fields. See the [compatibility guide](src/Compatibility/README.md).
 - Built-in duplicate suppression is temporary and in memory. For durable deduplication, keep the full message key: `remoteJid`, `id`, `fromMe` and `participant`.

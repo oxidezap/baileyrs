@@ -32,6 +32,7 @@ import { isJidGroup } from '../WABinary/jid-utils.ts'
 import type {
 	CanonicalCallAction,
 	CanonicalCallActionType,
+	CanonicalChatWallpaper,
 	CanonicalEvent,
 	CanonicalGroupAction,
 	CanonicalGroupParticipant,
@@ -631,9 +632,38 @@ const ADAPTERS = {
 			...(asJidString(data?.lid) ? { lid: asJidString(data?.lid) } : {})
 		}
 	},
-	// A shared chat theme rides a protocol message rc14's proto does not
-	// declare, and the bridge keeps no theme state to surface instead.
-	chat_theme_update: () => ({ type: 'noop', bridgeType: 'chat_theme_update' }),
+	// Shared chat themes have no upstream Baileys event. This typed
+	// surface is additive: the underlying protocol message still flows
+	// through the normal message path untouched.
+	chat_theme_update: data => {
+		if (!isObject(data)) return null
+		const chatJid = asJidString(data.chat)
+		const senderJid = asJidString(data.sender)
+		if (!chatJid || !senderJid) return null
+		const rawTheme = isObject(data.theme) ? data.theme : undefined
+		const colorSchemeId = asString(rawTheme?.color_scheme_id)?.trim() || undefined
+		const wallpaper = adaptChatWallpaper(rawTheme?.wallpaper)
+		const theme =
+			colorSchemeId || wallpaper
+				? {
+						...(colorSchemeId ? { colorSchemeId } : {}),
+						...(wallpaper ? { wallpaper } : {})
+					}
+				: undefined
+		const settingTimestampMs =
+			typeof data.setting_timestamp_ms === 'string' ? data.setting_timestamp_ms : asNumber(data.setting_timestamp_ms)
+		return {
+			type: 'chatThemeUpdate',
+			chatJid,
+			senderJid,
+			messageId: asString(data.message_id) ?? '',
+			timestamp: asNumber(data.timestamp) ?? 0,
+			...(settingTimestampMs !== undefined ? { settingTimestampMs } : {}),
+			clearTheme: asBoolOr(data.clear_theme, false),
+			...(theme ? { theme } : {}),
+			isFromMe: asBoolOr(data.is_from_me, false)
+		}
+	},
 	// Business agent roster and chat assignment are public events since
 	// 7.2 (`agent.update` and `chat-assignment.update`). A null agent is a
 	// hard removal, which upstream reports with an unknown device id and
@@ -1096,6 +1126,72 @@ const adaptStarUpdate = (data: BridgeData<'star_update'>): CanonicalEvent | null
 		fromMe: asBoolOr(data.from_me, false),
 		participantJid: asJidString(data.participant_jid),
 		starred: asBoolOr(action?.starred, false)
+	}
+}
+
+const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined => {
+	if (!isObject(raw)) return undefined
+	const variant = Object.keys(raw)[0]
+	const body = isObject(raw[variant!]) ? (raw[variant!] as Record<string, unknown>) : undefined
+	if (!body) return undefined
+	switch (variant) {
+		case 'Default': {
+			const doodle = asBool(body.doodle_enabled)
+			return doodle === undefined ? undefined : { kind: 'default', doodleEnabled: doodle }
+		}
+		case 'Solid': {
+			const backgroundLightArgb = asNumber(body.background_light_argb)
+			const backgroundDarkArgb = asNumber(body.background_dark_argb)
+			const doodleEnabled = asBool(body.doodle_enabled)
+			if (backgroundLightArgb === undefined || backgroundDarkArgb === undefined || doodleEnabled === undefined) {
+				return undefined
+			}
+			return {
+				kind: 'solid',
+				backgroundLightArgb,
+				backgroundDarkArgb,
+				doodleEnabled,
+				...(asNumber(body.doodle_light_argb) !== undefined
+					? { doodleLightArgb: asNumber(body.doodle_light_argb) }
+					: {}),
+				...(asNumber(body.doodle_dark_argb) !== undefined ? { doodleDarkArgb: asNumber(body.doodle_dark_argb) } : {})
+			}
+		}
+		case 'Stock': {
+			const stockImageId = asString(body.stock_image_id)?.trim()
+			if (!stockImageId) return undefined
+			return {
+				kind: 'stock',
+				stockImageId,
+				...(asNumber(body.dim_level) !== undefined ? { dimLevel: asNumber(body.dim_level) } : {})
+			}
+		}
+		case 'Animated': {
+			const animatedWallpaperId = asString(body.animated_wallpaper_id)?.trim()
+			if (!animatedWallpaperId) return undefined
+			return {
+				kind: 'animated',
+				animatedWallpaperId,
+				...(asNumber(body.dim_level) !== undefined ? { dimLevel: asNumber(body.dim_level) } : {})
+			}
+		}
+		case 'Custom': {
+			// Only the encrypted-media reference crosses: the media key
+			// is never copied into the canonical or public event.
+			const directPath = asString(body.direct_path)
+			const fileEncSha256 = body.file_enc_sha256 instanceof Uint8Array ? body.file_enc_sha256 : undefined
+			const fileSha256 = body.file_sha256 instanceof Uint8Array ? body.file_sha256 : undefined
+			if (!directPath || !fileEncSha256 || !fileSha256) return undefined
+			return {
+				kind: 'custom',
+				directPath,
+				fileEncSha256,
+				fileSha256,
+				...(asNumber(body.dim_level) !== undefined ? { dimLevel: asNumber(body.dim_level) } : {})
+			}
+		}
+		default:
+			return undefined
 	}
 }
 

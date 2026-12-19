@@ -622,6 +622,39 @@ export interface CanonicalIncomingCall {
 	action: CanonicalCallAction
 }
 
+export type CanonicalChatWallpaper =
+	| { kind: 'default'; doodleEnabled: boolean }
+	| {
+			kind: 'solid'
+			backgroundLightArgb: number
+			backgroundDarkArgb: number
+			doodleEnabled: boolean
+			doodleLightArgb?: number
+			doodleDarkArgb?: number
+	  }
+	| { kind: 'stock'; stockImageId: string; dimLevel?: number }
+	| { kind: 'animated'; animatedWallpaperId: string; dimLevel?: number }
+	| {
+			kind: 'custom'
+			directPath: string
+			fileEncSha256: Uint8Array
+			fileSha256: Uint8Array
+			dimLevel?: number
+	  }
+
+export interface CanonicalChatThemeUpdate {
+	type: 'chatThemeUpdate'
+	chatJid: string
+	senderJid: string
+	messageId: string
+	/** Seconds since epoch, as carried by the bridge payload. */
+	timestamp: number
+	settingTimestampMs?: number | string
+	clearTheme: boolean
+	theme?: { colorSchemeId?: string; wallpaper?: CanonicalChatWallpaper }
+	isFromMe: boolean
+}
+
 // ── Misc ──
 
 export interface CanonicalUndecryptableMessage {
@@ -842,6 +875,7 @@ export type CanonicalEvent =
 	| CanonicalReachoutTimelock
 	| CanonicalUnarchiveChatsSetting
 	| CanonicalIncomingCall
+	| CanonicalChatThemeUpdate
 	| CanonicalUndecryptableMessage
 	| CanonicalLidMappingUpdate
 	| CanonicalNewsletterLiveUpdate
