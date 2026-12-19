@@ -141,6 +141,12 @@ export const makeMessageMethodsCore = (
 							remoteJid: jid,
 							id: prepared.messageId
 						})
+						try {
+							await client.discardPreparedScheduledMessage(prepared.revealKeyId)
+						} catch {
+							// The preparation stays retained on the bridge until
+							// the client goes away. The 502 below is the outcome.
+						}
 						throw new Boom('scheduled message was rejected by the server', { statusCode: 502 })
 					}
 					fullMsg.key.id = prepared.messageId

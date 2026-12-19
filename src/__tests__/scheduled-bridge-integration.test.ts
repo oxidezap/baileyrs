@@ -52,6 +52,10 @@ const setup = (publishAcknowledgement: string = 'accepted') => {
 			calls.push({ method: 'publishScheduledMessage', args: [revealKeyId] })
 			return { messageId: SCHEDULED_ID, acknowledgement: publishAcknowledgement }
 		},
+		discardPreparedScheduledMessage: async (revealKeyId: string) => {
+			calls.push({ method: 'discardPreparedScheduledMessage', args: [revealKeyId] })
+			return true
+		},
 		unscheduleMessage: async (...args: unknown[]) => {
 			calls.push({ method: 'unscheduleMessage', args })
 			return { messageId: SCHEDULED_ID, acknowledgement: 'accepted' }
@@ -123,5 +127,9 @@ describe('scheduled sends through the bridge operation', () => {
 			}
 		)
 		assert.equal(calls.filter(call => call.method === 'unscheduleMessage').length, 0)
+		assert.deepEqual(
+			calls.filter(call => call.method === 'discardPreparedScheduledMessage').map(call => call.args),
+			[['reveal-1']]
+		)
 	})
 })
