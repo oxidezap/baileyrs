@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
+import type { CompatibilityReport } from '../audit-core.ts'
 import {
 	BAILEYS_VERSION_PINS,
+	normalizeReport,
+	repoRoot,
 	resolveDeclarationEntry,
 	tarballFileName,
+	verifyInstallMatchesTarball,
 	verifyTarballBytes
 } from '../version-matrix-core.ts'
 
@@ -37,6 +42,65 @@ describe('upstream version matrix pins', () => {
 		}
 		verifyTarballBytes(bytes, pin)
 		assert.throws(() => verifyTarballBytes(Buffer.from('tampered bytes'), pin), /integrity mismatch/)
+	})
+
+	it('normalizes cwd-relative upstream locations and absolute local locations', () => {
+		const category = { matched: 0, missing: 1, mismatched: 0, extra: 0, total: 1, coverage: 0 }
+		const report = {
+			localEntry: resolve(repoRoot, 'lib/index.d.ts'),
+			upstreamEntry: resolve(repoRoot, '.cache/sandboxes/7.2.4/package/lib/index.d.ts'),
+			maxDepth: 3,
+			maxItems: 50000,
+			truncated: false,
+			droppedItems: 0,
+			scopes: ['exports'],
+			diagnostics: [],
+			summary: {
+				...category,
+				categories: { exports: category, functions: category, fields: category, events: category }
+			},
+			items: [
+				{
+					category: 'exports',
+					path: 'missingThing',
+					status: 'missing',
+					upstreamLocation: '.cache/sandboxes/7.2.4/package/lib/Types/Events.d.ts:3:5',
+					localLocation: `${repoRoot}/lib/Socket/core.d.ts:9:1`
+				}
+			]
+		} as unknown as CompatibilityReport
+		const pin = BAILEYS_VERSION_PINS.find(candidate => candidate.version === '7.2.4')!
+		const entry = normalizeReport(report, pin, {
+			installPackageDir: resolve(repoRoot, '.cache/sandboxes/7.2.4/package'),
+			declarationEntry: resolve(repoRoot, '.cache/sandboxes/7.2.4/package/lib/index.d.ts'),
+			includeItems: true
+		})
+		assert.equal(entry.items?.[0]?.upstreamLocation, 'baileys@7.2.4/lib/Types/Events.d.ts:3:5')
+		assert.equal(entry.items?.[0]?.localLocation, 'lib/Socket/core.d.ts:9:1')
+		assert.equal(entry.declarationEntry, 'baileys@7.2.4/lib/index.d.ts')
+	})
+
+	it('binds the audited install tree to the verified tarball bytes', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-matrix-bind-'))
+		try {
+			const sourcePackage = join(dir, 'source', 'package')
+			mkdirSync(join(sourcePackage, 'lib'), { recursive: true })
+			writeFileSync(join(sourcePackage, 'lib', 'index.d.ts'), 'export {}\n')
+			writeFileSync(join(sourcePackage, 'package.json'), '{"version":"7.2.4"}\n')
+			const tarballPath = join(dir, 'baileys-7.2.4.tgz')
+			execFileSync('tar', ['-czf', tarballPath, '-C', join(dir, 'source'), 'package'])
+
+			const installPackage = join(dir, 'install', 'package')
+			mkdirSync(join(installPackage, 'lib'), { recursive: true })
+			writeFileSync(join(installPackage, 'lib', 'index.d.ts'), 'export {}\n')
+			writeFileSync(join(installPackage, 'package.json'), '{"version":"7.2.4"}\n')
+			verifyInstallMatchesTarball(tarballPath, installPackage)
+
+			writeFileSync(join(installPackage, 'lib', 'index.d.ts'), 'export const patched = true\n')
+			assert.throws(() => verifyInstallMatchesTarball(tarballPath, installPackage), /does not match verified tarball/)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
 	})
 
 	it('resolves the declaration entry from the install manifest and rejects a wrong version', () => {
