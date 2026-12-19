@@ -123,12 +123,8 @@ type UpstreamPublicLIDMappingStore = Pick<
 	UpstreamSignalRepositoryWithLIDStore['lidMapping'],
 	keyof UpstreamSignalRepositoryWithLIDStore['lidMapping']
 >
-// The local auth parameter accepts the 7.2 `message-secret` key type on top
-// of the pinned rc14 store shape, so the parameter list is no longer exact.
-// What must still hold is that the local parameter list stays assignable
-// to the upstream one.
-type MakeSignalRepositoryParametersLocalToUpstream = Assert<
-	Assignable<Parameters<LocalSocketConfig['makeSignalRepository']>, Parameters<UpstreamSocketConfig['makeSignalRepository']>>
+type MakeSignalRepositoryParametersExact = Assert<
+	Exact<Parameters<LocalSocketConfig['makeSignalRepository']>, Parameters<UpstreamSocketConfig['makeSignalRepository']>>
 >
 type MakeSignalRepositoryPublicReturnExact = Assert<
 	Exact<
@@ -434,7 +430,7 @@ export type CompatibilityTypeAssertions = [
 	MediaDecryptionKeyInfoExact,
 	PossiblyExtendedCacheStoreExact,
 	SignalRepositoryExact,
-	MakeSignalRepositoryParametersLocalToUpstream,
+	MakeSignalRepositoryParametersExact,
 	MakeSignalRepositoryPublicReturnExact,
 	WAMediaUploadFunctionExact,
 	IdentityChangeContextUpstreamToLocal,
