@@ -246,29 +246,48 @@ export const normalizeReport = (
 		includeItems: boolean
 		rootDir?: string
 		tarballVerified?: boolean
+		localEntryDir?: string
 	}
 ): VersionMatrixEntry => {
 	const rootDir = resolve(options.rootDir ?? repoRoot)
 	// `locationOf` in the auditor records paths relative to the working
 	// directory, so both the absolute install path and the cwd-relative
 	// prefix must be replaced or the snapshot depends on where the
-	// installs directory lives. Local locations get the repository root
-	// stripped so they keep their stable in-repo form.
+	// installs directory lives. That includes installs outside the
+	// repository tree, whose relative prefix starts with `..` segments.
+	// Local locations get the repository root stripped so in-repo builds
+	// keep their stable form, and an external build root maps to `lib`.
 	const relativePackageDir = relative(process.cwd(), resolve(options.installPackageDir)).replaceAll(sep, '/')
+	const relativeLocalDir = options.localEntryDir
+		? relative(process.cwd(), resolve(options.localEntryDir)).replaceAll(sep, '/')
+		: ''
+	// Relative prefixes run first: an absolute install path is also a
+	// substring of its cwd-relative form, and replacing it first would
+	// leave the `../` climb behind in the output.
 	const replacements: Array<readonly [string, string]> = [
+		...(relativePackageDir ? ([[relativePackageDir, `baileys@${pin.version}`]] as const) : []),
+		...(relativeLocalDir.startsWith('..') ? ([[relativeLocalDir, 'lib']] as const) : []),
 		[options.installPackageDir, `baileys@${pin.version}`],
 		[options.installPackageDir.replaceAll(sep, '/'), `baileys@${pin.version}`],
-		...(relativePackageDir && !relativePackageDir.startsWith('..')
-			? ([[relativePackageDir, `baileys@${pin.version}`]] as const)
-			: []),
 		[dirname(options.declarationEntry), `baileys@${pin.version}`],
+		...(options.localEntryDir
+			? ([
+					[resolve(options.localEntryDir), 'lib'],
+					[resolve(options.localEntryDir).replaceAll(sep, '/'), 'lib']
+				] as const)
+			: []),
 		[`${rootDir}/`, ''],
 		[`${rootDir.replaceAll(sep, '/')}/`, '']
 	]
+	// Type text can carry the same paths (`typeof import("/tmp/...")`), so
+	// expected, actual, and detail get the same replacements as locations.
 	const normalizeItem = (item: AuditItem): AuditItem => ({
 		...item,
 		...(item.upstreamLocation ? { upstreamLocation: normalizeText(item.upstreamLocation, replacements) } : {}),
-		...(item.localLocation ? { localLocation: normalizeText(item.localLocation, replacements) } : {})
+		...(item.localLocation ? { localLocation: normalizeText(item.localLocation, replacements) } : {}),
+		...(item.expected ? { expected: normalizeText(item.expected, replacements) } : {}),
+		...(item.actual ? { actual: normalizeText(item.actual, replacements) } : {}),
+		...(item.detail ? { detail: normalizeText(item.detail, replacements) } : {})
 	})
 	// The missing-map placeholder item makes `events.total` nonzero without
 	// any real event evidence behind it, so it must not count here.
@@ -354,6 +373,7 @@ export const runVersionMatrix = (options: VersionMatrixOptions): VersionMatrixSn
 			declarationEntry,
 			includeItems: options.includeItems ?? false,
 			rootDir: repoRoot,
+			localEntryDir: dirname(localEntry),
 			tarballVerified
 		})
 		versions.push(entry)
