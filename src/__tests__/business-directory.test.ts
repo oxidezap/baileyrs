@@ -278,4 +278,63 @@ describe('business directory reads', () => {
 			return true
 		})
 	})
+
+	it('refuses with 408 when client acquisition outlives the deadline and never syncs late', async () => {
+		let reads = 0
+		let syncs = 0
+		const client = {
+			getBusinessAgentsIfComplete: async () => {
+				reads++
+				return { state: 'incomplete' as const }
+			},
+			syncChatAssignments: async () => {
+				syncs++
+			}
+		}
+		const { methods, ctx } = setup(client)
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+		let release: () => void = () => {}
+		const gate = new Promise<void>(resolve => {
+			release = resolve
+		})
+		;(ctx as unknown as { withClient: unknown }).withClient = async (operation: (client: unknown) => unknown) => {
+			await gate
+			return operation(client)
+		}
+		// The deadline timer is unref'd, as in production where the live socket
+		// keeps the loop busy. Keep a ref'd handle so the test loop stays alive.
+		const keepAlive = setInterval(() => {}, 1000)
+		try {
+			await assert.rejects(methods.getAgents(), error => {
+				assert.ok(isBoom(error))
+				assert.equal(error.output.statusCode, 408)
+				assert.match(error.message, /initialize/)
+				return true
+			})
+			// The shared client finishes initializing after the caller was
+			// refused: no delayed read or sync may fire for the dead call.
+			release()
+			await new Promise(resolve => setTimeout(resolve, 50))
+			assert.equal(reads, 0)
+			assert.equal(syncs, 0)
+		} finally {
+			clearInterval(keepAlive)
+			release()
+		}
+	})
+
+	it('preserves a real client initialization failure instead of masking it', async () => {
+		const { methods, ctx } = setup({
+			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' as const })
+		})
+		const initError = new Error('initialization exploded')
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+		;(ctx as unknown as { withClient: unknown }).withClient = async () => {
+			throw initError
+		}
+		await assert.rejects(methods.getAgents(), error => {
+			assert.equal(error, initError)
+			return true
+		})
+	})
 })
