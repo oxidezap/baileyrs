@@ -1,22 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { initWasmEngine } from '@oxidezap/whatsapp-rust-bridge'
 import { generateWAMessageContent } from '../Utils/messages.ts'
 import { isBoom } from '../Utils/boom.ts'
 import { buildStoredZip, prepareStickerPackMessage, MAX_STICKERS_PER_PACK } from '../Compatibility/sticker-pack.ts'
-import {
-	decryptConditionalRevealMessage,
-	encryptScheduledMessage,
-	forgetScheduledMessage,
-	getUnschedulableReason,
-	pendingScheduledMessageCacheKey,
-	rememberScheduledMessage,
-	resolveScheduledMessageCache,
-	sentScheduledMessageCacheKey
-} from '../Compatibility/scheduled-messages.ts'
+import { assertSchedulableTimestamp, getUnschedulableReason } from '../Compatibility/scheduled-messages.ts'
 import { expect } from './expect.ts'
-
-initWasmEngine()
 
 const noopOptions = { logger: undefined, waClient: undefined as never }
 
@@ -133,17 +121,7 @@ describe('generateWAMessageContent interactive surfaces', () => {
 	})
 })
 
-describe('scheduled message wrapping', () => {
-	it('round-trips a wrapped message through its reveal key', async () => {
-		const scheduled = encryptScheduledMessage({ conversation: 'later' })
-		expect(scheduled.wrapped.conditionalRevealMessage?.revealKeyId).toBe(scheduled.revealKeyId)
-		expect(scheduled.wrapped.messageContextInfo?.messageSecret).toEqual(scheduled.messageSecret)
-
-		const revealed = decryptConditionalRevealMessage(scheduled.wrapped.conditionalRevealMessage!, scheduled.revealKey)
-		expect(revealed.conversation).toBe('later')
-		expect(revealed.messageContextInfo?.messageSecret).toEqual(scheduled.messageSecret)
-	})
-
+describe('scheduled send validation', () => {
 	it('classifies unschedulable content', () => {
 		expect(getUnschedulableReason(undefined)).toBe('the message is empty')
 		expect(getUnschedulableReason({ conversation: 'hi' })).toBeUndefined()
@@ -156,20 +134,26 @@ describe('scheduled message wrapping', () => {
 		)
 	})
 
-	it('cache records resolve, remember, and forget by reveal key', async () => {
-		const owner = {}
-		const cache = resolveScheduledMessageCache({}, owner)
-		assert.equal(resolveScheduledMessageCache({}, owner), cache)
-		const scheduled = encryptScheduledMessage({ conversation: 'later' })
-		await rememberScheduledMessage(cache, { remoteJid: '5511@s.whatsapp.net', id: 'SCHED-1' }, scheduled, 1730003600)
-		assert.equal(await cache.get(sentScheduledMessageCacheKey('5511@s.whatsapp.net', 'SCHED-1')), scheduled.revealKeyId)
-		assert.ok(await cache.get(pendingScheduledMessageCacheKey(scheduled.revealKeyId)))
-		await forgetScheduledMessage(cache, scheduled.revealKeyId, {
-			remoteJid: '5511@s.whatsapp.net',
-			id: 'SCHED-1'
-		})
-		assert.equal(await cache.get(pendingScheduledMessageCacheKey(scheduled.revealKeyId)), undefined)
-		assert.equal(await cache.get(sentScheduledMessageCacheKey('5511@s.whatsapp.net', 'SCHED-1')), undefined)
+	it('rejects invalid timestamps, past times, wrong chats, and broadcasts', () => {
+		const future = Math.floor(Date.now() / 1000) + 3600
+		assert.throws(
+			() => assertSchedulableTimestamp('5511@s.whatsapp.net', 'soon' as never, {}),
+			/must be a Date or a time in unix seconds/
+		)
+		assert.throws(
+			() => assertSchedulableTimestamp('5511@s.whatsapp.net', 1000, {}),
+			/can only be scheduled for a time in the future/
+		)
+		assert.throws(
+			() => assertSchedulableTimestamp('123@newsletter', future, {}),
+			/can only be scheduled in individual chats and groups/
+		)
+		assert.throws(
+			() => assertSchedulableTimestamp('5511@s.whatsapp.net', future, { broadcast: true }),
+			/cannot be scheduled/
+		)
+		assert.equal(assertSchedulableTimestamp('5511@s.whatsapp.net', future, {}), future)
+		assert.equal(assertSchedulableTimestamp('120363@g.us', new Date(future * 1000), {}), future)
 	})
 })
 

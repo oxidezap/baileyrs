@@ -193,8 +193,6 @@ export type SocketConfig = {
 	callOfferCache?: CacheStore
 	/** Optional placeholder-resend cache. */
 	placeholderResendCache?: CacheStore
-	/** Optional scheduled-message cache. Defaults to a per-socket memory store. */
-	scheduledMessageCache?: CacheStore
 	/** Patch a message before it is sent. */
 	patchMessageBeforeSending: (
 		msg: proto.IMessage,

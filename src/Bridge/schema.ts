@@ -604,18 +604,8 @@ const ADAPTERS = {
 	// ── Acknowledged but no Baileys equivalent (noop) ──
 	// The response acknowledges the request. History arrives through history_sync.
 	full_history_sync_on_demand_response: () => ({ type: 'noop', bridgeType: 'full_history_sync_on_demand_response' }),
-	scheduled_message_posted: data => {
-		const revealKeyId = asString(data?.reveal_key_id)
-		return revealKeyId
-			? { type: 'scheduledPosted', revealKeyId }
-			: { type: 'noop', bridgeType: 'scheduled_message_posted' }
-	},
-	scheduled_message_revealed: data => {
-		const revealKeyId = asString(data?.reveal_key_id)
-		if (!revealKeyId) return { type: 'noop', bridgeType: 'scheduled_message_revealed' }
-		const chatJid = asJidString(data?.chat)
-		return { type: 'scheduledRevealed', revealKeyId, ...(chatJid ? { chatJid } : {}) }
-	},
+	scheduled_message_posted: () => ({ type: 'noop', bridgeType: 'scheduled_message_posted' }),
+	scheduled_message_revealed: () => ({ type: 'noop', bridgeType: 'scheduled_message_revealed' }),
 	// Username notifications from 7.2 upstream. A set learns the username
 	// into contacts, a delete clears it with an explicit `undefined`, and
 	// the own-account update only carries the username state. The bridge
