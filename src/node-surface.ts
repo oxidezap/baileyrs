@@ -6,7 +6,7 @@
 // Hosts import `../host-surface.ts` (or `@oxidezap/baileyrs/host`) instead.
 export { useMultiFileAuthState } from './Utils/use-multi-file-auth-state.ts'
 export { useSqliteAuthState } from './Utils/use-sqlite-auth-state.ts'
-export type { SqliteAuthStateDriver, SqliteAuthStateOptions } from './Utils/use-sqlite-auth-state.ts'
+export type { SqliteAuthStateOptions } from './Utils/use-sqlite-auth-state.ts'
 export { useBridgeStore } from './Utils/use-bridge-store.ts'
 export { useLegacyMultiFileAuthState, prepareLegacyAuthRollback } from './Utils/wrap-legacy-store.ts'
 export * from './Utils/messages-media.ts'

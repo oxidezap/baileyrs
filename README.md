@@ -95,7 +95,7 @@ sock.ev.on('creds.update', saveCreds)
 
 The transactional snapshot becomes authoritative. Keep the old per-key files as backups. Existing native stores also need `{ migrate: true }` on their first transactional upgrade. Omit it on later opens. Use `useMultiFileAuthState` for native binary storage.
 
-For a new single-file store, `useSqliteAuthState({ dbPath })` creates a Baileyrs-format SQLite database and returns `{ state, saveCreds, close }`. It uses Node's built-in `node:sqlite` when available, or `better-sqlite3` if you install that optional peer. It rejects an upstream Baileys SQLite database (`creds`/`signal_keys` tables) explicitly instead of migrating it in place; verified migration is a separate step, so stop writers and use a new `dbPath`.
+For a new single-file store, `useSqliteAuthState({ dbPath })` creates a Baileyrs-format SQLite database and returns `{ state, saveCreds, close }`. The `dbPath` form always opens Node's built-in `node:sqlite`; this package adds no SQLite dependency. If you install a SQLite library yourself, pass a pre-opened idle handle as `{ database }` instead. It rejects an upstream Baileys SQLite database (`creds`/`signal_keys` tables) explicitly instead of migrating it in place; verified migration is a separate step, so stop writers and use a new `dbPath`.
 
 Custom upstream `{ creds, keys }` stores need `keys.bridgeTransaction` with backend-wide isolation and durable commits, plus `listKeys(type, prefix)` on the transaction view. Enumeration must include historical `bridge-mutation-mac` rows missing from the index. Keep saving `creds.update`.
 

@@ -6,7 +6,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { assertStoreCallbacks } from '../atomic-store.ts'
-import { useSqliteAuthState, type NodeSqliteDatabase } from '../use-sqlite-auth-state.ts'
+import {
+	useSqliteAuthState,
+	type BetterSqlite3Database,
+	type NodeSqliteDatabase,
+	type SqliteAuthStateOptions
+} from '../use-sqlite-auth-state.ts'
 
 const enc = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value))
 const parse = (value: Uint8Array | null): unknown => (value ? JSON.parse(new TextDecoder().decode(value)) : null)
@@ -63,6 +68,58 @@ const faultyDatabase = () => {
 				state.closeFailures--
 				throw new Error('forced close failure')
 			}
+			real.close()
+		}
+	}
+	return { database, state, real }
+}
+
+/**
+ * A better-sqlite3-shaped handle backed by a real in-memory database. It
+ * proves the structural injection path without the project depending on
+ * that package; a real instance is exercised in a temporary consumer
+ * outside this repo, never by adding a dependency here.
+ */
+const betterShapedDatabase = () => {
+	const real = new DatabaseSync(':memory:')
+	const state = { closeCalls: 0 }
+	const runTx = (fn: () => void): void => {
+		real.exec('BEGIN IMMEDIATE')
+		try {
+			fn()
+			real.exec('COMMIT')
+		} catch (err) {
+			try {
+				real.exec('ROLLBACK')
+			} catch {
+				// original error wins
+			}
+			throw err
+		}
+	}
+	const database: BetterSqlite3Database = {
+		get inTransaction() {
+			return real.isTransaction
+		},
+		pragma: () => [],
+		exec: (sql: string) => {
+			real.exec(sql)
+		},
+		prepare: (sql: string) => {
+			const stmt = real.prepare(sql)
+			return {
+				get: (...params: unknown[]) => (stmt.get as (...args: unknown[]) => unknown)(...params),
+				run: (...params: unknown[]) => (stmt.run as (...args: unknown[]) => unknown)(...params),
+				iterate: (...params: unknown[]) =>
+					(stmt.iterate as (...args: unknown[]) => IterableIterator<unknown>)(...params)
+			}
+		},
+		transaction: fn => {
+			const call = () => runTx(fn)
+			return Object.assign(call, { immediate: call })
+		},
+		close: () => {
+			state.closeCalls++
 			real.close()
 		}
 	}
@@ -194,7 +251,7 @@ test('rejects extra tables or views beside a valid Baileyrs marker', () =>
 		await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
 	}))
 
-test('rejects unknown foreign tables and unknown drivers before creating a file', () =>
+test('rejects unknown foreign tables and the removed driver option before creating a file', () =>
 	withDbPath(async dbPath => {
 		const raw = new DatabaseSync(dbPath)
 		raw.exec('CREATE TABLE other_tool (id TEXT PRIMARY KEY)')
@@ -202,8 +259,8 @@ test('rejects unknown foreign tables and unknown drivers before creating a file'
 		await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
 		const missingPath = `${dbPath}.missing`
 		await assert.rejects(
-			useSqliteAuthState({ dbPath: missingPath, driver: 'bogus' as never }),
-			/Unknown `useSqliteAuthState` driver/
+			useSqliteAuthState({ dbPath: missingPath, driver: 'bogus' } as unknown as SqliteAuthStateOptions),
+			/no `driver` option.*always opens the built-in `node:sqlite`/s
 		)
 		assert.equal(existsSync(missingPath), false)
 	}))
@@ -265,17 +322,50 @@ test('concurrent patches on two handles of the same file lose no collections', (
 		}
 	}))
 
-test('explicit better-sqlite3 driver names the built-in alternative when unavailable', () =>
-	withDbPath(async dbPath => {
-		let installed = true
-		try {
-			await import(String('better-sqlite3'))
-		} catch {
-			installed = false
-		}
-		if (installed) return
+test('accepts a caller-supplied better-sqlite3-shaped handle structurally', async () => {
+	const { database, state } = betterShapedDatabase()
+	const auth = await useSqliteAuthState({ database })
+	await auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+	await auth.state.store!.commitPatch('regular', enc({ version: 1 }), [], [['regular:mac', enc([1])]], true)
+	assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
+	assert.deepEqual(parse(await auth.state.store!.get('sync_version', 'regular')), { version: 1 })
+	auth.close()
+	assert.equal(state.closeCalls, 1)
+})
+
+test('rejects a handle in an active transaction at open and writes started afterwards', async () => {
+	const { database, state, real } = faultyDatabase()
+	real.exec('BEGIN IMMEDIATE')
+	await assert.rejects(useSqliteAuthState({ database }), /externally started active transaction/)
+	assert.equal(state.closeCalls, 0)
+	real.exec('ROLLBACK')
+	const auth = await useSqliteAuthState({ database })
+	try {
+		real.exec('BEGIN IMMEDIATE')
 		await assert.rejects(
-			useSqliteAuthState({ dbPath, driver: 'better-sqlite3' }),
-			/better-sqlite3.*install.*node:sqlite/s
+			auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 })),
+			/externally started active transaction/
 		)
-	}))
+		await assert.rejects(
+			auth.state.store!.commitPatch('regular', enc({ version: 1 }), [], [], false),
+			/externally started active transaction/
+		)
+		await assert.rejects(auth.state.store!.deletePrefix!('device', ''), /externally started active transaction/)
+		real.exec('ROLLBACK')
+		assert.equal(await auth.state.store!.get('device', 'synthetic-device'), null)
+		await auth.state.store!.set('device', 'synthetic-device', enc({ synthetic: 1 }))
+		assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic-device')), { synthetic: 1 })
+	} finally {
+		auth.close()
+	}
+})
+
+test('failed initialization never closes a caller-supplied handle', async () => {
+	const { database, state, real } = faultyDatabase()
+	real.exec('CREATE TABLE creds (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+	await assert.rejects(useSqliteAuthState({ database }), /upstream Baileys SQLite format/)
+	assert.equal(state.closeCalls, 0)
+	const row = real.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").get() as { name: string }
+	assert.equal(row.name, 'creds')
+	real.close()
+})

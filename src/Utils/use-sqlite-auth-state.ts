@@ -5,9 +5,6 @@ import { createDeviceProjection, hasInlineDeviceAccount } from '../Compatibility
 import { projectNativeStore } from '../Compatibility/legacy-store/native-projection.ts'
 import { initAuthCreds } from './generics.ts'
 
-/** The SQLite drivers `useSqliteAuthState` can run on. */
-export type SqliteAuthStateDriver = 'better-sqlite3' | 'node:sqlite'
-
 /**
  * The parts of a `node:sqlite` `DatabaseSync` handle this adapter uses.
  * Declared structurally so older `@types/node` baselines and bundlers do
@@ -29,12 +26,16 @@ interface NodeSqliteStatement {
 }
 
 /**
- * The parts of a better-sqlite3 `Database` handle this adapter uses,
- * declared structurally so the package stays optional. A real instance
- * fits this shape (its `transaction()` helper takes the write lock with
- * the `.immediate` flavour used below).
+ * The parts of a caller-supplied better-sqlite3 `Database` handle this
+ * adapter uses, declared structurally. The package is never imported,
+ * loaded, or depended on by this project; a caller who installs it
+ * themselves can pass an instance as `{ database }`. Its
+ * `transaction()` helper takes the write lock with the `.immediate`
+ * flavour used below.
  */
 export interface BetterSqlite3Database {
+	/** whether a transaction is open on this handle */
+	readonly inTransaction?: boolean
 	pragma?(source: string): unknown
 	exec(sql: string): unknown
 	prepare(sql: string): BetterSqlite3Statement
@@ -63,16 +64,14 @@ export type SqliteAuthStateOptions = {
 	 */
 	dbPath?: string
 	/**
-	 * Which SQLite driver opens `dbPath`. When omitted, Node's built-in
-	 * `node:sqlite` is used if it can be imported, otherwise
-	 * `better-sqlite3` when the caller installed it. Both drivers read
-	 * and write the same file format and schema.
-	 */
-	driver?: SqliteAuthStateDriver
-	/**
-	 * A pre-opened handle to use instead of opening `dbPath`: either a
-	 * `better-sqlite3` `Database` or a `node:sqlite` `DatabaseSync`. The
-	 * driver is detected from the handle. `close()` still closes it.
+	 * A pre-opened, idle handle to use instead of opening `dbPath` with
+	 * `node:sqlite`: either a `node:sqlite` `DatabaseSync` or a
+	 * better-sqlite3 `Database` the caller installed and opened
+	 * themselves. The project never imports that package; the handle is
+	 * used structurally. The handle must not be in a transaction when
+	 * passed, and the caller must not start one while the store is in
+	 * use. `close()` still closes it, but a failed initialization never
+	 * closes a caller-supplied handle.
 	 */
 	database?: BetterSqlite3Database | NodeSqliteDatabase
 }
@@ -84,12 +83,9 @@ const KV_TABLE = 'baileyrs_auth_kv'
 const META_TABLE = 'baileyrs_auth_meta'
 const FORMAT_KEY = 'format'
 const FORMAT_VALUE = 'baileyrs-kv-v1'
-const SAVEPOINT = 'baileyrs_sqlite_auth_state'
+const NODE_SQLITE_HINT =
+	'use a Node.js runtime with the built-in `node:sqlite` (Node 22.13+ or 23.4+, no flag needed), or pass a pre-opened handle as `database`'
 
-const BETTER_SQLITE_HINT = 'install `better-sqlite3` (`npm install better-sqlite3`)'
-const NODE_SQLITE_HINT = "use Node's built-in `node:sqlite` (Node 22.13+ or 23.4+, no flag needed)"
-
-const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const withCause = (message: string, cause: unknown): Error => Object.assign(new Error(message), { cause })
 
 type PreparedStatement = {
@@ -101,10 +97,18 @@ type PreparedStatement = {
 type SqliteHandle = {
 	exec(sql: string): void
 	prepare(sql: string): PreparedStatement
+	/** Runs `fn` in a fresh immediate transaction owned by this store. */
 	immediateTransaction(fn: () => void): () => void
+	/** Live read of whether a transaction is open on the underlying handle. */
+	inTransaction(): boolean
 	close(): void
-	readonly isTransaction?: boolean
 }
+
+const externalTransactionError = (): Error =>
+	new Error(
+		'useSqliteAuthState: the SQLite handle has an externally started active transaction. ' +
+			'Commit or roll back that transaction first; writes through this store must commit durably on their own and never join a caller transaction.'
+	)
 
 const runChanges = (result: unknown): number => {
 	if (result && typeof result === 'object' && 'changes' in result) {
@@ -137,45 +141,11 @@ const wrapBetterSqlite = (db: BetterSqlite3Database): SqliteHandle => ({
 			tx.immediate()
 		}
 	},
+	inTransaction: () => db.inTransaction === true,
 	close: () => {
 		db.close()
 	}
 })
-
-/**
- * Starts a `BEGIN IMMEDIATE` transaction. Returns false when a transaction
- * is already open on the handle. `isTransaction` exists from Node 22.16;
- * older versions are detected by SQLite's nested-transaction error.
- */
-const beginImmediate = (db: NodeSqliteDatabase): boolean => {
-	if (db.isTransaction === true) return false
-	try {
-		db.exec('BEGIN IMMEDIATE')
-		return true
-	} catch (err) {
-		if (db.isTransaction === undefined && /within a transaction/i.test(errorMessage(err))) {
-			return false
-		}
-		throw err
-	}
-}
-
-/** Runs `fn` in a savepoint of the caller's transaction; a throw undoes only this call. */
-const runInSavepoint = (db: NodeSqliteDatabase, fn: () => void): void => {
-	db.exec(`SAVEPOINT ${SAVEPOINT}`)
-	try {
-		fn()
-		db.exec(`RELEASE ${SAVEPOINT}`)
-	} catch (err) {
-		try {
-			db.exec(`ROLLBACK TO ${SAVEPOINT}`)
-			db.exec(`RELEASE ${SAVEPOINT}`)
-		} catch {
-			// the caller's transaction may already be gone; the original error wins.
-		}
-		throw err
-	}
-}
 
 const wrapNodeSqlite = (db: NodeSqliteDatabase): SqliteHandle => ({
 	exec: sql => {
@@ -190,15 +160,13 @@ const wrapNodeSqlite = (db: NodeSqliteDatabase): SqliteHandle => ({
 				({ [Symbol.iterator]: () => stmt.iterate(...params) }) as IterableIterator<unknown>
 		}
 	},
-	// `DatabaseSync` has no transaction helper, so do what better-sqlite3's
-	// `.immediate` does: take the write lock up front and commit or roll
-	// back the whole call. Inside a transaction the caller opened, nest
-	// through a savepoint like better-sqlite3 does.
+	// `DatabaseSync` has no transaction helper. Take the write lock up
+	// front and commit or roll back the whole call. The caller guards in
+	// `useSqliteAuthState` reject externally started transactions before
+	// this runs, so `BEGIN IMMEDIATE` here always opens a transaction
+	// owned by this store; if it throws, nothing of ours is rolled back.
 	immediateTransaction: fn => () => {
-		if (!beginImmediate(db)) {
-			runInSavepoint(db, fn)
-			return
-		}
+		db.exec('BEGIN IMMEDIATE')
 		try {
 			fn()
 			db.exec('COMMIT')
@@ -211,12 +179,14 @@ const wrapNodeSqlite = (db: NodeSqliteDatabase): SqliteHandle => ({
 			throw err
 		}
 	},
+	// Live read: a snapshot taken at wrap time would miss a transaction
+	// the caller starts afterwards through their own handle reference.
+	inTransaction: () => db.isTransaction === true,
 	close: () => {
 		db.close()
 	}
 })
 
-type BetterSqliteConstructor = new (path: string) => BetterSqlite3Database
 type NodeSqliteConstructor = new (path: string) => NodeSqliteDatabase
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -227,13 +197,6 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 // `node:sqlite` types from failing the build.
 const loadSqliteModule = async (specifier: string): Promise<Record<string, unknown> | undefined> =>
 	asRecord(await import(specifier))
-
-const loadBetterSqlite = async (): Promise<BetterSqliteConstructor> => {
-	const mod = await loadSqliteModule('better-sqlite3')
-	const ctor = mod?.default ?? mod
-	if (typeof ctor !== 'function') throw new TypeError('`better-sqlite3` does not export a constructor')
-	return ctor as BetterSqliteConstructor
-}
 
 const loadNodeSqlite = async (): Promise<NodeSqliteConstructor> => {
 	const mod = await loadSqliteModule('node:sqlite')
@@ -256,90 +219,32 @@ const wrapDatabase = (db: BetterSqlite3Database | NodeSqliteDatabase): SqliteHan
 }
 
 /**
- * Open `dbPath` with the requested driver, or pick one: `node:sqlite` if
- * it imports, else `better-sqlite3`, else throw an error naming both.
+ * Open `dbPath` with Node's built-in `node:sqlite` only. This project
+ * adds no SQLite dependency; callers needing a different SQLite
+ * library pass a pre-opened handle as `{ database }` instead.
  */
-const openSqlite = async (dbPath: string, driver?: SqliteAuthStateDriver): Promise<SqliteHandle> => {
-	// `busy_timeout` is connection-local, so setting it cannot mutate a
-	// foreign database file before the format guard below has run.
-	const openNodeSqlite = (DatabaseSync: NodeSqliteConstructor): SqliteHandle => {
-		const db = wrapNodeSqlite(new DatabaseSync(dbPath))
-		try {
-			db.exec('PRAGMA busy_timeout = 5000')
-		} catch (err) {
-			try {
-				db.close()
-			} catch {
-				// best-effort — original error wins.
-			}
-			throw err
-		}
-		return db
-	}
-	const openBetterSqlite = (Database: BetterSqliteConstructor): SqliteHandle => {
-		const db = wrapBetterSqlite(new Database(dbPath))
-		try {
-			db.exec('PRAGMA busy_timeout = 5000')
-		} catch (err) {
-			try {
-				db.close()
-			} catch {
-				// best-effort — original error wins.
-			}
-			throw err
-		}
-		return db
-	}
-	if (driver === 'better-sqlite3') {
-		let Database: BetterSqliteConstructor
-		try {
-			Database = await loadBetterSqlite()
-		} catch (err) {
-			throw withCause(
-				`\`better-sqlite3\` could not be loaded for \`useSqliteAuthState\`. Either ${BETTER_SQLITE_HINT}, or ${NODE_SQLITE_HINT} by passing \`driver: 'node:sqlite'\`.`,
-				err
-			)
-		}
-		return openBetterSqlite(Database)
-	}
-	if (driver === 'node:sqlite') {
-		let DatabaseSync: NodeSqliteConstructor
-		try {
-			DatabaseSync = await loadNodeSqlite()
-		} catch (err) {
-			throw withCause(
-				`\`node:sqlite\` is not available in this Node.js runtime (${process.version}). Either ${NODE_SQLITE_HINT}, or ${BETTER_SQLITE_HINT} and pass \`driver: 'better-sqlite3'\`.`,
-				err
-			)
-		}
-		return openNodeSqlite(DatabaseSync)
-	}
-	if (driver !== undefined) {
-		throw new Error(`Unknown \`useSqliteAuthState\` driver: ${String(driver)}. Use 'better-sqlite3' or 'node:sqlite'.`)
-	}
-	// The built-in driver needs no installed package and no native build,
-	// so it wins when the runtime provides it. Constructing the handle is
-	// inside the try because a missing or mismatched driver only fails
-	// when its module loads or its constructor runs.
-	let nodeSqliteError: unknown
+const openSqlite = async (dbPath: string): Promise<SqliteHandle> => {
+	const unavailable = (cause: unknown): Error =>
+		withCause(
+			`\`node:sqlite\` is not available in this Node.js runtime (${process.version}). Either ${NODE_SQLITE_HINT}.`,
+			cause
+		)
+	let DatabaseSync: NodeSqliteConstructor
 	try {
-		const DatabaseSync = await loadNodeSqlite()
-		return openNodeSqlite(DatabaseSync)
+		DatabaseSync = await loadNodeSqlite()
 	} catch (err) {
-		nodeSqliteError = err
+		throw unavailable(err)
 	}
-	let betterSqliteError: unknown
+	let db: SqliteHandle
 	try {
-		const Database = await loadBetterSqlite()
-		return openBetterSqlite(Database)
+		db = wrapNodeSqlite(new DatabaseSync(dbPath))
+		// Connection-local setting; doing it here cannot write to a
+		// foreign database beyond opening it.
+		db.exec('PRAGMA busy_timeout = 5000')
 	} catch (err) {
-		betterSqliteError = err
+		throw unavailable(err)
 	}
-	throw withCause(
-		`\`useSqliteAuthState\` needs a SQLite driver. Either ${BETTER_SQLITE_HINT}, or ${NODE_SQLITE_HINT}. ` +
-			`(node:sqlite: ${errorMessage(nodeSqliteError)}; better-sqlite3: ${errorMessage(betterSqliteError)})`,
-		[nodeSqliteError, betterSqliteError]
-	)
+	return db
 }
 
 const upstreamFormatError = (): Error =>
@@ -407,6 +312,14 @@ const rowText = (row: unknown, field: string): string | undefined => {
 /**
  * SQLite-backed authentication state for Baileyrs.
  *
+ * Default path: `{ dbPath }` always opens Node's built-in
+ * `node:sqlite`; this project adds no SQLite dependency and there is
+ * no driver option. Injection path: `{ database }` accepts a
+ * pre-opened idle `node:sqlite` or caller-installed better-sqlite3
+ * handle, used structurally without importing that package. This is
+ * not a drop-in replacement for upstream `useSqliteAuthState` options
+ * or its on-disk format.
+ *
  * This helper creates a new Baileyrs-format database holding the bridge
  * byte store in a single table. It reuses the existing native-store
  * projection, atomic callbacks, and device hydration; it does not
@@ -416,6 +329,14 @@ const rowText = (row: unknown, field: string): string | undefined => {
  * `synchronous = FULL`, so a write that resolves has been synced to
  * disk. Every store operation either commits fully before resolving or
  * leaves the previous state untouched, including multi-row patches.
+ *
+ * Transaction ownership: the handle must be idle when passed in, and
+ * the caller must not start a transaction on it while the store is in
+ * use. Writes refuse while an externally started transaction is active
+ * instead of joining it, so a resolved write always commits durably on
+ * its own. A failed initialization never closes a caller-supplied
+ * handle. Handles opened by `{ dbPath }` are closed on init failure so
+ * their descriptor does not leak.
  *
  * Lifecycle:
  *   - `close()` closes the underlying handle. A second `close()` after a
@@ -439,9 +360,10 @@ export const useSqliteAuthState = async (
 	opts: SqliteAuthStateOptions
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void>; close: () => void }> => {
 	if (!opts || typeof opts !== 'object') throw new TypeError('useSqliteAuthState requires an options object')
-	if (opts.driver !== undefined && opts.driver !== 'better-sqlite3' && opts.driver !== 'node:sqlite') {
-		throw new Error(
-			`Unknown \`useSqliteAuthState\` driver: ${String(opts.driver)}. Use 'better-sqlite3' or 'node:sqlite'.`
+	if ('driver' in opts && (opts as { driver?: unknown }).driver !== undefined) {
+		throw new TypeError(
+			'useSqliteAuthState has no `driver` option: `{ dbPath }` always opens the built-in `node:sqlite`. ' +
+				'To use another SQLite library, install it yourself and pass a pre-opened handle as `{ database }`.'
 		)
 	}
 	if (!opts.database && (typeof opts.dbPath !== 'string' || opts.dbPath.length === 0)) {
@@ -455,8 +377,9 @@ export const useSqliteAuthState = async (
 	let handle: SqliteHandle | undefined
 	const ownsHandle = !opts.database
 	try {
-		handle = opts.database ? wrapDatabase(opts.database) : await openSqlite(opts.dbPath as string, opts.driver)
+		handle = opts.database ? wrapDatabase(opts.database) : await openSqlite(opts.dbPath as string)
 		const db = handle
+		if (db.inTransaction()) throw externalTransactionError()
 
 		// Format guard runs before any write pragma or DDL, so refusing a
 		// foreign database leaves its file untouched.
@@ -479,14 +402,44 @@ export const useSqliteAuthState = async (
 		db.exec('PRAGMA journal_mode = WAL')
 		db.exec('PRAGMA synchronous = FULL')
 
+		let closed = false
+		let ownedDepth = 0
+		const assertOpen = (): void => {
+			if (closed) {
+				throw new Error('sqlite auth store is closed; reopen it with useSqliteAuthState to resume')
+			}
+		}
+		const assertWritable = (): void => {
+			assertOpen()
+			if (ownedDepth === 0 && db.inTransaction()) throw externalTransactionError()
+		}
+		// Runs `fn` in a transaction owned by this store. A re-entrant call
+		// from inside a running transaction joins that transaction only;
+		// an externally started transaction is refused before anything
+		// is written, so no write can resolve inside a caller transaction
+		// that a later caller rollback would silently undo.
+		const runImmediate = (fn: () => void): void => {
+			if (ownedDepth > 0) {
+				fn()
+				return
+			}
+			assertWritable()
+			ownedDepth++
+			try {
+				db.immediateTransaction(fn)()
+			} finally {
+				ownedDepth--
+			}
+		}
+
 		if (!tables.has(META_TABLE)) {
-			db.immediateTransaction(() => {
+			runImmediate(() => {
 				db.exec(`CREATE TABLE IF NOT EXISTS ${META_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
 				db.exec(
 					`CREATE TABLE IF NOT EXISTS ${KV_TABLE} (store TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (store, key))`
 				)
 				db.prepare(`INSERT OR IGNORE INTO ${META_TABLE} (key, value) VALUES (?, ?)`).run(FORMAT_KEY, FORMAT_VALUE)
-			})()
+			})
 		}
 
 		const stmts = {
@@ -505,12 +458,6 @@ export const useSqliteAuthState = async (
 			removePrefix: db.prepare(`DELETE FROM ${KV_TABLE} WHERE store = ? AND substr(key, 1, length(?)) = ?`)
 		}
 
-		let closed = false
-		const assertOpen = (): void => {
-			if (closed) {
-				throw new Error('sqlite auth store is closed; reopen it with useSqliteAuthState to resume')
-			}
-		}
 		const getRaw = (store: string, key: string): Uint8Array | null => rowBytes(stmts.select.get(store, key))
 
 		const rows: AtomicRowView = {
@@ -535,31 +482,30 @@ export const useSqliteAuthState = async (
 
 		const store: NonNullable<AuthenticationState['store']> = {
 			...atomicCallbacks(async change => {
-				assertOpen()
 				// The callback is synchronous by contract and the whole
 				// transaction runs without an await in between, so no
 				// other call on this handle can interleave inside it.
-				db.immediateTransaction(() => change(rows))()
+				runImmediate(() => change(rows))
 			}),
 			async get(storeName, key) {
 				assertOpen()
 				return getRaw(storeName, key)
 			},
 			async set(storeName, key, value) {
-				assertOpen()
+				assertWritable()
 				stmts.upsert.run(storeName, key, Uint8Array.from(value))
 			},
 			async delete(storeName, key) {
-				assertOpen()
+				assertWritable()
 				stmts.remove.run(storeName, key)
 			},
 			async setMany(storeName, entries) {
-				assertOpen()
+				assertWritable()
 				const additions = entries.map(([key, value]) => [key, Uint8Array.from(value)] as const)
 				if (additions.length === 0) return
-				db.immediateTransaction(() => {
+				runImmediate(() => {
 					for (const [key, value] of additions) stmts.upsert.run(storeName, key, value)
-				})()
+				})
 			},
 			async getMany(storeName, keys) {
 				assertOpen()
@@ -571,12 +517,12 @@ export const useSqliteAuthState = async (
 				return out
 			},
 			async deleteMany(storeName, keys) {
-				assertOpen()
+				assertWritable()
 				const requested = [...keys]
 				if (requested.length === 0) return
-				db.immediateTransaction(() => {
+				runImmediate(() => {
 					for (const key of requested) stmts.remove.run(storeName, key)
-				})()
+				})
 			},
 			async listKeys(storeName, prefix = '') {
 				assertOpen()
@@ -585,7 +531,7 @@ export const useSqliteAuthState = async (
 				return out
 			},
 			async deletePrefix(storeName, prefix) {
-				assertOpen()
+				assertWritable()
 				return stmts.removePrefix.run(storeName, prefix, prefix).changes
 			},
 			capabilities: { batch: true, enumerate: true, prefixDelete: true },
@@ -610,6 +556,7 @@ export const useSqliteAuthState = async (
 			},
 			close: () => {
 				if (closed) return
+				if (ownedDepth > 0) throw new Error('sqlite auth store cannot be closed during an active store transaction')
 				// Only a successful underlying close marks the store
 				// closed. A failed close propagates, leaves the handle
 				// usable, and can be retried; committed rows are already
