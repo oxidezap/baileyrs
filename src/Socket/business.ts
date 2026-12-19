@@ -210,6 +210,7 @@ const readWhenComplete = async <T extends { state: string }>(
 	let result = await read()
 	if (result.state === 'complete') return result as Extract<T, { state: 'complete' }>
 	let syncError: unknown
+	let timer: unknown
 	try {
 		const syncing = bridge.syncChatAssignments?.()
 		if (syncing) {
@@ -218,20 +219,22 @@ const readWhenComplete = async <T extends { state: string }>(
 				// itself keeps running coalesced in the core; abandoning
 				// the await only bounds this read, which then rechecks
 				// and refuses below if nothing completed in time.
-				let timer: unknown
 				let timedOut = false
-				await Promise.race([
-					syncing,
-					new Promise<void>(resolve => {
-						timer = unrefTimer(
-							setTimeout(() => {
-								timedOut = true
-								resolve()
-							}, timeoutMs)
-						)
-					})
-				])
-				if (timer !== undefined) clearTimeout(timer as ReturnType<typeof setTimeout>)
+				try {
+					await Promise.race([
+						syncing,
+						new Promise<void>(resolve => {
+							timer = unrefTimer(
+								setTimeout(() => {
+									timedOut = true
+									resolve()
+								}, timeoutMs)
+							)
+						})
+					])
+				} finally {
+					if (timer !== undefined) clearTimeout(timer as ReturnType<typeof setTimeout>)
+				}
 				if (timedOut) {
 					syncError = new Boom('Timed out waiting for chat assignment sync', { statusCode: 408 })
 				}
