@@ -688,7 +688,8 @@ const DISPATCHERS: DispatcherMap = {
 				probeRaw: evt.receiptTypeRaw ?? null,
 				probeStatus: status ?? null,
 				probeSender: evt.senderJid ?? null,
-				probeGroup: evt.isGroup
+				probeGroup: evt.isGroup,
+				probeChat: evt.chatJid
 			},
 			'probe receipt'
 		)
