@@ -48,19 +48,27 @@ import type { ILogger } from '../Utils/logger.ts'
 type OwnerState =
 	| { readonly phase: 'starting' }
 	| { readonly phase: 'running'; readonly client: WasmWhatsAppClient }
-	| { readonly phase: 'closing'; readonly client: WasmWhatsAppClient | undefined; readonly done: Promise<void> }
+	| {
+			readonly phase: 'closing'
+			readonly client: WasmWhatsAppClient | undefined
+			readonly done: Promise<void>
+			/** Terminal closes end the owner; generation cycles return to starting for the next client. */
+			readonly terminal: boolean
+	  }
 	| { readonly phase: 'closed'; readonly done: Promise<void> }
 
 export interface BridgeClientOwnerOptions {
 	logger: ILogger
 	/**
-	 * The socket's own shutdown work. Receives the adopted client, if there is
-	 * one, while it is still usable, and the error teardown was started with.
+	 * The socket's own shutdown work for one client generation. Receives the
+	 * adopted client, if there is one, while it is still usable, the error
+	 * teardown was started with, and whether this close is the terminal one
+	 * (socket end handlers belong to terminal closes only).
 	 *
-	 * Runs once. Throwing propagates to `close()`'s callers; the client is
-	 * released either way.
+	 * Runs once per generation. Throwing propagates to `close()`'s callers;
+	 * the client is released either way.
 	 */
-	teardown: (client: WasmWhatsAppClient | undefined, error: Error | undefined) => Promise<void>
+	teardown: (client: WasmWhatsAppClient | undefined, error: Error | undefined, terminal: boolean) => Promise<void>
 	/**
 	 * Hand the client back to the bridge. Separate from `teardown` because
 	 * ordering matters and the two have different failure semantics: this one
@@ -82,6 +90,13 @@ export interface BridgeClientOwner {
 	isClosing: () => boolean
 	/** Runs teardown once; later callers await that same run. */
 	close: (error: Error | undefined) => Promise<void>
+	/**
+	 * Tear down only the current client generation and return to `starting`,
+	 * so a managed socket can adopt a fresh client on the next connect. A
+	 * terminal close already in flight is joined, not cycled. Resolves at
+	 * once when no generation is running.
+	 */
+	cycle: (error: Error | undefined) => Promise<void>
 	/**
 	 * Drop the client without tearing the socket down — for a startup that
 	 * failed after adopting, where the client exists but its read loop never
@@ -127,11 +142,16 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 		while (pendingReleases.size) await Promise.all(pendingReleases)
 	}
 
-	const runClose = async (client: WasmWhatsAppClient | undefined, error: Error | undefined, done: Promise<void>) => {
+	const runClose = async (
+		client: WasmWhatsAppClient | undefined,
+		error: Error | undefined,
+		done: Promise<void>,
+		terminal: boolean
+	) => {
 		try {
-			await teardown(client, error)
+			await teardown(client, error, terminal)
 		} finally {
-			state = { phase: 'closed', done }
+			state = terminal ? { phase: 'closed', done } : { phase: 'starting' }
 			if (client) await releaseQuietly(client)
 			// A `discard()` in flight when this close started put the client
 			// back in `starting`, so the capture above found none and teardown
@@ -140,6 +160,34 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 			// freed, which is what the caller is told it can rely on.
 			await drainReleases()
 		}
+	}
+
+	const closeTerminal = (error: Error | undefined): Promise<void> => {
+		if (state.phase === 'closed') {
+			logger.trace({ trace: error?.stack }, 'already closing; awaiting the in-flight teardown')
+			return state.done
+		}
+		if (state.phase === 'closing') {
+			if (state.terminal) {
+				logger.trace({ trace: error?.stack }, 'already closing; awaiting the in-flight teardown')
+				return state.done
+			}
+			// A generation cycle is finishing: join it, then close the
+			// fresh starting state terminally so socket teardown still
+			// runs exactly once.
+			return state.done.then(() => closeTerminal(error))
+		}
+
+		const client = state.phase === 'running' ? state.client : undefined
+		// Deferred by a microtask so the `closing` state below is stored
+		// before any teardown work runs. Calling `runClose` inline would
+		// execute its body eagerly up to the first `await` — teardown starts
+		// by closing the transport — and anything reached synchronously that
+		// calls back into `close()` would find no in-flight close and start
+		// a second teardown, releasing the same wasm handle twice.
+		const done: Promise<void> = Promise.resolve().then(() => runClose(client, error, done, true))
+		state = { phase: 'closing', client, done, terminal: true }
+		return done
 	}
 
 	return {
@@ -159,21 +207,17 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 
 		isClosing: () => state.phase === 'closing' || state.phase === 'closed',
 
-		close: error => {
-			if (state.phase === 'closing' || state.phase === 'closed') {
-				logger.trace({ trace: error?.stack }, 'already closing; awaiting the in-flight teardown')
+		close: closeTerminal,
+
+		cycle: error => {
+			if (state.phase === 'closed' || state.phase === 'closing') {
 				return state.done
 			}
+			if (state.phase === 'starting') return Promise.resolve()
 
-			const client = state.phase === 'running' ? state.client : undefined
-			// Deferred by a microtask so the `closing` state below is stored
-			// before any teardown work runs. Calling `runClose` inline would
-			// execute its body eagerly up to the first `await` — teardown starts
-			// by closing the transport — and anything reached synchronously that
-			// calls back into `close()` would find no in-flight close and start
-			// a second teardown, releasing the same wasm handle twice.
-			const done: Promise<void> = Promise.resolve().then(() => runClose(client, error, done))
-			state = { phase: 'closing', client, done }
+			const { client } = state
+			const done: Promise<void> = Promise.resolve().then(() => runClose(client, error, done, false))
+			state = { phase: 'closing', client, done, terminal: false }
 			return done
 		},
 

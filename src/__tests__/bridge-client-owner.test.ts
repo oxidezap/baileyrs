@@ -32,26 +32,27 @@ interface Harness {
 	/** Ordered log of every lifecycle effect, for asserting sequence not just occurrence. */
 	trace: string[]
 	client: (name?: string) => WasmWhatsAppClient
-	teardownCalls: Array<{ client: WasmWhatsAppClient | undefined; error: Error | undefined }>
+	teardownCalls: Array<{ client: WasmWhatsAppClient | undefined; error: Error | undefined; terminal: boolean }>
 }
 
 const makeHarness = (
 	overrides: {
-		teardown?: (client: WasmWhatsAppClient | undefined, error: Error | undefined) => Promise<void>
+		teardown?: (client: WasmWhatsAppClient | undefined, error: Error | undefined, terminal: boolean) => Promise<void>
 		release?: (client: WasmWhatsAppClient) => Promise<void>
 	} = {}
 ): Harness => {
 	const trace: string[] = []
-	const teardownCalls: Array<{ client: WasmWhatsAppClient | undefined; error: Error | undefined }> = []
+	const teardownCalls: Array<{ client: WasmWhatsAppClient | undefined; error: Error | undefined; terminal: boolean }> =
+		[]
 
 	const client = (name = 'client') => ({ name }) as unknown as WasmWhatsAppClient
 
 	const owner = makeBridgeClientOwner({
 		logger: noopLogger as never,
-		teardown: async (adopted, error) => {
-			teardownCalls.push({ client: adopted, error })
+		teardown: async (adopted, error, terminal) => {
+			teardownCalls.push({ client: adopted, error, terminal })
 			trace.push(adopted ? 'teardown(with-client)' : 'teardown(no-client)')
-			if (overrides.teardown) await overrides.teardown(adopted, error)
+			if (overrides.teardown) await overrides.teardown(adopted, error, terminal)
 		},
 		release: async adopted => {
 			trace.push(`release(${(adopted as unknown as { name: string }).name})`)
@@ -129,6 +130,15 @@ describe('bridge client owner: close', () => {
 		await h.owner.close(boom)
 
 		expect(h.teardownCalls[0]?.error).toBe(boom)
+	})
+
+	it('marks a terminal close as terminal for teardown', async () => {
+		const h = makeHarness()
+		h.owner.adopt(h.client())
+
+		await h.owner.close(undefined)
+
+		expect(h.teardownCalls[0]?.terminal).toBe(true)
 	})
 
 	it('runs once, and later callers await that same run', async () => {
@@ -371,5 +381,67 @@ describe('bridge client owner: discard', () => {
 		await h.owner.discard()
 
 		expect(h.trace).toEqual([])
+	})
+})
+
+describe('bridge client owner: cycle', () => {
+	it('tears down one generation as non-terminal and returns to starting', async () => {
+		const h = makeHarness()
+		const first = h.client('first')
+		h.owner.adopt(first)
+
+		await h.owner.cycle(new Error('generation over'))
+
+		expect(h.teardownCalls[0]?.terminal).toBe(false)
+		expect(h.teardownCalls[0]?.client).toBe(first)
+		expect(h.trace).toEqual(['teardown(with-client)', 'release(first)'])
+		expect(h.owner.peek()).toBe(undefined)
+		expect(h.owner.isClosing()).toBe(false)
+
+		// The next generation can adopt immediately.
+		const second = h.client('second')
+		expect(h.owner.adopt(second)).toBe(true)
+		await h.owner.close(undefined)
+		expect(h.trace).toEqual(['teardown(with-client)', 'release(first)', 'teardown(with-client)', 'release(second)'])
+		expect(h.teardownCalls[1]?.terminal).toBe(true)
+	})
+
+	it('runs the terminal teardown once when close() lands during a cycle', async () => {
+		let cycleTeardownDone = false
+		const h = makeHarness({
+			teardown: async (_client, _error, terminal) => {
+				if (!terminal) {
+					await wait(120)
+					cycleTeardownDone = true
+				}
+			}
+		})
+		h.owner.adopt(h.client())
+
+		const cycling = h.owner.cycle(undefined)
+		const closing = h.owner.close(undefined)
+		await cycling
+		expect(cycleTeardownDone).toBe(true)
+		await closing
+
+		// Non-terminal generation teardown, then the terminal one over the
+		// fresh starting state — socket teardown still runs exactly once as
+		// terminal.
+		expect(h.teardownCalls.map(call => call.terminal)).toEqual([false, true])
+		expect(h.owner.isClosing()).toBe(true)
+	})
+
+	it('is a no-op when nothing is running, and joins a terminal close', async () => {
+		const h = makeHarness()
+
+		await h.owner.cycle(undefined)
+		expect(h.trace).toEqual([])
+
+		h.owner.adopt(h.client())
+		const closing = h.owner.close(undefined)
+		await h.owner.cycle(undefined)
+		await closing
+		expect(h.teardownCalls.length).toBe(1)
+		expect(h.teardownCalls[0]?.terminal).toBe(true)
 	})
 })
