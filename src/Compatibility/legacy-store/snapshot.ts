@@ -5,7 +5,36 @@ import { join } from 'node:path'
 import { createSnapshotTransactions } from '../../Utils/snapshot-transactions.ts'
 import { defaultSyncDir } from '../../Utils/durable-directory.ts'
 import { rowKey, rowPrefix, type AtomicRows } from '../../Utils/atomic-store.ts'
-import { LegacyMultiFile } from './constants.ts'
+import { LegacyMultiFile, LegacyStore, MirrorStore, RawStore } from './constants.ts'
+import type { SignalDataTypeMap } from '../../Types/Auth.ts'
+
+const SIGNAL_DATA_TYPES: Array<keyof SignalDataTypeMap> = [
+	'pre-key',
+	'session',
+	'sender-key',
+	'sender-key-memory',
+	'app-state-sync-key',
+	'app-state-sync-version',
+	'lid-mapping',
+	'device-list',
+	'tctoken',
+	'identity-key',
+	'message-secret'
+]
+
+/**
+ * Every record type that can appear as a filename prefix, longest first.
+ * `sender-key` is a prefix of `sender-key-memory`, so the longest match
+ * decides ownership when a filename could belong to either type.
+ */
+const KNOWN_RECORD_TYPES = [
+	...new Set<string>([
+		...Object.values(LegacyStore),
+		...Object.values(MirrorStore),
+		...Object.values(RawStore),
+		...SIGNAL_DATA_TYPES
+	])
+].sort((a, b) => b.length - a.length)
 import { BufferJSON } from '../../Utils/generics.ts'
 import type { LegacyKeysStore } from './types.ts'
 
@@ -53,6 +82,8 @@ export const legacySnapshotKeys = async (
 				if (!filename.endsWith(LegacyMultiFile.EXTENSION)) continue
 				const suffix = filename.slice(filenamePrefix.length, -suffixLength)
 				if (decodeEscapes) {
+					const owner = KNOWN_RECORD_TYPES.find(candidate => filename.startsWith(`${candidate}-`))
+					if (owner && owner !== type) continue
 					matches.push(
 						prefix +
 							suffix
