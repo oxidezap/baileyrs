@@ -317,7 +317,11 @@ export const makeBusinessDirectoryMethods = (
 			const agents = await ctx.withClient(async client => {
 				const gated = gatedBusinessDirectoryBridge(client)
 				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents()
-				const result = await readWhenComplete(gated, () => gated.getBusinessAgentsIfComplete!(), ctx.fullConfig.defaultQueryTimeoutMs)
+				const result = await readWhenComplete(
+					gated,
+					() => gated.getBusinessAgentsIfComplete!(),
+					ctx.fullConfig.defaultQueryTimeoutMs
+				)
 				return result.agents
 			})
 			return agents.map(agent => bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined))
@@ -328,7 +332,11 @@ export const makeBusinessDirectoryMethods = (
 			const agent = await ctx.withClient(async client => {
 				const gated = gatedBusinessDirectoryBridge(client)
 				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat)
-				const result = await readWhenComplete(gated, () => gated.getAssignedAgentIfComplete!(chat), ctx.fullConfig.defaultQueryTimeoutMs)
+				const result = await readWhenComplete(
+					gated,
+					() => gated.getAssignedAgentIfComplete!(chat),
+					ctx.fullConfig.defaultQueryTimeoutMs
+				)
 				return result.agent
 			})
 			return agent ? bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined) : undefined
@@ -339,7 +347,11 @@ export const makeBusinessDirectoryMethods = (
 			return ctx.withClient(async client => {
 				const gated = gatedBusinessDirectoryBridge(client)
 				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId)
-				const result = await readWhenComplete(gated, () => gated.getAssignedChatsIfComplete!(agentId), ctx.fullConfig.defaultQueryTimeoutMs)
+				const result = await readWhenComplete(
+					gated,
+					() => gated.getAssignedChatsIfComplete!(agentId),
+					ctx.fullConfig.defaultQueryTimeoutMs
+				)
 				return result.chats
 			})
 		},
