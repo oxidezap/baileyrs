@@ -132,7 +132,14 @@ type MakeSignalRepositoryPublicReturnExact = Assert<
 		Omit<UpstreamSignalRepositoryWithLIDStore, 'lidMapping'> & { lidMapping: UpstreamPublicLIDMappingStore }
 	>
 >
-type WAMediaUploadFunctionExact = Assert<Exact<LocalWAMediaUploadFunction, UpstreamWAMediaUploadFunction>>
+// The local media type set intentionally widens the rc14 pin with the two
+// sticker pack media types upstream 7.2.4 added to its Defaults maps. The
+// local upload function accepts every value the upstream one does, so it
+// stays substitutable where the upstream type is expected, while the
+// reverse direction now fails by design.
+type WAMediaUploadFunctionLocalToUpstream = Assert<
+	Assignable<LocalWAMediaUploadFunction, UpstreamWAMediaUploadFunction>
+>
 
 // The local identity helper intentionally accepts the narrow cache behavior it
 // consumes instead of naming a concrete cache package. Existing upstream
@@ -432,7 +439,7 @@ export type CompatibilityTypeAssertions = [
 	SignalRepositoryExact,
 	MakeSignalRepositoryParametersExact,
 	MakeSignalRepositoryPublicReturnExact,
-	WAMediaUploadFunctionExact,
+	WAMediaUploadFunctionLocalToUpstream,
 	IdentityChangeContextUpstreamToLocal,
 	IdentityChangeHandlerLocalToUpstream,
 	GroupParticipantsEventExact,

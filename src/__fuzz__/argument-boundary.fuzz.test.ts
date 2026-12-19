@@ -394,7 +394,9 @@ const EXPECTED_DOMAINS: Readonly<Record<string, readonly unknown[]>> = {
 		'product-catalog-image',
 		'payment-bg-image',
 		'ptv',
-		'biz-cover-photo'
+		'biz-cover-photo',
+		'sticker-pack',
+		'thumbnail-sticker-pack'
 	],
 	'Socket/core.ts:downloadMedia:type': ['buffer', 'stream'],
 	'Socket/groups.ts:groupSettingUpdate:setting': ['announcement', 'not_announcement', 'locked', 'unlocked'],

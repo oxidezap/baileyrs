@@ -19,6 +19,11 @@ export const MAX_STICKER_PACK_ENTRY_BYTES = 1024 * 1024
 const MAX_STICKER_PACK_SOURCE_BYTES = 16 * 1024 * 1024
 const TRAY_ICON_SIZE = 252
 const STICKER_SIZE = 512
+const PREVIEW_SIZE = 600
+const PREVIEW_CELL = 250
+const PREVIEW_PADDING = 25
+const PREVIEW_GAP = 50
+const PREVIEW_GRID_COUNT = 4
 const PACK_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/
 const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 }
 
@@ -46,6 +51,7 @@ type SharpFactory = (input: unknown) => {
 		webp: () => { toBuffer: () => Promise<Buffer> }
 		png: () => { toBuffer: () => Promise<Buffer> }
 	}
+	composite: (overlays: unknown[]) => { png: () => { toBuffer: () => Promise<Buffer> } }
 }
 
 const loadSharp = async (): Promise<SharpFactory | undefined> => {
@@ -217,6 +223,35 @@ const toTrayIcon = async (cover: Buffer, sharp: SharpFactory | undefined): Promi
 	throw new Boom('the sticker pack cover must be a PNG unless sharp is installed', { statusCode: 400 })
 }
 
+/**
+ * Preview thumbnail rendered from the converted stickers, as upstream does:
+ * the first sticker alone under four stickers, otherwise a 2x2 grid. Needs
+ * sharp. Returns undefined without it or without stickers.
+ */
+const renderPreview = async (stickers: Buffer[], sharp: SharpFactory | undefined): Promise<Buffer | undefined> => {
+	const [first] = stickers
+	if (!sharp || !first) return undefined
+	if (stickers.length < PREVIEW_GRID_COUNT) {
+		return sharp(first).resize(PREVIEW_SIZE, PREVIEW_SIZE, { fit: 'contain', background: TRANSPARENT }).png().toBuffer()
+	}
+	const cells = await Promise.all(
+		stickers.slice(0, PREVIEW_GRID_COUNT).map(async (sticker, index) => ({
+			input: await sharp(sticker)
+				.resize(PREVIEW_CELL, PREVIEW_CELL, { fit: 'contain', background: TRANSPARENT })
+				.png()
+				.toBuffer(),
+			left: PREVIEW_PADDING + (index % 2) * (PREVIEW_CELL + PREVIEW_GAP),
+			top: PREVIEW_PADDING + Math.floor(index / 2) * (PREVIEW_CELL + PREVIEW_GAP)
+		}))
+	)
+	return sharp({
+		create: { width: PREVIEW_SIZE, height: PREVIEW_SIZE, channels: 4, background: TRANSPARENT }
+	})
+		.composite(cells)
+		.png()
+		.toBuffer()
+}
+
 const validatePack = (pack: StickerPackOptions, jid?: string): void => {
 	if (jid && isJidNewsletter(jid)) {
 		throw new Boom('sticker packs cannot be sent to channels', { statusCode: 400 })
@@ -253,15 +288,18 @@ export interface StickerPackPrepareOptions {
 	logger?: ILogger
 	jid?: string
 	options?: RequestInit
-	upload?: (media: Buffer, opts: { mediaType: MediaType }) => Promise<UploadMediaResult>
+	upload?: (media: Buffer, opts: { mediaType: MediaType; mediaKey?: Uint8Array }) => Promise<UploadMediaResult>
 }
 
 /**
  * Zips, encrypts, and uploads a sticker pack, and returns the
- * `stickerPackMessage` that points at it. Upload goes through the caller
- * upload function, because the bridge codec has no `sticker-pack` media
- * type yet. Without one, this refuses with a 501 instead of uploading the
- * pack under a wrong media type.
+ * `stickerPackMessage` that points at it. Upload goes through the given
+ * upload function (the socket supplies the bridge default on the send
+ * path). Without one, this refuses with a 501 instead of uploading the
+ * pack under a wrong media type. A rendered preview thumbnail uploads
+ * second under the pack media key, as upstream does; custom upload
+ * functions receive that key in their options and must reuse it for the
+ * thumbnail upload to stay decryptable.
  */
 export const prepareStickerPackMessage = async (
 	pack: StickerPackOptions,
@@ -270,7 +308,7 @@ export const prepareStickerPackMessage = async (
 	validatePack(pack, options.jid)
 	if (!options.upload) {
 		throw new Boom(
-			'sticker pack upload needs a custom upload function (options.upload): the bridge codec does not support the sticker-pack media type yet',
+			'sticker pack upload needs an upload function (options.upload): sendMessage supplies the bridge default',
 			{ statusCode: 501 }
 		)
 	}
@@ -324,10 +362,37 @@ export const prepareStickerPackMessage = async (
 		...stickers.map((sticker, index) => ({ name: sticker.fileName, data: webps[index]! })),
 		{ name: trayIconFileName, data: trayIcon }
 	])
+	let preview: Buffer | undefined
+	try {
+		preview = await renderPreview(webps, sharp)
+	} catch (error) {
+		options.logger?.warn({ error }, 'sticker pack preview rendering failed; sending without a thumbnail')
+	}
 	const packResult = await options.upload(zip, { mediaType: 'sticker-pack' as MediaType })
 	options.logger?.debug({ stickerPackId, stickers: stickers.length }, 'uploaded sticker pack')
 	if (!packResult.directPath) {
 		throw new Boom('the sticker pack upload returned no directPath', { statusCode: 500 })
+	}
+	let thumbnail:
+		| { thumbnailDirectPath: string; thumbnailSha256?: Uint8Array; thumbnailEncSha256?: Uint8Array }
+		| undefined
+	if (preview && packResult.mediaKey) {
+		const previewResult = await options.upload(preview, {
+			mediaType: 'thumbnail-sticker-pack' as MediaType,
+			mediaKey: packResult.mediaKey
+		})
+		if (previewResult.directPath) {
+			thumbnail = {
+				thumbnailDirectPath: previewResult.directPath,
+				thumbnailSha256: previewResult.fileSha256,
+				thumbnailEncSha256: previewResult.fileEncSha256
+			}
+		} else {
+			options.logger?.warn(
+				{ stickerPackId },
+				'sticker pack preview upload returned no directPath; sending without a thumbnail'
+			)
+		}
 	}
 	return {
 		stickerPackId,
@@ -341,6 +406,7 @@ export const prepareStickerPackMessage = async (
 		directPath: packResult.directPath,
 		mediaKeyTimestamp: Math.floor(Date.now() / 1000),
 		...(pack.description ? { packDescription: pack.description } : {}),
+		...thumbnail,
 		trayIconFileName,
 		stickerPackSize: zip.length
 	}
