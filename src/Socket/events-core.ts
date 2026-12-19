@@ -437,13 +437,17 @@ const emitConnectionUpdate = (ctx: SocketContext, update: Partial<ConnectionStat
 const DISPATCHERS: DispatcherMap = {
 	// ── Connection lifecycle ──
 	connected: (_, { ctx }) => {
-		// Upstream marks the account unavailable on open when it is not marked online,
-		// from a listener that runs before the caller's, so a caller's presence wins.
-		if (ctx.fullConfig.markOnlineOnConnect === false) {
-			ctx
-				.withClient(client => client.sendPresence('unavailable'))
-				.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
-		}
+		// Mirror upstream chats.js on open: announce presence from a listener
+		// that runs before the caller's, so a caller's presence wins. The
+		// bridge automatic policy may announce available too. Sending it here
+		// as well matters when the engine automatic send never fires (the
+		// fresh-companion initial-sync path), which otherwise leaves this
+		// client's delivery receipts going out as inactive.
+		ctx
+			.withClient(client =>
+				client.sendPresence(ctx.fullConfig.markOnlineOnConnect === false ? 'unavailable' : 'available')
+			)
+			.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
 		emitConnectionUpdate(ctx, { connection: 'open' })
 	},
 	offlineSyncCompleted: (_, { ctx }) =>

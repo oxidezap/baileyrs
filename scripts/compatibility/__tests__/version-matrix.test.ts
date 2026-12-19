@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import type { CompatibilityReport } from '../audit-core.ts'
 import {
@@ -179,6 +179,45 @@ describe('upstream version matrix pins', () => {
 		assert.equal(strictMatrixFailed(snapshot([entry({ truncated: true, evidenceComplete: false })])), true)
 		assert.equal(strictMatrixFailed(snapshot([entry({ diagnostics: 2, evidenceComplete: false })])), true)
 		assert.equal(strictMatrixFailed(snapshot([])), true)
+	})
+
+	it('normalizes locations and type text for installs and builds outside the repository', () => {
+		const category = { matched: 0, missing: 1, mismatched: 0, extra: 0, total: 1, coverage: 0 }
+		const installDir = resolve('/tmp/matrix-A/7.2.4/package')
+		const report = {
+			localEntry: resolve('/tmp/some-build/lib/index.d.ts'),
+			upstreamEntry: resolve(installDir, 'lib/index.d.ts'),
+			maxDepth: 3,
+			maxItems: 50000,
+			truncated: false,
+			droppedItems: 0,
+			scopes: ['exports'],
+			diagnostics: [],
+			summary: {
+				...category,
+				categories: { exports: category, functions: category, fields: category, events: category }
+			},
+			items: [
+				{
+					category: 'exports',
+					path: 'missingThing',
+					status: 'missing',
+					upstreamLocation: `${relative(process.cwd(), resolve(installDir, 'lib/Types/Events.d.ts'))}:3:5`,
+					localLocation: `${relative(process.cwd(), resolve('/tmp/some-build/lib/Socket/core.d.ts'))}:9:1`,
+					expected: 'typeof import("/tmp/matrix-A/7.2.4/package/lib/hidden")'
+				}
+			]
+		} as unknown as CompatibilityReport
+		const pin = BAILEYS_VERSION_PINS.find(candidate => candidate.version === '7.2.4')!
+		const entry = normalizeReport(report, pin, {
+			installPackageDir: installDir,
+			declarationEntry: resolve(installDir, 'lib/index.d.ts'),
+			includeItems: true,
+			localEntryDir: resolve('/tmp/some-build/lib')
+		})
+		assert.equal(entry.items?.[0]?.upstreamLocation, 'baileys@7.2.4/lib/Types/Events.d.ts:3:5')
+		assert.equal(entry.items?.[0]?.localLocation, 'lib/Socket/core.d.ts:9:1')
+		assert.equal(entry.items?.[0]?.expected, 'typeof import("baileys@7.2.4/lib/hidden")')
 	})
 
 	it('strict CLI mode requires tarballs', () => {
