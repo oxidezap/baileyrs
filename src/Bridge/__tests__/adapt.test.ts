@@ -807,25 +807,11 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
 			}
 		})
-		it('keeps chat theme and contact note events out of Baileys events', () => {
-			// A chat theme rides a protocol message with no Baileys event,
-			// and contact notes have no upstream event either. Both stay
-			// acknowledged as noop, with no payload field copied across.
+		it('keeps contact note events out of Baileys events', () => {
+			// Contact notes have no upstream event. Shared chat themes are
+			// the Baileyrs extension below and do surface, typed.
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
 			const events = [
-				{
-					type: 'chat_theme_update',
-					data: {
-						chat: jid('5511', 's.whatsapp.net'),
-						sender: jid('5511', 's.whatsapp.net'),
-						message_id: 'MSG-1',
-						timestamp: 1_734_000_000,
-						setting_timestamp_ms: 1_734_000_000_000,
-						clear_theme: false,
-						theme: { color_scheme_id: 'Emerald', wallpaper: null },
-						is_from_me: true
-					}
-				},
 				{
 					type: 'note_edit_update',
 					data: {
@@ -841,6 +827,32 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			for (const event of events) {
 				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
 			}
+
+			expect(
+				adaptBridgeEvent({
+					type: 'chat_theme_update',
+					data: {
+						chat: jid('5511', 's.whatsapp.net'),
+						sender: jid('5511', 's.whatsapp.net'),
+						message_id: 'MSG-1',
+						timestamp: 1_734_000_000,
+						setting_timestamp_ms: 1_734_000_000_000,
+						clear_theme: false,
+						theme: { color_scheme_id: 'Emerald', wallpaper: null },
+						is_from_me: true
+					}
+				})
+			).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				settingTimestampMs: 1_734_000_000_000,
+				clearTheme: false,
+				theme: { colorSchemeId: 'Emerald' },
+				isFromMe: true
+			})
 		})
 
 		it('maps business agent, assignment and username events to canonical events', () => {

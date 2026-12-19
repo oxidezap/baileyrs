@@ -163,7 +163,6 @@ const UNCONDITIONALLY_INERT: ReadonlySet<string> = new Set([
 	'full_history_sync_on_demand_response',
 	'scheduled_message_posted',
 	'scheduled_message_revealed',
-	'chat_theme_update',
 	'note_edit_update'
 ])
 
