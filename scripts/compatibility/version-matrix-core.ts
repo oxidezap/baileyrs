@@ -270,6 +270,13 @@ export const normalizeReport = (
 		...(item.upstreamLocation ? { upstreamLocation: normalizeText(item.upstreamLocation, replacements) } : {}),
 		...(item.localLocation ? { localLocation: normalizeText(item.localLocation, replacements) } : {})
 	})
+	// The missing-map placeholder item makes `events.total` nonzero without
+	// any real event evidence behind it, so it must not count here.
+	const hasEventEvidence =
+		report.summary.categories.events.total > 0 &&
+		!report.items.some(
+			item => item.category === 'events' && item.path === 'BaileysEventMap' && item.status === 'missing'
+		)
 	const entry: VersionMatrixEntry = {
 		version: pin.version,
 		commit: pin.commit,
@@ -277,10 +284,7 @@ export const normalizeReport = (
 		shasum: pin.shasum,
 		tarballVerified: options.tarballVerified ?? false,
 		evidenceComplete:
-			(options.tarballVerified ?? false) &&
-			!report.truncated &&
-			report.diagnostics.length === 0 &&
-			report.summary.categories.events.total > 0,
+			(options.tarballVerified ?? false) && !report.truncated && report.diagnostics.length === 0 && hasEventEvidence,
 		declarationEntry: `baileys@${pin.version}/${options.declarationEntry.slice(options.installPackageDir.length + 1).replaceAll(sep, '/')}`,
 		categories: report.summary.categories,
 		truncated: report.truncated,

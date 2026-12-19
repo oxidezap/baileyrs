@@ -139,6 +139,13 @@ describe('upstream version matrix pins', () => {
 			normalizeReport({ ...base, diagnostics: ['boom'] }, pin, { ...options, tarballVerified: true }).evidenceComplete,
 			false
 		)
+		// The missing-map placeholder makes events.total nonzero without any
+		// real event evidence. It must not mark the entry complete.
+		const eventless = {
+			...base,
+			items: [{ category: 'events', path: 'BaileysEventMap', status: 'missing' }]
+		} as unknown as CompatibilityReport
+		assert.equal(normalizeReport(eventless, pin, { ...options, tarballVerified: true }).evidenceComplete, false)
 	})
 
 	it('strict gate fails on incomplete evidence but never on version differences', () => {
