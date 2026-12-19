@@ -1,7 +1,9 @@
 import type { LegacyKeysStore } from './types.ts'
 import type { StoreMigrationOptions } from '../../Utils/store-migration.ts'
 import { legacySnapshotKeys } from './snapshot.ts'
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, open, readFile, rename, stat } from 'node:fs/promises'
+import { defaultSyncDir } from '../../Utils/durable-directory.ts'
 import { join } from 'node:path'
 import { proto } from '@oxidezap/whatsapp-rust-bridge/proto-types'
 import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../../Types/index.ts'
@@ -80,36 +82,66 @@ export async function useLegacyMultiFileAuthState(
 	}
 
 	const credsPath = join(folder, safeLegacyFileName(LegacyMultiFile.CREDS_FILE))
+	// Parsed creds are only usable as a non-null, non-array object. Any
+	// other JSON value (`null`, `0`, an array) is as unusable as torn JSON:
+	// accepting it would either report no creds while a good backup exists,
+	// or let the first save rotate the invalid primary over that backup.
+	const isUsableCreds = (value: unknown): value is Record<string, unknown> =>
+		typeof value === 'object' && value !== null && !Array.isArray(value)
+	const shapeCause = () => new Error('creds JSON is not an object')
 	// Set when the loaded creds came from the backup. The first save after
 	// recovery must not rotate the corrupt primary over that good backup.
 	let recoveredFromBackup = false
 	const readCreds = async (): Promise<unknown | null> => {
 		const primary = await tryReadData(credsPath)
-		if (primary.kind === 'ok') return primary.value
+		const primaryCause =
+			primary.kind === 'corrupt'
+				? primary.cause
+				: primary.kind === 'ok' && !isUsableCreds(primary.value)
+					? shapeCause()
+					: undefined
+		if (primary.kind === 'ok' && primaryCause === undefined) return primary.value
 		const backup = await tryReadData(`${credsPath}.bak`)
+		const backupCause =
+			backup.kind === 'corrupt'
+				? backup.cause
+				: backup.kind === 'ok' && !isUsableCreds(backup.value)
+					? shapeCause()
+					: undefined
+		const backupUsable = backup.kind === 'ok' && backupCause === undefined
 		if (primary.kind === 'missing') {
-			if (backup.kind === 'ok') {
+			if (backupUsable) {
 				recoveredFromBackup = true
 				return backup.value
 			}
-			if (backup.kind === 'corrupt') throw new AuthFileCorruptError(`${credsPath}.bak`, backup.cause)
+			if (backupCause !== undefined) throw new AuthFileCorruptError(`${credsPath}.bak`, backupCause)
 			return null
 		}
-		// Primary is corrupt. The rotated backup from the last good write is
-		// the recovery path, matching upstream `readData` fallback.
-		if (backup.kind === 'ok') {
+		// Primary is corrupt or unusable. The rotated backup from the last
+		// good write is the recovery path, matching upstream `readData`
+		// fallback.
+		if (backupUsable) {
 			recoveredFromBackup = true
 			return backup.value
 		}
-		throw new AuthFileCorruptError(credsPath, primary.cause)
+		throw new AuthFileCorruptError(credsPath, primaryCause)
 	}
 
 	let writeQueue: Promise<void> = Promise.resolve()
 	const writeData = async (data: unknown, file: string): Promise<void> => {
 		const filePath = join(folder, safeLegacyFileName(file))
 		const run = async (): Promise<void> => {
-			const tmpPath = `${filePath}.tmp`
-			await writeFile(tmpPath, JSON.stringify(data, BufferJSON.replacer), { mode: 0o600 })
+			// Unique per write, as in the snapshot store: two loaders on one
+			// folder do not share a write queue, so a shared temp name lets
+			// one save promote the other's temp file and strands its rename.
+			const tmpPath = `${filePath}.${randomUUID()}.tmp`
+			const handle = await open(tmpPath, 'w', 0o600)
+			try {
+				await handle.writeFile(JSON.stringify(data, BufferJSON.replacer))
+				await handle.sync()
+			} finally {
+				await handle.close().catch(() => undefined)
+			}
 			if (recoveredFromBackup && filePath === credsPath) {
 				// Clear the flag only after the promotion succeeds. If the
 				// rename fails, the next save must still skip rotation, or
@@ -117,14 +149,15 @@ export async function useLegacyMultiFileAuthState(
 				// primary.
 				await rename(tmpPath, filePath)
 				recoveredFromBackup = false
-				return
+			} else {
+				try {
+					await rename(filePath, `${filePath}.bak`)
+				} catch (error) {
+					if (!isMissingFile(error)) throw error
+				}
+				await rename(tmpPath, filePath)
 			}
-			try {
-				await rename(filePath, `${filePath}.bak`)
-			} catch (error) {
-				if (!isMissingFile(error)) throw error
-			}
-			await rename(tmpPath, filePath)
+			await defaultSyncDir(folder)
 		}
 		const queued = writeQueue.then(run, run)
 		writeQueue = queued.catch(() => undefined)

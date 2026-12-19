@@ -154,6 +154,19 @@ describe('tagged message waiter', () => {
 			return true
 		})
 
+		const plainTimeout = makeQueryFunction(
+			async () => {
+				throw { kind: 'timeout' }
+			},
+			() => 'generated'
+		)
+		await assert.rejects(plainTimeout({ tag: 'iq', attrs: { id: 'q2' } }, 250), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, DisconnectReason.timedOut)
+			assert.deepEqual(error.data, { msgId: 'q2', timeoutMs: 250 })
+			return true
+		})
+
 		const other = new Error('server exploded')
 		const failing = makeQueryFunction(
 			async () => {
