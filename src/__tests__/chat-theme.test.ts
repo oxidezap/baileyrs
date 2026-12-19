@@ -249,6 +249,9 @@ describe('shared chat themes', () => {
 		if (rebound?.kind === 'custom') {
 			assert.ok(rebound.fileEncSha256 instanceof Uint8Array)
 			assert.deepEqual([...rebound.fileEncSha256], [...fileEncSha256])
+			assert.ok(rebound.fileSha256 instanceof Uint8Array)
+			assert.deepEqual([...rebound.fileSha256], [...fileSha256])
+			assert.deepEqual(Object.keys(rebound).sort(), ['directPath', 'dimLevel', 'fileEncSha256', 'fileSha256', 'kind'])
 		}
 
 		// A normal message still flows through the same dispatcher,
