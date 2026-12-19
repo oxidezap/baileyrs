@@ -181,22 +181,32 @@ const hasSameUpsertMetadata = (left: MessageUpsertMetadata, right: MessageUpsert
  */
 const knownUsernamesByContext = new WeakMap<SocketContext, Map<string, string>>()
 
-const learnUsername = (ctx: SocketContext, rawId: string, rawUsername: string | null): void => {
-	if (rawUsername === '') return
-	const id = jidNormalizedUser(rawId)
-	if (!id || ctx.fullConfig.shouldIgnoreJid?.(id)) return
-	const username = rawUsername === null ? null : rawUsername.startsWith('@') ? rawUsername.slice(1) : rawUsername
+const knownUsernamesFor = (ctx: SocketContext): Map<string, string> => {
 	let known = knownUsernamesByContext.get(ctx)
 	if (!known) {
 		known = new Map()
 		knownUsernamesByContext.set(ctx, known)
 	}
-	if (known.get(id) === (username ?? '')) return
+	return known
+}
+
+/** Record a username written by any contact path, so dedupe stays in sync with what consumers were told. */
+const rememberUsername = (ctx: SocketContext, id: string, username: string | null): void => {
+	const known = knownUsernamesFor(ctx)
 	known.set(id, username ?? '')
 	if (known.size > 5000) {
 		const oldest = known.keys().next().value
 		if (oldest !== undefined) known.delete(oldest)
 	}
+}
+
+const learnUsername = (ctx: SocketContext, rawId: string, rawUsername: string | null): void => {
+	if (rawUsername === '') return
+	const id = jidNormalizedUser(rawId)
+	if (!id || ctx.fullConfig.shouldIgnoreJid?.(id)) return
+	const username = rawUsername === null ? null : rawUsername.startsWith('@') ? rawUsername.slice(1) : rawUsername
+	if (knownUsernamesFor(ctx).get(id) === (username ?? '')) return
+	rememberUsername(ctx, id, username)
 	// A removed username rides as an explicit `undefined` property, which
 	// spreads and `Object.assign` apply as a deletion of the stored value.
 	ctx.ev.emit('contacts.update', [{ id, username: username ?? undefined }])
@@ -709,8 +719,13 @@ const DISPATCHERS: DispatcherMap = {
 		if (name) update.name = name
 		if (evt.lidJid) update.lid = evt.lidJid
 		if (evt.pnJid) update.phoneNumber = evt.pnJid
-		if (evt.username) update.username = evt.username
-		else if (evt.usernameCleared) update.username = undefined
+		if (evt.username) {
+			update.username = evt.username
+			rememberUsername(ctx, jidNormalizedUser(evt.jid) ?? evt.jid, evt.username)
+		} else if (evt.usernameCleared) {
+			update.username = undefined
+			rememberUsername(ctx, jidNormalizedUser(evt.jid) ?? evt.jid, null)
+		}
 		ctx.ev.emit('contacts.update', [update])
 	},
 	pictureUpdate: (evt, { ctx }) =>
