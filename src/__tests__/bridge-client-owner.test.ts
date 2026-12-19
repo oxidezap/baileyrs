@@ -431,6 +431,47 @@ describe('bridge client owner: cycle', () => {
 		expect(h.owner.isClosing()).toBe(true)
 	})
 
+	it('runs the terminal teardown when a cycle in flight rejects', async () => {
+		// The cycle teardown rethrows the first store flush error. A
+		// terminal close joining that cycle must still run its own
+		// teardown exactly once, or the socket end handlers never fire
+		// and the owner is left in `starting` instead of `closed`.
+		const h = makeHarness({
+			teardown: async (_client, _error, terminal) => {
+				await wait(30)
+				if (!terminal) throw new Error('cycle flush exploded')
+			}
+		})
+		h.owner.adopt(h.client())
+
+		const cycling = h.owner.cycle(undefined)
+		const closing = h.owner.close(undefined)
+
+		await expect(cycling).rejects.toThrow(/cycle flush exploded/)
+		await closing
+
+		expect(h.teardownCalls.map(call => call.terminal)).toEqual([false, true])
+		expect(h.owner.isClosing()).toBe(true)
+		expect(h.trace).toEqual(['teardown(with-client)', 'release(client)', 'teardown(no-client)'])
+	})
+
+	it('surfaces the terminal teardown error when a joined cycle also rejected', async () => {
+		const h = makeHarness({
+			teardown: async (_client, _error, terminal) => {
+				throw new Error(terminal ? 'terminal flush exploded' : 'cycle flush exploded')
+			}
+		})
+		h.owner.adopt(h.client())
+
+		const cycling = h.owner.cycle(undefined)
+		const closing = h.owner.close(undefined)
+
+		await expect(cycling).rejects.toThrow(/cycle flush exploded/)
+		await expect(closing).rejects.toThrow(/terminal flush exploded/)
+		expect(h.teardownCalls.map(call => call.terminal)).toEqual([false, true])
+		expect(h.owner.isClosing()).toBe(true)
+	})
+
 	it('is a no-op when nothing is running, and joins a terminal close', async () => {
 		const h = makeHarness()
 

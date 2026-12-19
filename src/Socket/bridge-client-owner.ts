@@ -174,8 +174,15 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 			}
 			// A generation cycle is finishing: join it, then close the
 			// fresh starting state terminally so socket teardown still
-			// runs exactly once.
-			return state.done.then(() => closeTerminal(error))
+			// runs exactly once. Both outcomes join: a cycle teardown
+			// that rethrows (the first store flush error) still returns
+			// the owner to `starting`, and skipping the terminal close
+			// on rejection would never run the socket end handlers.
+			// The terminal run's own outcome governs this promise.
+			return state.done.then(
+				() => closeTerminal(error),
+				() => closeTerminal(error)
+			)
 		}
 
 		const client = state.phase === 'running' ? state.client : undefined
