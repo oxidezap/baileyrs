@@ -155,12 +155,21 @@ export interface BusinessDirectoryBridge {
 	 * be read as the directory. A complete empty value is a finished
 	 * snapshot, distinct from incomplete.
 	 */
-	getBusinessAgentsIfComplete?(): Promise<{ complete: boolean; agents: BridgeBusinessAgentResult[] }>
-	getAssignedAgentIfComplete?(jid: string): Promise<{ complete: boolean; agent: BridgeBusinessAgentResult | undefined }>
-	getAssignedChatsIfComplete?(agentId: string): Promise<{ complete: boolean; chats: string[] }>
+	getBusinessAgentsIfComplete?(): Promise<BusinessAgentsIfCompleteResult>
+	getAssignedAgentIfComplete?(jid: string): Promise<AssignedAgentIfCompleteResult>
+	getAssignedChatsIfComplete?(agentId: string): Promise<AssignedChatsIfCompleteResult>
 	/** Replay the regular collection so gated reads can complete. */
 	syncChatAssignments?(): Promise<void>
 }
+
+/** Discriminated gated-read results: incomplete carries no payload. */
+export type BusinessAgentsIfCompleteResult =
+	| { state: 'complete'; agents: BridgeBusinessAgentResult[] }
+	| { state: 'incomplete' }
+export type AssignedAgentIfCompleteResult =
+	| { state: 'complete'; agent: BridgeBusinessAgentResult | undefined }
+	| { state: 'incomplete' }
+export type AssignedChatsIfCompleteResult = { state: 'complete'; chats: string[] } | { state: 'incomplete' }
 
 const GATED_READ_METHODS = [
 	'getBusinessAgentsIfComplete',
@@ -190,12 +199,12 @@ const gatedBusinessDirectoryBridge = (client: unknown): BusinessDirectoryBridge 
  * decides, and a still-incomplete directory refuses with 409 carrying
  * the sync failure as its cause when there was one.
  */
-const readWhenComplete = async <T>(
+const readWhenComplete = async <T extends { state: string }>(
 	bridge: BusinessDirectoryBridge,
-	read: () => Promise<{ complete: boolean } & T>
-): Promise<T> => {
+	read: () => Promise<T>
+): Promise<Extract<T, { state: 'complete' }>> => {
 	let result = await read()
-	if (result.complete) return result
+	if (result.state === 'complete') return result as Extract<T, { state: 'complete' }>
 	let syncError: unknown
 	try {
 		await bridge.syncChatAssignments?.()
@@ -203,13 +212,13 @@ const readWhenComplete = async <T>(
 		syncError = error
 	}
 	result = await read()
-	if (!result.complete) {
+	if (result.state !== 'complete') {
 		throw new Boom('Chat assignment directory is not synced yet', {
 			statusCode: 409,
 			...(syncError ? { decorate: { cause: syncError } } : {})
 		})
 	}
-	return result
+	return result as Extract<T, { state: 'complete' }>
 }
 
 /**

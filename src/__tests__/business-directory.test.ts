@@ -171,9 +171,9 @@ describe('business directory reads', () => {
 	it('serves a complete empty directory without syncing', async () => {
 		let syncs = 0
 		const { methods } = setup({
-			getBusinessAgentsIfComplete: async () => ({ complete: true, agents: [] }),
-			getAssignedAgentIfComplete: async () => ({ complete: true, agent: undefined }),
-			getAssignedChatsIfComplete: async () => ({ complete: true, chats: [] }),
+			getBusinessAgentsIfComplete: async () => ({ state: 'complete', agents: [] }),
+			getAssignedAgentIfComplete: async () => ({ state: 'complete', agent: undefined }),
+			getAssignedChatsIfComplete: async () => ({ state: 'complete', chats: [] }),
 			syncChatAssignments: async () => {
 				syncs++
 			}
@@ -188,9 +188,15 @@ describe('business directory reads', () => {
 		let complete = false
 		let syncs = 0
 		const { methods } = setup({
-			getBusinessAgentsIfComplete: async () => ({ complete, agents: complete ? [primary] : [] }),
-			getAssignedAgentIfComplete: async () => ({ complete, agent: complete ? primary : undefined }),
-			getAssignedChatsIfComplete: async () => ({ complete, chats: [] }),
+			getBusinessAgentsIfComplete: async () => ({
+				state: complete ? 'complete' : 'incomplete',
+				agents: complete ? [primary] : []
+			}),
+			getAssignedAgentIfComplete: async () => ({
+				state: complete ? 'complete' : 'incomplete',
+				agent: complete ? primary : undefined
+			}),
+			getAssignedChatsIfComplete: async () => ({ state: complete ? 'complete' : 'incomplete', chats: [] }),
 			syncChatAssignments: async () => {
 				syncs++
 				complete = true
@@ -207,9 +213,9 @@ describe('business directory reads', () => {
 				legacyReads++
 				return [primary]
 			},
-			getBusinessAgentsIfComplete: async () => ({ complete: false, agents: [] }),
-			getAssignedAgentIfComplete: async () => ({ complete: false, agent: undefined }),
-			getAssignedChatsIfComplete: async () => ({ complete: false, chats: [] }),
+			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' }),
+			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' }),
+			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' }),
 			syncChatAssignments: async () => {
 				throw new Error('sync unavailable')
 			}
