@@ -97,7 +97,7 @@ const parseProto = (text: string): ProtoSchema => {
 		if (!field) continue
 		const owner = qualified()
 		if (!owner || !messages.has(owner)) continue
-		const oneof = [...stack].reverse().find(entry => entry.kind === 'oneof')
+		const oneof = stack.toReversed().find(entry => entry.kind === 'oneof')
 		messages.get(owner)!.push({
 			name: field[3]!,
 			number: Number(field[4]),
