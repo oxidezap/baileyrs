@@ -639,7 +639,8 @@ const ADAPTERS = {
 		if (!isObject(data)) return null
 		const chatJid = asJidString(data.chat)
 		const senderJid = asJidString(data.sender)
-		if (!chatJid || !senderJid) return null
+		const timestamp = asUnixSeconds(data.timestamp)
+		if (!chatJid || !senderJid || timestamp === undefined) return null
 		const rawTheme = isObject(data.theme) ? data.theme : undefined
 		const colorSchemeId = asString(rawTheme?.color_scheme_id)?.trim() || undefined
 		const wallpaper = adaptChatWallpaper(rawTheme?.wallpaper)
@@ -657,7 +658,7 @@ const ADAPTERS = {
 			chatJid,
 			senderJid,
 			messageId: asString(data.message_id) ?? '',
-			timestamp: asNumber(data.timestamp) ?? 0,
+			timestamp,
 			...(settingTimestampMs !== undefined ? { settingTimestampMs } : {}),
 			clearTheme: asBoolOr(data.clear_theme, false),
 			...(theme ? { theme } : {}),
@@ -1129,6 +1130,18 @@ const adaptStarUpdate = (data: BridgeData<'star_update'>): CanonicalEvent | null
 	}
 }
 
+const asSha256 = (value: unknown): Uint8Array | undefined => {
+	if (value instanceof Uint8Array) return value.length === 32 ? value : undefined
+	if (
+		Array.isArray(value) &&
+		value.length === 32 &&
+		value.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+	) {
+		return Uint8Array.from(value)
+	}
+	return undefined
+}
+
 const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined => {
 	if (!isObject(raw)) return undefined
 	const variant = Object.keys(raw)[0]
@@ -1179,8 +1192,8 @@ const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined =>
 			// Only the encrypted-media reference crosses: the media key
 			// is never copied into the canonical or public event.
 			const directPath = asString(body.direct_path)
-			const fileEncSha256 = body.file_enc_sha256 instanceof Uint8Array ? body.file_enc_sha256 : undefined
-			const fileSha256 = body.file_sha256 instanceof Uint8Array ? body.file_sha256 : undefined
+			const fileEncSha256 = asSha256(body.file_enc_sha256)
+			const fileSha256 = asSha256(body.file_sha256)
 			if (!directPath || !fileEncSha256 || !fileSha256) return undefined
 			return {
 				kind: 'custom',

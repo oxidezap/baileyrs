@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
+import { encodeMessageWireBatch, encodeProto } from '@oxidezap/whatsapp-rust-bridge'
 import { makeChatThemeMethods } from '../Socket/chat-theme.ts'
 import { makeWithClient } from '../Socket/client-operations.ts'
 import { makeEventHandlers } from '../Socket/events.ts'
@@ -121,6 +122,7 @@ describe('shared chat themes', () => {
 			clearChatTheme: counting,
 			setChatThemeCustomImage: counting
 		})
+		{}
 
 		const expect400 = async (run: () => Promise<void>) => {
 			await assert.rejects(run, error => {
@@ -148,6 +150,8 @@ describe('shared chat themes', () => {
 			})
 		)
 		await expect400(() => methods.clearChatTheme('status@broadcast'))
+		await expect400(() => methods.setChatTheme(DM, { wallpaper: null } as never))
+		await expect400(() => methods.setChatTheme(1234 as never, { colorSchemeId: 'Emerald' }))
 		await expect400(() => methods.setChatTheme(DM, { wallpaper: {} as never }))
 		await expect400(() => methods.setChatTheme(DM, { wallpaper: { kind: 'bogus' } as never }))
 		assert.equal(calls, 0)
@@ -167,7 +171,7 @@ describe('shared chat themes', () => {
 		})
 	})
 
-	it('dispatches one chat-theme.update and never a message for it', async () => {
+	it('dispatches one chat-theme.update and keeps normal messages flowing', async () => {
 		const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, child: () => logger }
 		const client = { sendPresence: async () => {} }
 		const ctx: SocketContext = {
@@ -182,38 +186,44 @@ describe('shared chat themes', () => {
 			withClient: makeWithClient(() => Promise.resolve(client as never))
 		}
 		const updates: ChatThemeUpdate[] = []
-		let upserts = 0
+		const upsertIds: string[] = []
 		ctx.ev.on('chat-theme.update', update => updates.push(update))
-		ctx.ev.on('messages.upsert', () => upserts++)
+		ctx.ev.on('messages.upsert', payload => {
+			for (const message of payload.messages) if (message.key.id) upsertIds.push(message.key.id)
+		})
 
 		const handlers = makeEventHandlers(ctx, {})
-		handlers.onEvent?.({
-			type: 'chat_theme_update',
-			data: {
-				chat: { server: 'g.us', user: '120363000000000001' },
-				sender: { server: 's.whatsapp.net', user: '15550000001' },
-				message_id: 'theme-1',
-				timestamp: 1700000000,
-				setting_timestamp_ms: 1700000000123,
-				clear_theme: false,
-				theme: {
-					color_scheme_id: 'Emerald',
-					wallpaper: {
-						Custom: {
-							direct_path: '/v/test',
-							media_key: new Uint8Array(32),
-							file_enc_sha256: new Uint8Array(32),
-							file_sha256: new Uint8Array(32),
-							dim_level: 0.5
+		const fileEncSha256 = new Uint8Array(32).fill(7)
+		const fileSha256 = new Uint8Array(32).fill(9)
+		const emitTheme = (hashes: { file_enc_sha256: unknown; file_sha256: unknown }) =>
+			handlers.onEvent?.({
+				type: 'chat_theme_update',
+				data: {
+					chat: { server: 'g.us', user: '120363000000000001' },
+					sender: { server: 's.whatsapp.net', user: '15550000001' },
+					message_id: 'theme-1',
+					timestamp: 1700000000,
+					setting_timestamp_ms: 1700000000123,
+					clear_theme: false,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: {
+							Custom: {
+								direct_path: '/v/test',
+								media_key: new Uint8Array(32),
+								file_enc_sha256: hashes.file_enc_sha256,
+								file_sha256: hashes.file_sha256,
+								dim_level: 0.5
+							}
 						}
-					}
-				},
-				is_from_me: false
-			}
-		} as never)
+					},
+					is_from_me: false
+				}
+			} as never)
+		emitTheme({ file_enc_sha256: fileEncSha256, file_sha256: fileSha256 })
 
 		assert.equal(updates.length, 1)
-		assert.equal(upserts, 0)
+		assert.deepEqual(upsertIds, [])
 		const update = updates[0]!
 		assert.equal(update.chatJid, GROUP)
 		assert.equal(update.senderJid, DM)
@@ -226,7 +236,43 @@ describe('shared chat themes', () => {
 		assert.equal(wallpaper?.kind, 'custom')
 		if (wallpaper?.kind === 'custom') {
 			assert.equal(wallpaper.directPath, '/v/test')
+			assert.equal(wallpaper.fileEncSha256, fileEncSha256)
+			assert.equal(wallpaper.fileSha256, fileSha256)
 			assert.equal('mediaKey' in wallpaper, false)
 		}
+
+		// Array-shaped hashes from other serializers normalize the same
+		// way, without copying a byte array that is already typed.
+		emitTheme({ file_enc_sha256: [...fileEncSha256], file_sha256: [...fileSha256] })
+		assert.equal(updates.length, 2)
+		const rebound = updates[1]?.theme?.wallpaper
+		assert.equal(rebound?.kind, 'custom')
+		if (rebound?.kind === 'custom') {
+			assert.ok(rebound.fileEncSha256 instanceof Uint8Array)
+			assert.deepEqual([...rebound.fileEncSha256], [...fileEncSha256])
+		}
+
+		// A normal message still flows through the same dispatcher,
+		// exactly once, alongside the theme updates.
+		handlers.onMessageBatch?.(
+			encodeMessageWireBatch([
+				{
+					payload: encodeProto('Message', { conversation: 'NORMAL-1' }),
+					info: {
+						chat: DM,
+						sender: DM,
+						isGroup: false,
+						isFromMe: false,
+						id: 'NORMAL-1',
+						timestamp: 1700000001,
+						pushName: 'Foo',
+						isViewOnce: false,
+						isOffline: false
+					}
+				}
+			])
+		)
+		assert.deepEqual(upsertIds, ['NORMAL-1'])
+		assert.equal(updates.length, 2)
 	})
 })

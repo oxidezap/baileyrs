@@ -24,6 +24,9 @@ const requireChatThemeBridge = (client: unknown, required: ReadonlyArray<keyof C
 // Shared themes exist only for DMs and groups. Anything else is refused
 // before any bridge call, so a bad target never reaches an upload.
 const requireThemeChat = (jid: string): string => {
+	if (typeof jid !== 'string') {
+		throw new Boom('shared chat themes require a DM or group JID', { statusCode: 400 })
+	}
 	const chat = /^[^@\s]+@[^@\s]+$/.test(jid) && jidDecode(jid)?.user ? jidNormalizedUser(jid) : undefined
 	const server = chat ? jidDecode(chat)?.server : undefined
 	const isDm = server === 's.whatsapp.net' || server === 'lid' || server === 'hosted' || server === 'hosted.lid'
@@ -56,6 +59,9 @@ const validateArgb = (value: unknown, field: string): number => {
 }
 
 const validateWallpaper = (wallpaper: ChatWallpaper): void => {
+	if (!wallpaper || typeof wallpaper !== 'object') {
+		throw new Boom('setChatTheme: wallpaper must be an object', { statusCode: 400 })
+	}
 	switch (wallpaper.kind) {
 		case 'default':
 			if (typeof wallpaper.doodleEnabled !== 'boolean') {
