@@ -1,7 +1,7 @@
 import { Boom } from '../Utils/boom.ts'
 import { normalizeMessageContent } from '../Media/content.ts'
 import type { AnyMessageContent, CacheStore, WAMessageContent } from '../Types/index.ts'
-import { isJidBot, isJidGroup, isLidUser, isPnUser } from '../WABinary/jid-utils.ts'
+import { isJidBot, isJidGroup, isLidUser, isPnUser, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import { unixTimestampSeconds } from '../Runtime/bytes.ts'
 
 /**
