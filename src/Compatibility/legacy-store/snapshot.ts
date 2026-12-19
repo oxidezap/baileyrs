@@ -18,8 +18,7 @@ const SIGNAL_DATA_TYPES: Array<keyof SignalDataTypeMap> = [
 	'lid-mapping',
 	'device-list',
 	'tctoken',
-	'identity-key',
-	'message-secret'
+	'identity-key'
 ]
 
 /**
