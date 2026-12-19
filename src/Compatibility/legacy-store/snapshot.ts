@@ -33,7 +33,7 @@ const KNOWN_RECORD_TYPES = [
 		...Object.values(RawStore),
 		...SIGNAL_DATA_TYPES
 	])
-].sort((a, b) => b.length - a.length)
+].toSorted((a, b) => b.length - a.length)
 import { BufferJSON } from '../../Utils/generics.ts'
 import type { LegacyKeysStore } from './types.ts'
 
