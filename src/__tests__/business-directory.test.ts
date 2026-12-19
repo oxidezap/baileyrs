@@ -229,6 +229,19 @@ describe('business directory reads', () => {
 		assert.equal(legacyReads, 0)
 	})
 
+	it('refuses with a 501 when the gated surface lacks the sync operation', async () => {
+		const { methods } = setup({
+			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' }),
+			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' }),
+			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' })
+		})
+		await assert.rejects(methods.getAgents(), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 501)
+			return true
+		})
+	})
+
 	it('refuses with a 501 when the installed bridge has no directory reads', async () => {
 		const { methods } = setup({})
 		await assert.rejects(methods.getAgents(), error => {

@@ -174,13 +174,15 @@ export type AssignedChatsIfCompleteResult = { state: 'complete'; chats: string[]
 const GATED_READ_METHODS = [
 	'getBusinessAgentsIfComplete',
 	'getAssignedAgentIfComplete',
-	'getAssignedChatsIfComplete'
+	'getAssignedChatsIfComplete',
+	'syncChatAssignments'
 ] as const
 
 /**
  * The gated bridge surface when this client carries it, `undefined` when
  * it carries none of it (the legacy reads then apply unchanged) and a
- * 501 when it carries only part of it.
+ * 501 when it carries only part of it, sync included. A partial surface
+ * must never degrade into a misleading 409 without any sync attempt.
  */
 const gatedBusinessDirectoryBridge = (client: unknown): BusinessDirectoryBridge | undefined => {
 	const candidate = client as Partial<BusinessDirectoryBridge>
