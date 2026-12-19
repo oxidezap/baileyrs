@@ -15,6 +15,7 @@
  *   node scripts/compatibility/waproto-724-lane.ts --bridge-types <proto-types.d.ts>
  */
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -159,8 +160,8 @@ const parseBridge = (text: string): BridgeSchema => {
 		if (kind === 'interface') {
 			const body = balancedBody(text, openIndex)
 			const fields = new Map<string, string>()
-			for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:\(([^()]*(?:\([^()]*\))?[^()]*)\);/g)) {
-				fields.set(field[1]!, field[2]!.trim())
+			for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:\(([^()]*(?:\([^()]*\))?[^()]*)\)(\[\])?;/g)) {
+				fields.set(field[1]!, `${field[2]!.trim()}${field[3] ?? ''}`)
 			}
 			for (const field of body.matchAll(/([A-Za-z0-9_]+)\??:([A-Za-z0-9_$.[\]|]+);/g)) {
 				if (!fields.has(field[1]!)) fields.set(field[1]!, field[2]!.trim())
@@ -191,9 +192,12 @@ const stripInterfacePrefix = (path: string): string =>
 
 const normalizeBridgeType = (type: string): string => {
 	let unwrapped = type.trim()
+	const repeated = unwrapped.endsWith('[]')
+	if (repeated) unwrapped = unwrapped.slice(0, -2)
 	if (unwrapped.startsWith('(') && unwrapped.endsWith(')')) unwrapped = unwrapped.slice(1, -1)
 	if (unwrapped.endsWith('|null')) unwrapped = unwrapped.slice(0, -5)
-	return stripInterfacePrefix(unwrapped.replace(/^proto\./, ''))
+	const core = stripInterfacePrefix(unwrapped.replace(/^proto\./, ''))
+	return repeated ? `${core}[]` : core
 }
 
 /** Resolve a proto field type through proto scoping: nested in the owner first, then top-level. */
@@ -221,8 +225,9 @@ const expectedBridgeType = (proto: ProtoSchema, owner: string, field: ProtoField
 	) {
 		return 'number'
 	}
-	const primitives = ['string', 'bool', 'bytes', 'double', 'float']
-	if (primitives.includes(field.type)) return field.type === 'bytes' ? 'Uint8Array' : field.type
+	if (field.type === 'bool') return 'boolean'
+	if (field.type === 'bytes') return 'Uint8Array'
+	if (field.type === 'string') return 'string'
 	return resolveProtoType(proto, owner, field.type)
 }
 
@@ -292,7 +297,8 @@ const compareMessages = (proto: ProtoSchema, bridge: BridgeSchema, names: readon
 				continue
 			}
 			const normalized = normalizeBridgeType(bridgeType)
-			const expected = expectedBridgeType(proto, name, field)
+			const coreExpected = expectedBridgeType(proto, name, field)
+			const expected = field.label === 'repeated' ? `${coreExpected}[]` : coreExpected
 			if (normalized !== expected) {
 				typeMismatches.push({ field: field.name, proto: expected, bridge: normalized })
 			}
@@ -349,17 +355,27 @@ const validateMetadata = (metadata: WaprotoMetadata, expectedRevision: number): 
 
 const fixtureDir = () => join(dirname(fileURLToPath(import.meta.url)), 'fixtures/waproto-7.2.4')
 
+const bridgeSha256 = (bridgeText: string): string => createHash('sha256').update(bridgeText).digest('hex')
+
 const runLane = (input: {
 	protoText: string
 	bridgeText: string
 	metadata: WaprotoMetadata
 	expectedRevision?: number
+	expectedBridgeSha256?: string
 }): unknown => {
 	validateMetadata(input.metadata, input.expectedRevision ?? EXPECTED_REVISION)
+	const digest = bridgeSha256(input.bridgeText)
+	if (input.expectedBridgeSha256 !== undefined && digest !== input.expectedBridgeSha256) {
+		throw new Error(
+			`bridge types digest mismatch: expected ${input.expectedBridgeSha256} got ${digest}; refusing to treat an unpinned input as evidence`
+		)
+	}
 	const proto = parseProto(input.protoText)
 	const bridge = parseBridge(input.bridgeText)
 	return {
 		revision: input.metadata.revision,
+		bridgeSource: { sha256: digest, pinned: input.expectedBridgeSha256 !== undefined },
 		// Bridge declaration types flatten oneofs into optional fields,
 		// so group membership is reported from the proto side and
 		// presence on the bridge side. Grouping itself is not encoded
@@ -377,10 +393,12 @@ const main = (): void => {
 		throw new Error('usage: waproto-724-lane.ts --bridge-types <proto-types.d.ts>')
 	}
 	const dir = fixtureDir()
+	const shaIndex = args.indexOf('--expect-sha256')
 	const report = runLane({
 		protoText: readFileSync(join(dir, 'WAProto.proto'), 'utf8'),
 		bridgeText: readFileSync(resolve(args[bridgeIndex + 1]!), 'utf8'),
-		metadata: JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8')) as WaprotoMetadata
+		metadata: JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8')) as WaprotoMetadata,
+		...(shaIndex >= 0 && args[shaIndex + 1] ? { expectedBridgeSha256: args[shaIndex + 1] } : {})
 	})
 	process.stdout.write(`${JSON.stringify(report, null, '\t')}\n`)
 }
@@ -389,5 +407,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	main()
 }
 
-export { compareEnums, compareMessages, parseBridge, parseProto, runLane, validateMetadata }
+export { bridgeSha256, compareEnums, compareMessages, parseBridge, parseProto, runLane, validateMetadata }
 export type { WaprotoMetadata }

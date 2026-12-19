@@ -3,7 +3,14 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { parseBridge, runLane, validateMetadata } from '../waproto-724-lane.ts'
+import {
+	bridgeSha256,
+	compareMessages,
+	parseBridge,
+	parseProto,
+	runLane,
+	validateMetadata
+} from '../waproto-724-lane.ts'
 import type { WaprotoMetadata } from '../waproto-724-lane.ts'
 
 const fixtureDir = resolve(fileURLToPath(new URL('.', import.meta.url)), '../fixtures/waproto-7.2.4')
@@ -94,6 +101,47 @@ protocolEvent?:(number|null);}
 }
 `)
 		assert.ok(schema.interfaces.has('BizAIMetadataSync.ServerEvent'))
+	})
+
+	it('normalizes boolean and repeated labels predictably', () => {
+		const miniProto = `
+message Probe {
+    optional bool enabled = 1;
+    repeated string tags = 2;
+    repeated ProbeChild children = 3;
+}
+message ProbeChild {
+    optional bool flag = 1;
+}
+`
+		const matchingBridge = `
+interface IProbe{
+enabled?:(boolean|null);tags?:string[];children?:(proto.IProbeChild|null)[];}
+interface IProbeChild{
+flag?:(boolean|null);}
+`
+		const proto = parseProto(miniProto)
+		const matching = compareMessages(proto, parseBridge(matchingBridge), ['Probe'])
+		assert.deepEqual(matching[0]?.typeMismatches, [])
+
+		const singularBridge = matchingBridge.replace('tags?:string[]', 'tags?:(string|null)')
+		const mismatched = compareMessages(proto, parseBridge(singularBridge), ['Probe'])
+		assert.deepEqual(
+			mismatched[0]?.typeMismatches.map(entry => entry.field),
+			['tags']
+		)
+	})
+
+	it('refuses a bridge input whose digest does not match the pin', () => {
+		const digest = bridgeSha256(bridgeFixture)
+		assert.throws(
+			() => runLane({ protoText, bridgeText: bridgeFixture, metadata, expectedBridgeSha256: '0'.repeat(64) }),
+			/digest mismatch/
+		)
+		const report = runLane({ protoText, bridgeText: bridgeFixture, metadata, expectedBridgeSha256: digest }) as {
+			bridgeSource: { sha256: string; pinned: boolean }
+		}
+		assert.deepEqual(report.bridgeSource, { sha256: digest, pinned: true })
 	})
 
 	it('refuses misaligned metadata instead of comparing against the wrong schema', () => {
