@@ -168,6 +168,61 @@ describe('business directory reads', () => {
 		})
 	})
 
+	it('serves a complete empty directory without syncing', async () => {
+		let syncs = 0
+		const { methods } = setup({
+			getBusinessAgentsIfComplete: async () => ({ complete: true, agents: [] }),
+			getAssignedAgentIfComplete: async () => ({ complete: true, agent: undefined }),
+			getAssignedChatsIfComplete: async () => ({ complete: true, chats: [] }),
+			syncChatAssignments: async () => {
+				syncs++
+			}
+		})
+		assert.deepEqual(await methods.getAgents(), [])
+		assert.equal(await methods.getChatAssignment('15550000001@s.whatsapp.net'), undefined)
+		assert.deepEqual(await methods.getAssignedChats('agent-1'), [])
+		assert.equal(syncs, 0)
+	})
+
+	it('syncs on demand once when the gated directory is incomplete', async () => {
+		let complete = false
+		let syncs = 0
+		const { methods } = setup({
+			getBusinessAgentsIfComplete: async () => ({ complete, agents: complete ? [primary] : [] }),
+			getAssignedAgentIfComplete: async () => ({ complete, agent: complete ? primary : undefined }),
+			getAssignedChatsIfComplete: async () => ({ complete, chats: [] }),
+			syncChatAssignments: async () => {
+				syncs++
+				complete = true
+			}
+		})
+		assert.equal((await methods.getAgents())[0]?.id, 'agent-primary')
+		assert.equal(syncs, 1)
+	})
+
+	it('refuses with 409 when the directory stays incomplete after sync', async () => {
+		let legacyReads = 0
+		const { methods } = setup({
+			getBusinessAgents: async () => {
+				legacyReads++
+				return [primary]
+			},
+			getBusinessAgentsIfComplete: async () => ({ complete: false, agents: [] }),
+			getAssignedAgentIfComplete: async () => ({ complete: false, agent: undefined }),
+			getAssignedChatsIfComplete: async () => ({ complete: false, chats: [] }),
+			syncChatAssignments: async () => {
+				throw new Error('sync unavailable')
+			}
+		})
+		await assert.rejects(methods.getAgents(), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 409)
+			assert.equal((error as { cause?: Error }).cause?.message, 'sync unavailable')
+			return true
+		})
+		assert.equal(legacyReads, 0)
+	})
+
 	it('refuses with a 501 when the installed bridge has no directory reads', async () => {
 		const { methods } = setup({})
 		await assert.rejects(methods.getAgents(), error => {

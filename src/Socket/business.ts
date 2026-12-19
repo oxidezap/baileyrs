@@ -149,6 +149,67 @@ export interface BusinessDirectoryBridge {
 	getAssignedChats(agentId: string): Promise<string[]>
 	assignChat(jid: string, agentId: string): Promise<void>
 	unassignChat(jid: string): Promise<void>
+	/**
+	 * Completeness-gated reads. `complete: false` means the synced regular
+	 * collection has not finished a snapshot and the carried value must not
+	 * be read as the directory. A complete empty value is a finished
+	 * snapshot, distinct from incomplete.
+	 */
+	getBusinessAgentsIfComplete?(): Promise<{ complete: boolean; agents: BridgeBusinessAgentResult[] }>
+	getAssignedAgentIfComplete?(jid: string): Promise<{ complete: boolean; agent: BridgeBusinessAgentResult | undefined }>
+	getAssignedChatsIfComplete?(agentId: string): Promise<{ complete: boolean; chats: string[] }>
+	/** Replay the regular collection so gated reads can complete. */
+	syncChatAssignments?(): Promise<void>
+}
+
+const GATED_READ_METHODS = [
+	'getBusinessAgentsIfComplete',
+	'getAssignedAgentIfComplete',
+	'getAssignedChatsIfComplete'
+] as const
+
+/**
+ * The gated bridge surface when this client carries it, `undefined` when
+ * it carries none of it (the legacy reads then apply unchanged) and a
+ * 501 when it carries only part of it.
+ */
+const gatedBusinessDirectoryBridge = (client: unknown): BusinessDirectoryBridge | undefined => {
+	const candidate = client as Partial<BusinessDirectoryBridge>
+	if (!GATED_READ_METHODS.some(method => typeof candidate[method] === 'function')) return undefined
+	if (GATED_READ_METHODS.some(method => typeof candidate[method] !== 'function')) {
+		throw new Boom('business directory operations are not available yet: the installed bridge does not expose them', {
+			statusCode: 501
+		})
+	}
+	return candidate as BusinessDirectoryBridge
+}
+
+/**
+ * Serve a gated read, syncing on demand once when the collection is
+ * incomplete. A sync failure does not mask the outcome: the recheck
+ * decides, and a still-incomplete directory refuses with 409 carrying
+ * the sync failure as its cause when there was one.
+ */
+const readWhenComplete = async <T>(
+	bridge: BusinessDirectoryBridge,
+	read: () => Promise<{ complete: boolean } & T>
+): Promise<T> => {
+	let result = await read()
+	if (result.complete) return result
+	let syncError: unknown
+	try {
+		await bridge.syncChatAssignments?.()
+	} catch (error) {
+		syncError = error
+	}
+	result = await read()
+	if (!result.complete) {
+		throw new Boom('Chat assignment directory is not synced yet', {
+			statusCode: 409,
+			...(syncError ? { decorate: { cause: syncError } } : {})
+		})
+	}
+	return result
 }
 
 /**
@@ -210,23 +271,34 @@ export const makeBusinessDirectoryMethods = (
 
 	return {
 		getAgents: async (): Promise<BusinessAgent[]> => {
-			const agents = await ctx.withClient(client =>
-				requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents()
-			)
+			const agents = await ctx.withClient(async client => {
+				const gated = gatedBusinessDirectoryBridge(client)
+				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents()
+				const result = await readWhenComplete(gated, () => gated.getBusinessAgentsIfComplete!())
+				return result.agents
+			})
 			return agents.map(agent => bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined))
 		},
 
 		getChatAssignment: async (jid: string): Promise<BusinessAgent | undefined> => {
 			const chat = requireChatJid(jid)
-			const agent = await ctx.withClient(client =>
-				requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat)
-			)
+			const agent = await ctx.withClient(async client => {
+				const gated = gatedBusinessDirectoryBridge(client)
+				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat)
+				const result = await readWhenComplete(gated, () => gated.getAssignedAgentIfComplete!(chat))
+				return result.agent
+			})
 			return agent ? bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined) : undefined
 		},
 
 		getAssignedChats: async (agent: string | BusinessAgent): Promise<string[]> => {
 			const agentId = businessAgentIdOf(agent)
-			return ctx.withClient(client => requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId))
+			return ctx.withClient(async client => {
+				const gated = gatedBusinessDirectoryBridge(client)
+				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId)
+				const result = await readWhenComplete(gated, () => gated.getAssignedChatsIfComplete!(agentId))
+				return result.chats
+			})
 		},
 
 		assignChat: async (jid: string, agent: string | BusinessAgent): Promise<void> => {
