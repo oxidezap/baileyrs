@@ -1,12 +1,27 @@
 import type { LegacyKeysStore } from './types.ts'
 import type { StoreMigrationOptions } from '../../Utils/store-migration.ts'
 import { legacySnapshotKeys } from './snapshot.ts'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { proto } from '@oxidezap/whatsapp-rust-bridge/proto-types'
 import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../../Types/index.ts'
 import { BufferJSON } from '../../Utils/generics.ts'
 import { JsonByteEncoding, LegacyMultiFile, LegacyStore } from './constants.ts'
+
+/**
+ * Thrown when a legacy auth file is present but cannot be parsed, usually
+ * after a torn write. The offending path and the parse error are carried
+ * so an operator can recover the file by hand.
+ */
+export class AuthFileCorruptError extends Error {
+	readonly path: string
+	declare cause: unknown
+	constructor(path: string, cause: unknown) {
+		super(`Auth file is corrupt or unreadable: ${path}`, { cause })
+		this.name = 'AuthFileCorruptError'
+		this.path = path
+	}
+}
 
 const PATH_SEPARATOR = /[\\/]/g
 const COLON = /:/g
@@ -47,21 +62,58 @@ export async function useLegacyMultiFileAuthState(
 	}
 	if (!folderInfo) await mkdir(folder, { recursive: true })
 
-	const readData = async (file: string): Promise<unknown | null> => {
+	type ReadOutcome = { kind: 'ok'; value: unknown } | { kind: 'missing' } | { kind: 'corrupt'; cause: unknown }
+
+	const tryReadData = async (filePath: string): Promise<ReadOutcome> => {
+		let data: string
 		try {
-			const data = await readFile(join(folder, safeLegacyFileName(file)), JsonByteEncoding.UTF8)
-			return JSON.parse(data, BufferJSON.reviver) as unknown
+			data = await readFile(filePath, JsonByteEncoding.UTF8)
 		} catch (error) {
-			if (isMissingFile(error)) return null
+			if (isMissingFile(error)) return { kind: 'missing' }
 			throw error
+		}
+		try {
+			return { kind: 'ok', value: JSON.parse(data, BufferJSON.reviver) as unknown }
+		} catch (error) {
+			return { kind: 'corrupt', cause: error }
 		}
 	}
 
-	const writeData = async (data: unknown, file: string): Promise<void> => {
-		await writeFile(join(folder, safeLegacyFileName(file)), JSON.stringify(data, BufferJSON.replacer))
+	const credsPath = join(folder, safeLegacyFileName(LegacyMultiFile.CREDS_FILE))
+	const readCreds = async (): Promise<unknown | null> => {
+		const primary = await tryReadData(credsPath)
+		if (primary.kind === 'ok') return primary.value
+		const backup = await tryReadData(`${credsPath}.bak`)
+		if (primary.kind === 'missing') {
+			if (backup.kind === 'ok') return backup.value
+			if (backup.kind === 'corrupt') throw new AuthFileCorruptError(`${credsPath}.bak`, backup.cause)
+			return null
+		}
+		// Primary is corrupt. The rotated backup from the last good write is
+		// the recovery path, matching upstream `readData` fallback.
+		if (backup.kind === 'ok') return backup.value
+		throw new AuthFileCorruptError(credsPath, primary.cause)
 	}
 
-	const creds = (await readData(LegacyMultiFile.CREDS_FILE)) as AuthenticationCreds | null
+	let writeQueue: Promise<void> = Promise.resolve()
+	const writeData = async (data: unknown, file: string): Promise<void> => {
+		const filePath = join(folder, safeLegacyFileName(file))
+		const run = async (): Promise<void> => {
+			const tmpPath = `${filePath}.tmp`
+			await writeFile(tmpPath, JSON.stringify(data, BufferJSON.replacer))
+			try {
+				await rename(filePath, `${filePath}.bak`)
+			} catch (error) {
+				if (!isMissingFile(error)) throw error
+			}
+			await rename(tmpPath, filePath)
+		}
+		const queued = writeQueue.then(run, run)
+		writeQueue = queued.catch(() => undefined)
+		return queued
+	}
+
+	const creds = (await readCreds()) as AuthenticationCreds | null
 	if (!creds) {
 		throw new Error(`no ${LegacyMultiFile.CREDS_FILE} found in legacy auth directory: ${folder}`)
 	}
@@ -92,6 +144,23 @@ export async function useLegacyMultiFileAuthState(
 	})
 	const snapshot = normalizeKeys(rawSnapshot)
 
+	const listIds = async function* (type: string): AsyncIterable<string> {
+		if (!snapshot.bridgeTransaction) throw new Error('legacy key store does not support enumeration')
+		const ids = await snapshot.bridgeTransaction(async keys => {
+			if (!keys.listKeys) throw new Error('legacy key store does not support enumeration')
+			return keys.listKeys(type, '')
+		})
+		for (const id of ids) yield id
+	}
+	const list = async function* <T extends keyof SignalDataTypeMap>(
+		type: T
+	): AsyncIterable<readonly [string, SignalDataTypeMap[T]]> {
+		for await (const id of listIds(type)) {
+			const value = (await snapshot.get(type, [id]))[id]
+			if (value != null) yield [id, value as SignalDataTypeMap[T]] as const
+		}
+	}
+
 	return {
 		state: {
 			creds,
@@ -106,7 +175,9 @@ export async function useLegacyMultiFileAuthState(
 					return Object.fromEntries(entries) as { [id: string]: SignalDataTypeMap[typeof type] }
 				},
 				set: async data => await snapshot.set(data as Record<string, Record<string, unknown>>),
-				bridgeTransaction: snapshot.bridgeTransaction
+				bridgeTransaction: snapshot.bridgeTransaction,
+				listIds,
+				list
 			}
 		},
 		saveCreds: () => writeData(creds, LegacyMultiFile.CREDS_FILE)

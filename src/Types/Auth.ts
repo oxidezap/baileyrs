@@ -110,6 +110,20 @@ export type SignalDataSet = { [T in keyof SignalDataTypeMap]?: { [id: string]: S
 
 type Awaitable<T> = T | Promise<T>
 
+/** Names of the typed records a {@link SignalKeyStore} holds. */
+export type SignalDataType = keyof SignalDataTypeMap
+
+/** Identifies one (type, id) record in the key store, the unit of locking. */
+export type RecordRef = {
+	type: SignalDataType
+	id: string
+}
+
+/** Scope declaration for {@link SignalKeyStoreWithTransaction.transactWith}. */
+export type TransactionScope = {
+	records: readonly RecordRef[]
+}
+
 /** @deprecated Signal keys are managed by the Rust bridge. */
 export type SignalKeyStore = {
 	/** Backend transaction, isolated against every writer in the device scope.
@@ -121,12 +135,35 @@ export type SignalKeyStore = {
 	set(data: SignalDataSet): Awaitable<void>
 	/** clear all the data in the store */
 	clear?(): Awaitable<void>
+	/**
+	 * Enumerate every (id, value) pair for a type. Optional so stores that
+	 * cannot enumerate keep compiling. Adapters should stream rather than
+	 * buffer the whole result set into memory.
+	 */
+	list?<T extends keyof SignalDataTypeMap>(type: T): AsyncIterable<readonly [id: string, value: SignalDataTypeMap[T]]>
+	/** Ids-only fast path for enumeration. Optional, same contract as `list`. */
+	listIds?<T extends keyof SignalDataTypeMap>(type: T): AsyncIterable<string>
 }
 
 /** @deprecated Signal keys are managed by the Rust bridge. */
 export type SignalKeyStoreWithTransaction = SignalKeyStore & {
 	isInTransaction: () => boolean
 	transaction<T>(exec: () => Promise<T>, key: string): Promise<T>
+	/**
+	 * Record-scoped transaction. Optional since 7.1 so existing stores keep
+	 * compiling. A store may back it with a coarser backend-wide transaction
+	 * as long as every record in `scope` is isolated for the duration.
+	 */
+	transactWith?<T>(scope: TransactionScope, work: () => Promise<T>): Promise<T>
+}
+
+/**
+ * Variant of {@link SignalKeyStoreWithTransaction} that requires
+ * `transactWith`, for call sites that need the record-scoped surface
+ * without a null check.
+ */
+export type SignalKeyStoreWithRecordTransaction = SignalKeyStoreWithTransaction & {
+	transactWith<T>(scope: TransactionScope, work: () => Promise<T>): Promise<T>
 }
 
 /** @deprecated Signal keys are managed by the Rust bridge. */

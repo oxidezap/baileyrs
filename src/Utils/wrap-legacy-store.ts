@@ -8,7 +8,7 @@
  */
 
 export { wrapLegacyStore } from '../Compatibility/legacy-store/adapter.ts'
-export { useLegacyMultiFileAuthState } from '../Compatibility/legacy-store/multi-file.ts'
+export { AuthFileCorruptError, useLegacyMultiFileAuthState } from '../Compatibility/legacy-store/multi-file.ts'
 export {
 	BRIDGE_INTERNAL_KEY_PREFIX,
 	BRIDGE_INTERNAL_KEY_TYPES,
