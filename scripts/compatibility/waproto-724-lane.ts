@@ -8,7 +8,9 @@
  * `proto-types.d.ts` on field presence, qualified declaration identity,
  * normalized types, oneof membership, and enum values. Organization
  * differences between the proto source and the bridge schema are reported,
- * never silently accepted through short-name matching. Run:
+ * never silently accepted through short-name matching. The bridge file
+ * is the installed `@oxidezap/whatsapp-rust-bridge` dist types, at the
+ * lockfile version in CI, never an arbitrary checkout copy. Run:
  *
  *   node scripts/compatibility/waproto-724-lane.ts --bridge-types <proto-types.d.ts>
  */
