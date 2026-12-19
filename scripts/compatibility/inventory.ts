@@ -14,11 +14,15 @@
  * stdout, or written to the inventory fixture with --write.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const DECLARATION = /(?:export\s+(?:declare\s+)?(?:const|let|var|function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
+/** The only upstream this inventory labels its output for. Anything else fails before collection or writing. */
+const EXPECTED_UPSTREAM_VERSION = '7.2.4'
+
+const DECLARATION =
+	/(?:export\s+(?:declare\s+)?(?:const|let|var|function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
 const NAMED_EXPORTS = /export\s*\{([^}]+)\}/g
 const STAR_EXPORT = /export\s*(?:\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"])/g
 
@@ -71,9 +75,14 @@ const localModule = (fromDir: string, specifier: string): string | null => {
 const upstreamModule = (fromDir: string, specifier: string): string | null => {
 	if (!specifier.startsWith('.')) return null
 	const base = resolve(fromDir, specifier)
-	const candidates = [base, base.replace(/\.js$/, '.d.ts'), `${base}.d.ts`, join(base.replace(/\.js$/, ''), 'index.d.ts')]
+	const declarationBase = base.replace(/\.js$/, '')
+	// Declaration first. In an unpacked install both siblings exist, and the
+	// runtime `.js` drops type-only exports while inventing runtime-only
+	// names the declaration never promised. The `.js` stays as the fallback
+	// for modules that ship no declaration at all.
+	const candidates = [`${declarationBase}.d.ts`, join(declarationBase, 'index.d.ts'), base]
 	for (const candidate of candidates) {
-		if (existsSync(candidate)) return candidate
+		if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
 	}
 	return null
 }
@@ -100,9 +109,34 @@ const main = (): void => {
 		throw new Error('usage: inventory.ts --upstream <baileys-pkg-dir> [--write]')
 	}
 	const upstreamPkg = resolve(args[upstreamIndex + 1]!)
+	// Bind the input before collecting or writing anything. A mistyped path
+	// used to collect an empty upstream set and let `--write` replace the
+	// fixture with zero missing exports, and any other version was labelled
+	// `baileys@7.2.4` in the output.
+	const manifestPath = join(upstreamPkg, 'package.json')
+	if (!existsSync(manifestPath)) {
+		throw new Error(
+			`--upstream ${upstreamPkg} has no package.json; expected an unpacked baileys@${EXPECTED_UPSTREAM_VERSION} package`
+		)
+	}
+	const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { name?: unknown; version?: unknown }
+	if (manifest.name !== 'baileys' || manifest.version !== EXPECTED_UPSTREAM_VERSION) {
+		throw new Error(
+			`--upstream must point at baileys@${EXPECTED_UPSTREAM_VERSION} (found ${String(manifest.name)}@${String(manifest.version)} at ${upstreamPkg})`
+		)
+	}
+	const upstreamEntry = join(upstreamPkg, 'lib', 'index.d.ts')
+	if (!existsSync(upstreamEntry) || !statSync(upstreamEntry).isFile()) {
+		throw new Error(`--upstream ${upstreamPkg} has no entry declaration at lib/index.d.ts`)
+	}
 	const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 	const localNames = collectExports(join(repoRoot, 'src/index.ts'), join(repoRoot, 'src'), localModule)
-	const upstreamNames = collectExports(join(upstreamPkg, 'lib/index.d.ts'), join(upstreamPkg, 'lib'), upstreamModule)
+	const upstreamNames = collectExports(upstreamEntry, join(upstreamPkg, 'lib'), upstreamModule)
+	if (upstreamNames.size === 0) {
+		throw new Error(
+			`--upstream ${upstreamPkg} produced no exports from lib/index.d.ts; refusing to write an empty inventory`
+		)
+	}
 
 	const missing = [...upstreamNames.entries()]
 		.filter(([name]) => !localNames.has(name))
@@ -116,11 +150,11 @@ const main = (): void => {
 	const snapshot = JSON.parse(
 		readFileSync(join(repoRoot, 'scripts/compatibility/__tests__/fixtures/version-matrix-summary.json'), 'utf8')
 	) as { versions: Array<{ version: string } & AuditorSummary> }
-	const pinned = snapshot.versions.find(entry => entry.version === '7.2.4')
-	if (!pinned) throw new Error('committed matrix snapshot has no 7.2.4 entry')
+	const pinned = snapshot.versions.find(entry => entry.version === EXPECTED_UPSTREAM_VERSION)
+	if (!pinned) throw new Error(`committed matrix snapshot has no ${EXPECTED_UPSTREAM_VERSION} entry`)
 
 	const inventory = {
-		target: 'baileys@7.2.4',
+		target: `baileys@${EXPECTED_UPSTREAM_VERSION}`,
 		localEntry: 'src/index.ts',
 		counts: {
 			upstreamExports: upstreamNames.size,
@@ -134,15 +168,18 @@ const main = (): void => {
 				items: missing
 			},
 			localOnlyExports: {
-				description: 'public export names this package exposes that upstream 7.2.4 does not (internal differences to justify or drop)',
+				description:
+					'public export names this package exposes that upstream 7.2.4 does not (internal differences to justify or drop)',
 				items: extra
 			},
 			structuralMismatchCounts: {
-				description: 'auditor mismatched counts per category from the committed matrix snapshot; item detail needs a detailed auditor run',
+				description:
+					'auditor mismatched counts per category from the committed matrix snapshot; item detail needs a detailed auditor run',
 				categories: pinned.categories
 			},
 			declarationOnlyEvidence: {
-				description: 'auditor matched counts per category: declaration-level agreement only, no runtime evidence implied',
+				description:
+					'auditor matched counts per category: declaration-level agreement only, no runtime evidence implied',
 				categories: Object.fromEntries(
 					Object.entries(pinned.categories).map(([name, category]) => [name, category.matched])
 				)
