@@ -606,6 +606,24 @@ const ADAPTERS = {
 	full_history_sync_on_demand_response: () => ({ type: 'noop', bridgeType: 'full_history_sync_on_demand_response' }),
 	scheduled_message_posted: () => ({ type: 'noop', bridgeType: 'scheduled_message_posted' }),
 	scheduled_message_revealed: () => ({ type: 'noop', bridgeType: 'scheduled_message_revealed' }),
+	// Bridge 0.28.3 username notifications. Upstream rc14 has no MEX username
+	// handler: usernames reach consumers through sync-action contact updates
+	// and USync queries, both unchanged. `Partial<Contact>` also has no
+	// clearing sentinel for a deleted username (unlike `imgUrl: null`).
+	// `own_username_update` omits the lookup key by construction: the bridge
+	// deletes `pin` from the serialized info before dispatch, and this
+	// adapter reads no payload field, so no key can cross here either way.
+	username_set: () => ({ type: 'noop', bridgeType: 'username_set' }),
+	username_delete: () => ({ type: 'noop', bridgeType: 'username_delete' }),
+	own_username_update: () => ({ type: 'noop', bridgeType: 'own_username_update' }),
+	// A shared chat theme rides a protocol message rc14's proto does not
+	// declare, and the bridge keeps no theme state to surface instead.
+	chat_theme_update: () => ({ type: 'noop', bridgeType: 'chat_theme_update' }),
+	// Business agent roster, chat assignment and contact notes are sync
+	// actions upstream's chat-utils does not branch on.
+	device_agent_update: () => ({ type: 'noop', bridgeType: 'device_agent_update' }),
+	chat_assignment_update: () => ({ type: 'noop', bridgeType: 'chat_assignment_update' }),
+	note_edit_update: () => ({ type: 'noop', bridgeType: 'note_edit_update' }),
 	self_push_name_updated: () => ({ type: 'noop', bridgeType: 'self_push_name_updated' }),
 	client_expiration_changed: () => ({ type: 'noop', bridgeType: 'client_expiration_changed' }),
 	offline_sync_completed: data => ({

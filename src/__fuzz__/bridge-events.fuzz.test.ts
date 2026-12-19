@@ -160,7 +160,17 @@ const UNCONDITIONALLY_INERT: ReadonlySet<string> = new Set([
 	'favorites_update',
 	'full_history_sync_on_demand_response',
 	'scheduled_message_posted',
-	'scheduled_message_revealed'
+	'scheduled_message_revealed',
+	// Bridge 0.28.3: rc14 has no consumer channel for these either. The
+	// username lookup key is deleted by the bridge before dispatch and the
+	// noop adapters read no payload field.
+	'username_set',
+	'username_delete',
+	'own_username_update',
+	'chat_theme_update',
+	'device_agent_update',
+	'chat_assignment_update',
+	'note_edit_update'
 ])
 
 /**

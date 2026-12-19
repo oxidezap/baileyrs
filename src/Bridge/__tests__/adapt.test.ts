@@ -808,6 +808,79 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			}
 		})
 
+		it('keeps the bridge 0.28.3 events out of Baileys events', () => {
+			// None of these has a channel in the pinned Baileys rc14 contract:
+			// usernames arrive through sync-action contact updates and USync
+			// queries, chat themes ride a protocol message rc14 does not
+			// declare, and upstream's chat-utils does not branch on the
+			// business agent, assignment or note sync actions. Acknowledged
+			// as noop, with no payload field copied across.
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const events = [
+				{ type: 'username_set', data: { lid: jid('1000', 'lid'), username: 'alice' } },
+				{ type: 'username_delete', data: { lid: jid('1000', 'lid'), display_name: 'Alice' } },
+				{
+					type: 'own_username_update',
+					data: { lid: jid('1000', 'lid'), info: { username: 'me', state: 'ACTIVE', context: null } }
+				},
+				{
+					type: 'chat_theme_update',
+					data: {
+						chat: jid('5511', 's.whatsapp.net'),
+						sender: jid('5511', 's.whatsapp.net'),
+						message_id: 'MSG-1',
+						timestamp: 1_734_000_000,
+						setting_timestamp_ms: 1_734_000_000_000,
+						clear_theme: false,
+						theme: { color_scheme_id: 'Emerald', wallpaper: null },
+						is_from_me: true
+					}
+				},
+				{
+					type: 'device_agent_update',
+					data: {
+						agent_id: 'agent-1',
+						agent: { id: 'agent-1', name: 'Agent', device_id: 0, deleted: false, is_me: true },
+						from_full_sync: false
+					}
+				},
+				{
+					type: 'chat_assignment_update',
+					data: { chat_jid: jid('5511', 's.whatsapp.net'), agent_id: 'agent-1', from_full_sync: true }
+				},
+				{
+					type: 'note_edit_update',
+					data: {
+						id: 'note-1',
+						timestamp: 1_734_000_000,
+						action_timestamp: null,
+						action: { chatJid: '5511@s.whatsapp.net', deleted: true },
+						from_full_sync: false
+					}
+				}
+			] satisfies WhatsAppEvent[]
+
+			for (const event of events) {
+				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
+			}
+		})
+
+		it('own_username_update never surfaces the username lookup key', () => {
+			// The published union omits `pin` and the bridge deletes it before
+			// dispatch. The adapter still must not copy it if a payload ever
+			// carried it: the noop result carries only the bridge type name.
+			const result = adaptBridgeEvent({
+				type: 'own_username_update',
+				data: {
+					lid: { user: '1000', server: 'lid', agent: 0, device: 0, integrator: 0 },
+					info: { username: 'me', state: 'ACTIVE', pin: 'lookup-key-must-not-surface', context: 'ACTIVE' }
+				}
+			} as never)
+			expect(result).toEqual({ type: 'noop', bridgeType: 'own_username_update' })
+			expect(JSON.stringify(result).includes('lookup-key-must-not-surface')).toBe(false)
+			expect(JSON.stringify(result).includes('pin')).toBe(false)
+		})
+
 		it('raw_node passes through with tag/attrs', () => {
 			const node = { tag: 'iq', attrs: { id: 'abc' }, content: undefined }
 			const result = adaptBridgeEvent({ type: 'raw_node', data: node } as never)
