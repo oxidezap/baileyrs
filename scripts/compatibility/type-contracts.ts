@@ -165,7 +165,9 @@ const INTENDED_EVENT_ADDITIONS = [
 	// Upstream 7.2 business events. They have no counterpart in the pinned
 	// rc14 map, so they are local additions against this pin.
 	'agent.update',
-	'chat-assignment.update'
+	'chat-assignment.update',
+	// Baileyrs extension: upstream offers no shared-theme event.
+	'chat-theme.update'
 ] as const
 // Bridge main adds a distinct sublist event; keep its extension contract exact.
 type LabelSublistEventExact = Assert<
