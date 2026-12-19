@@ -606,23 +606,65 @@ const ADAPTERS = {
 	full_history_sync_on_demand_response: () => ({ type: 'noop', bridgeType: 'full_history_sync_on_demand_response' }),
 	scheduled_message_posted: () => ({ type: 'noop', bridgeType: 'scheduled_message_posted' }),
 	scheduled_message_revealed: () => ({ type: 'noop', bridgeType: 'scheduled_message_revealed' }),
-	// Bridge 0.28.3 username notifications. Upstream rc14 has no MEX username
-	// handler: usernames reach consumers through sync-action contact updates
-	// and USync queries, both unchanged. `Partial<Contact>` also has no
-	// clearing sentinel for a deleted username (unlike `imgUrl: null`).
-	// `own_username_update` omits the lookup key by construction: the bridge
-	// deletes `pin` from the serialized info before dispatch, and this
-	// adapter reads no payload field, so no key can cross here either way.
-	username_set: () => ({ type: 'noop', bridgeType: 'username_set' }),
-	username_delete: () => ({ type: 'noop', bridgeType: 'username_delete' }),
-	own_username_update: () => ({ type: 'noop', bridgeType: 'own_username_update' }),
+	// Username notifications from 7.2 upstream. A set learns the username
+	// into contacts, a delete clears it with an explicit `undefined`, and
+	// the own-account update only carries the username state. The bridge
+	// deletes the lookup key from the serialized own-account payload
+	// before dispatch, and this adapter reads no such field either, so no
+	// key can cross here either way.
+	username_set: data => {
+		const lid = asJidString(data?.lid)
+		const username = asString(data?.username)
+		if (!lid || !username) return { type: 'noop', bridgeType: 'username_set' }
+		return { type: 'usernameSet', lid, username }
+	},
+	username_delete: data => {
+		const lid = asJidString(data?.lid)
+		if (!lid) return { type: 'noop', bridgeType: 'username_delete' }
+		return { type: 'usernameDelete', lid }
+	},
+	own_username_update: data => {
+		const info = isObject(data?.info) ? data.info : undefined
+		return {
+			type: 'ownUsernameUpdate',
+			username: asString(info?.username) ?? null,
+			...(asJidString(data?.lid) ? { lid: asJidString(data?.lid) } : {})
+		}
+	},
 	// A shared chat theme rides a protocol message rc14's proto does not
 	// declare, and the bridge keeps no theme state to surface instead.
 	chat_theme_update: () => ({ type: 'noop', bridgeType: 'chat_theme_update' }),
-	// Business agent roster, chat assignment and contact notes are sync
-	// actions upstream's chat-utils does not branch on.
-	device_agent_update: () => ({ type: 'noop', bridgeType: 'device_agent_update' }),
-	chat_assignment_update: () => ({ type: 'noop', bridgeType: 'chat_assignment_update' }),
+	// Business agent roster and chat assignment are public events since
+	// 7.2 (`agent.update` and `chat-assignment.update`). A null agent is a
+	// hard removal, which upstream reports with an unknown device id and
+	// an empty name. Contact notes still have no upstream event.
+	device_agent_update: data => {
+		const raw = isObject(data?.agent) ? data.agent : undefined
+		const id = asString(data?.agent_id) ?? asString(raw?.id)
+		if (!id) return { type: 'noop', bridgeType: 'device_agent_update' }
+		if (!raw) {
+			return {
+				type: 'businessAgentUpdate',
+				update: { id, name: '', deviceId: -1, deleted: false, isMe: false, removed: true }
+			}
+		}
+		return {
+			type: 'businessAgentUpdate',
+			update: {
+				id,
+				name: asString(raw.name) ?? '',
+				deviceId: asNumber(raw.device_id) ?? -1,
+				deleted: asBoolOr(raw.deleted, false),
+				isMe: asBoolOr(raw.is_me, false),
+				removed: false
+			}
+		}
+	},
+	chat_assignment_update: data => {
+		const jid = asJidString(data?.chat_jid)
+		if (!jid || !jid.includes('@')) return { type: 'noop', bridgeType: 'chat_assignment_update' }
+		return { type: 'chatAssignmentUpdate', update: { jid, agentId: asString(data?.agent_id) ?? '' } }
+	},
 	note_edit_update: () => ({ type: 'noop', bridgeType: 'note_edit_update' }),
 	self_push_name_updated: () => ({ type: 'noop', bridgeType: 'self_push_name_updated' }),
 	client_expiration_changed: () => ({ type: 'noop', bridgeType: 'client_expiration_changed' }),
@@ -968,7 +1010,10 @@ const adaptContactUpdate = (data: unknown): CanonicalEvent | null => {
 		firstName: asString(action?.firstName) ?? asString(action?.first_name),
 		lidJid: asString(action?.lidJid) ?? asString(action?.lid_jid),
 		pnJid: asString(action?.pnJid) ?? asString(action?.pn_jid),
-		username: asString(action?.username)
+		username: asString(action?.username),
+		// An explicit null username is a removal. Absent stays absent, so
+		// the dispatcher can emit an explicit `undefined` only on removal.
+		...(action?.username === null ? { usernameCleared: true } : {})
 	}
 }
 

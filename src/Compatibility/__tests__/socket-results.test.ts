@@ -7,10 +7,21 @@ import {
 	bridgeInviteLinkToCode,
 	bridgeMembershipRequestsToBaileys,
 	bridgeMembershipRequestUpdatesToBaileys,
-	bridgeParticipantChangeToBaileys
+	bridgeParticipantChangeToBaileys,
+	resolveRecentMessageCacheConfig
 } from '../socket-results.ts'
 
 describe('socket result compatibility', () => {
+	it('maps recentMessageCache onto the bridge recentMessages cache', () => {
+		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { maxMessages: 512, ttlMs: 300_000 }), {
+			recentMessages: { capacity: 512, ttlSecs: 300 }
+		})
+		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { ttlMs: 0 }), { recentMessages: {} })
+		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, undefined), undefined)
+		const explicit = { recentMessages: { capacity: 64 } }
+		assert.equal(resolveRecentMessageCacheConfig(explicit, { maxMessages: 512 }), explicit)
+	})
+
 	it('projects blocklist entries to the public jid list', () => {
 		assert.deepEqual(bridgeBlocklistToBaileys([{ jid: '111@lid', timestamp: 10 }, { jid: '222@lid' }]), [
 			'111@lid',

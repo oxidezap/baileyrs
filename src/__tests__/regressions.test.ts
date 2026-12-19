@@ -11,6 +11,7 @@ import { proto } from '@oxidezap/whatsapp-rust-bridge/proto-types'
 import { adaptBridgeEvent } from '../Bridge/adapt.ts'
 import type { CanonicalEvent, CanonicalGroupAction } from '../Bridge/types.ts'
 import { buildGroupNotificationDomainEvent, buildGroupNotificationStubMessages } from '../Socket/group-notifications.ts'
+import { makeBlockingMethods } from '../Socket/blocking.ts'
 import { makeEventHandler, makeEventHandlers } from '../Socket/events.ts'
 import type { SocketContext } from '../Socket/types.ts'
 import type { BaileysEventMap, BinaryNode } from '../Types/index.ts'
@@ -19,6 +20,7 @@ import { makeEventBuffer } from '../Utils/event-buffer.ts'
 import { useBridgeStore } from '../Utils/use-bridge-store.ts'
 import { useMultiFileAuthState } from '../Utils/use-multi-file-auth-state.ts'
 import { assertNodeErrorFree } from '../WABinary/generic-utils.ts'
+import { toNumber } from '../Runtime/bytes.ts'
 import { expect } from './expect.ts'
 
 const HSType = proto.HistorySync.HistorySyncType
@@ -779,6 +781,155 @@ describe('dispatch: receipt fan-out', () => {
 				'message-receipt.update'
 			)[0] ?? []
 		expect(updates[0]?.key.participant).toBe('5511@s.whatsapp.net')
+	})
+
+	it('DM receipt leaves messageTimestamp alone and carries its own time since 7.2', () => {
+		const { ctx, ev } = makeCtx()
+		const upserts: BaileysEventMap['messages.upsert'][] = []
+		const messageUpdates: BaileysEventMap['messages.update'][] = []
+		const receiptUpdates: BaileysEventMap['message-receipt.update'][] = []
+		ev.on('messages.upsert', payload => upserts.push(payload))
+		ev.on('messages.update', payload => messageUpdates.push(payload))
+		ev.on('message-receipt.update', payload => receiptUpdates.push(payload))
+		const handler = makeEventHandler(ctx)
+		const sendTimestamp = 1730000000
+		const readTimestamp = 1730003600
+
+		handler({
+			type: 'message',
+			data: {
+				info: {
+					source: { chat: jid('5511'), is_group: false, is_from_me: true },
+					id: 'DM-1',
+					timestamp: sendTimestamp,
+					push_name: 'Me'
+				},
+				message: { conversation: 'hi' }
+			}
+		} as never)
+		handler({
+			type: 'receipt',
+			data: {
+				source: { chat: jid('5511'), is_group: false, is_from_me: true },
+				message_ids: ['DM-1'],
+				type: 'read',
+				timestamp: readTimestamp
+			}
+		} as never)
+
+		expect(upserts[0]?.messages[0]?.key.id).toBe('DM-1')
+		expect(toNumber(upserts[0]?.messages[0]?.messageTimestamp)).toBe(sendTimestamp)
+		// Since 7.2 a direct-chat receipt no longer overwrites
+		// `messageTimestamp` on `messages.update`. No update is emitted
+		// for the receipt at all, and the time rides on the receipt event.
+		expect(messageUpdates).toEqual([])
+		expect(receiptUpdates[0]?.[0]?.key).toEqual({
+			remoteJid: '5511@s.whatsapp.net',
+			id: 'DM-1',
+			fromMe: true,
+			participant: undefined
+		})
+		expect(receiptUpdates[0]?.[0]?.receipt.readTimestamp).toBe(readTimestamp)
+		expect(receiptUpdates[0]?.[0]?.receipt.receiptTimestamp).toBeUndefined()
+	})
+})
+
+describe('dispatch: business agents, assignments and usernames', () => {
+	it('emits agent.update with the account name on the primary device', () => {
+		const { ctx, ev } = makeCtx()
+		;(ctx as { getMe: () => unknown }).getMe = () => ({
+			id: '5511:0@s.whatsapp.net',
+			name: 'My Business',
+			verifiedName: 'Verified'
+		})
+		const updates: BaileysEventMap['agent.update'][] = []
+		ev.on('agent.update', payload => updates.push(payload))
+
+		makeEventHandler(ctx)({
+			type: 'device_agent_update',
+			data: {
+				agent_id: 'agent-1',
+				agent: { id: 'agent-1', name: 'Desk', device_id: 0, deleted: false, is_me: true },
+				from_full_sync: false
+			}
+		} as never)
+
+		expect(updates).toEqual([
+			{ id: 'agent-1', name: 'My Business', deviceId: 0, deleted: false, isMe: true, removed: false }
+		])
+	})
+
+	it('emits chat-assignment.update and clears with an empty agent id', () => {
+		const { ctx, ev } = makeCtx()
+		const updates: BaileysEventMap['chat-assignment.update'][] = []
+		ev.on('chat-assignment.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+
+		handler({
+			type: 'chat_assignment_update',
+			data: { chat_jid: jid('5511'), agent_id: 'agent-1', from_full_sync: false }
+		} as never)
+		handler({
+			type: 'chat_assignment_update',
+			data: { chat_jid: jid('5511'), agent_id: null, from_full_sync: false }
+		} as never)
+
+		expect(updates).toEqual([
+			{ jid: '5511@s.whatsapp.net', agentId: 'agent-1' },
+			{ jid: '5511@s.whatsapp.net', agentId: '' }
+		])
+	})
+
+	it('learns usernames into contacts once, and removal carries an explicit undefined', () => {
+		const { ctx, ev } = makeCtx()
+		const updates: BaileysEventMap['contacts.update'][] = []
+		ev.on('contacts.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+		const lid = jid('1000', 'lid')
+
+		handler({ type: 'username_set', data: { lid, username: '@alice' } } as never)
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+		handler({ type: 'username_delete', data: { lid } } as never)
+		handler({ type: 'username_delete', data: { lid } } as never)
+
+		expect(updates).toEqual([[{ id: '1000@lid', username: 'alice' }], [{ id: '1000@lid', username: undefined }]])
+		expect('username' in (updates[1]?.[0] ?? {})).toBe(true)
+	})
+
+	it('fetchBlocklist emits blocklist.set with the fetched list', async () => {
+		const { ctx, ev } = makeCtx()
+		const emitted: BaileysEventMap['blocklist.set'][] = []
+		ev.on('blocklist.set', payload => emitted.push(payload))
+		const fakeCtx = {
+			...ctx,
+			withClient: async (work: (client: unknown) => Promise<unknown>) =>
+				work({
+					fetchBlocklist: async () => [{ jid: '1@s.whatsapp.net' }, { jid: '2@lid' }]
+				})
+		}
+		const methods = makeBlockingMethods(fakeCtx as never)
+
+		const list = await methods.fetchBlocklist()
+
+		expect(list).toEqual(['1@s.whatsapp.net', '2@lid'])
+		expect(emitted).toEqual([{ blocklist: ['1@s.whatsapp.net', '2@lid'] }])
+	})
+
+	it('contact updates carry the username and an explicit undefined on removal', () => {
+		const { ctx, ev } = makeCtx()
+		const updates: BaileysEventMap['contacts.update'][] = []
+		ev.on('contacts.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+
+		handler({
+			type: 'contact_update',
+			data: { jid: jid('5511'), action: { full_name: 'Alice', username: 'alice' } }
+		} as never)
+		handler({ type: 'contact_update', data: { jid: jid('5511'), action: { username: null } } } as never)
+
+		expect(updates[0]?.[0]?.username).toBe('alice')
+		expect('username' in (updates[1]?.[0] ?? {})).toBe(true)
+		expect(updates[1]?.[0]?.username).toBeUndefined()
 	})
 })
 

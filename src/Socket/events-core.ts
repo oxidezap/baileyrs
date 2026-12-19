@@ -44,7 +44,7 @@ import { LabelAssociationType } from '../Types/LabelAssociation.ts'
 import { Boom } from '../Utils/boom.ts'
 import { toNumber, unrefTimer } from '../Runtime/bytes.ts'
 import { CONVERSATION_HISTORY_SYNC_TYPES } from '../Utils/process-history-message-core.ts'
-import { isJidBroadcast, isJidGroup } from '../WABinary/jid-utils.ts'
+import { isJidBroadcast, isJidGroup, jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import {
 	buildGroupCreateStubMessage,
 	buildGroupJoinRequestEvents,
@@ -173,6 +173,48 @@ const emitInboundPushName = (
 
 const hasSameUpsertMetadata = (left: MessageUpsertMetadata, right: MessageUpsertMetadata) =>
 	left.type === right.type && left.requestId === right.requestId
+
+/**
+ * Usernames learned from WhatsApp, deduplicated per socket the way upstream
+ * `learnUsernames` does it. The empty string marks a removed username, so
+ * a removal is emitted once and a repeat of the same username stays silent.
+ */
+const knownUsernamesByContext = new WeakMap<SocketContext, Map<string, string>>()
+
+const learnUsername = (ctx: SocketContext, rawId: string, rawUsername: string | null): void => {
+	if (rawUsername === '') return
+	const id = jidNormalizedUser(rawId)
+	if (!id || ctx.fullConfig.shouldIgnoreJid?.(id)) return
+	const username = rawUsername === null ? null : rawUsername.startsWith('@') ? rawUsername.slice(1) : rawUsername
+	let known = knownUsernamesByContext.get(ctx)
+	if (!known) {
+		known = new Map()
+		knownUsernamesByContext.set(ctx, known)
+	}
+	if (known.get(id) === (username ?? '')) return
+	known.set(id, username ?? '')
+	if (known.size > 5000) {
+		const oldest = known.keys().next().value
+		if (oldest !== undefined) known.delete(oldest)
+	}
+	// A removed username rides as an explicit `undefined` property, which
+	// spreads and `Object.assign` apply as a deletion of the stored value.
+	ctx.ev.emit('contacts.update', [{ id, username: username ?? undefined }])
+}
+
+/** Upstream `describeAgent`: the primary device takes the account name, and `isMe` follows the own device id. */
+const describeBusinessAgent = (
+	ctx: SocketContext,
+	agent: Extract<CanonicalEvent, { type: 'businessAgentUpdate' }>['update']
+): typeof agent => {
+	const me = ctx.getMe()
+	const ownDevice = me?.id ? jidDecode(me.id)?.device : undefined
+	return {
+		...agent,
+		name: agent.deviceId === 0 ? me?.name || me?.verifiedName || agent.name : agent.name,
+		isMe: ownDevice !== undefined ? ownDevice === agent.deviceId : agent.isMe
+	}
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Dispatch table — one entry per CanonicalEvent variant.
@@ -660,11 +702,15 @@ const DISPATCHERS: DispatcherMap = {
 		// instead of bare ids. `verifiedName` is intentionally not set —
 		// that comes from a different notification path (business-level
 		// verification).
-		const update: { id: string; name?: string; lid?: string; phoneNumber?: string } = { id: evt.jid }
+		const update: { id: string; name?: string; lid?: string; phoneNumber?: string; username?: string } = {
+			id: evt.jid
+		}
 		const name = evt.fullName ?? evt.firstName
 		if (name) update.name = name
 		if (evt.lidJid) update.lid = evt.lidJid
 		if (evt.pnJid) update.phoneNumber = evt.pnJid
+		if (evt.username) update.username = evt.username
+		else if (evt.usernameCleared) update.username = undefined
 		ctx.ev.emit('contacts.update', [update])
 	},
 	pictureUpdate: (evt, { ctx }) =>
@@ -672,6 +718,17 @@ const DISPATCHERS: DispatcherMap = {
 		// absence instead of refetching forever. `'changed'` is the
 		// sentinel for "invalidate cache, refetch on demand".
 		ctx.ev.emit('contacts.update', [{ id: evt.jid, imgUrl: evt.removed ? null : 'changed' }]),
+
+	businessAgentUpdate: (evt, { ctx }) => ctx.ev.emit('agent.update', describeBusinessAgent(ctx, evt.update)),
+	chatAssignmentUpdate: (evt, { ctx }) => ctx.ev.emit('chat-assignment.update', evt.update),
+	usernameSet: (evt, { ctx }) => learnUsername(ctx, evt.lid, evt.username),
+	usernameDelete: (evt, { ctx }) => learnUsername(ctx, evt.lid, null),
+	ownUsernameUpdate: (evt, { ctx }) => {
+		// The credential mirror is owned by the bridge merge, so the own
+		// account effect here is the contacts record for the account lid.
+		// The payload carries no lookup key by construction.
+		if (evt.lid) learnUsername(ctx, evt.lid, evt.username)
+	},
 
 	// ── Presence ──
 	presence: (evt, { ctx }) =>

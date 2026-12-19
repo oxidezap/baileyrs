@@ -91,6 +91,22 @@ export type AuthenticationCreds = SignalCreds & {
 	additionalData?: any
 }
 
+/**
+ * The `messageContextInfo.messageSecret` of one message. Records are kept
+ * per message so edits, reactions, and poll votes addressed at that
+ * message can be decrypted later. Custom key stores must accept this type
+ * and should implement `listIds` so secrets of cleared or deleted chats
+ * can be removed.
+ */
+export type MessageSecretRecord = {
+	/** the 32-byte secret */
+	secret: Uint8Array
+	/** when the message was sent, in seconds */
+	timestampS?: number
+	/** when the message expires, in seconds */
+	expiresAtS?: number
+}
+
 /** @deprecated Signal keys are managed by the Rust bridge. */
 export type SignalDataTypeMap = {
 	'pre-key': KeyPair
@@ -103,6 +119,7 @@ export type SignalDataTypeMap = {
 	'device-list': string[]
 	tctoken: { token: Buffer; timestamp?: string; senderTimestamp?: number }
 	'identity-key': Uint8Array
+	'message-secret': MessageSecretRecord
 }
 
 /** @deprecated Signal keys are managed by the Rust bridge. */
