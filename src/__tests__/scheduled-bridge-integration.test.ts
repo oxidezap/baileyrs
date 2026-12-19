@@ -26,7 +26,7 @@ const envelope = WAProto.Message.encode({
 	}
 }).finish()
 
-const setup = () => {
+const setup = (publishAcknowledgement: string = 'accepted') => {
 	const calls: Array<{ method: string; args: unknown[] }> = []
 	const logger = {
 		level: 'silent',
@@ -38,16 +38,19 @@ const setup = () => {
 		error: () => undefined
 	}
 	const client = {
-		scheduleMessage: async (jid: string, bytes: Uint8Array, sendAt: number) => {
-			calls.push({ method: 'scheduleMessage', args: [jid, bytes, sendAt] })
+		prepareScheduledMessage: async (jid: string, bytes: Uint8Array, sendAt: number) => {
+			calls.push({ method: 'prepareScheduledMessage', args: [jid, bytes, sendAt] })
 			return {
 				messageId: SCHEDULED_ID,
 				revealKeyId: 'reveal-1',
 				revealKey: new Uint8Array(32).fill(7),
 				scheduledAt: sendAt,
-				acknowledgement: 'accepted',
 				envelope
 			}
+		},
+		publishScheduledMessage: async (revealKeyId: string) => {
+			calls.push({ method: 'publishScheduledMessage', args: [revealKeyId] })
+			return { messageId: SCHEDULED_ID, acknowledgement: publishAcknowledgement }
 		},
 		unscheduleMessage: async (...args: unknown[]) => {
 			calls.push({ method: 'unscheduleMessage', args })
@@ -81,19 +84,44 @@ describe('scheduled sends through the bridge operation', () => {
 
 		const sent = await methods.sendMessage(DM, { text: 'later' }, { scheduledTimestamp: sendAt })
 
-		assert.equal(calls.length, 1)
-		assert.equal(calls[0]?.method, 'scheduleMessage')
+		assert.equal(calls.length, 2)
+		assert.equal(calls[0]?.method, 'prepareScheduledMessage')
 		assert.equal(calls[0]?.args[0], DM)
 		assert.ok(calls[0]?.args[1] instanceof Uint8Array)
 		assert.equal(calls[0]?.args[2], sendAt)
+		assert.equal(calls[1]?.method, 'publishScheduledMessage')
+		assert.deepEqual(calls[1]?.args, ['reveal-1'])
 		assert.equal(sent.key.id, SCHEDULED_ID)
 		assert.ok(sent.message?.conditionalRevealMessage, 'returned message carries the sealed envelope')
 
 		await methods.unscheduleMessage(DM, sent.key)
 
-		assert.equal(calls.length, 2)
-		assert.equal(calls[1]?.method, 'unscheduleMessage')
-		assert.deepEqual(calls[1]?.args.slice(0, 3), [DM, SCHEDULED_ID, 'reveal-1'])
+		assert.equal(calls.length, 3)
+		assert.equal(calls[2]?.method, 'unscheduleMessage')
+		assert.deepEqual(calls[2]?.args.slice(0, 3), [DM, SCHEDULED_ID, 'reveal-1'])
 		assert.equal(revoked.length, 1)
+	})
+
+	it('forgets the reveal record when the server rejects the publication', async () => {
+		const { calls, methods } = setup('rejected')
+		const sendAt = Math.floor(Date.now() / 1000) + 3600
+
+		await assert.rejects(
+			methods.sendMessage(DM, { text: 'later' }, { scheduledTimestamp: sendAt }),
+			(error: unknown) => {
+				assert.equal((error as { output?: { statusCode?: number } }).output?.statusCode, 502)
+				return true
+			}
+		)
+
+		// The rejected send retained nothing, so its key cannot be cancelled.
+		await assert.rejects(
+			methods.unscheduleMessage(DM, { remoteJid: DM, id: SCHEDULED_ID, fromMe: true }),
+			(error: unknown) => {
+				assert.equal((error as { output?: { statusCode?: number } }).output?.statusCode, 404)
+				return true
+			}
+		)
+		assert.equal(calls.filter(call => call.method === 'unscheduleMessage').length, 0)
 	})
 })

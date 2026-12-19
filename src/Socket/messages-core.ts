@@ -24,7 +24,8 @@ import {
 	forgetScheduledMessage,
 	getUnschedulableContentReason,
 	getUnschedulableReason,
-	parseScheduledMessageResult,
+	parseScheduledPreparationResult,
+	parseScheduledPublicationResult,
 	parseScheduledUnscheduleResult,
 	pendingScheduledMessageCacheKey,
 	rememberScheduledMessage,
@@ -121,21 +122,30 @@ export const makeMessageMethodsCore = (
 						throw new Boom(`This message cannot be scheduled: ${reason}`, { statusCode: 400 })
 					}
 					const innerBytes = encode('Message', fullMsg.message as Record<string, unknown>)
-					const scheduled = parseScheduledMessageResult(
-						await client.scheduleMessage(jid, innerBytes, scheduledSeconds!)
+					const prepared = parseScheduledPreparationResult(
+						await client.prepareScheduledMessage(jid, innerBytes, scheduledSeconds!)
 					)
-					if (scheduled.acknowledgement === 'rejected') {
-						throw new Boom('scheduled message was rejected by the server', { statusCode: 502 })
-					}
+					// Retain the reveal data before publishing. If the publish
+					// call fails after the envelope went out, the schedule may
+					// still post, and this record is what lets it be cancelled.
+					const scheduledCache = resolveScheduledMessageCache(ctx.fullConfig, ctx)
 					await rememberScheduledMessage(
-						resolveScheduledMessageCache(ctx.fullConfig, ctx),
-						{ remoteJid: jid, id: scheduled.messageId, participant: fullMsg.key.participant ?? undefined },
-						scheduled,
+						scheduledCache,
+						{ remoteJid: jid, id: prepared.messageId, participant: fullMsg.key.participant ?? undefined },
+						prepared,
 						ctx.logger
 					)
-					fullMsg.key.id = scheduled.messageId
-					if (scheduled.envelope.length > 0) {
-						fullMsg.message = WAProto.Message.decode(scheduled.envelope)
+					const published = parseScheduledPublicationResult(await client.publishScheduledMessage(prepared.revealKeyId))
+					if (published.acknowledgement === 'rejected') {
+						await forgetScheduledMessage(scheduledCache, prepared.revealKeyId, {
+							remoteJid: jid,
+							id: prepared.messageId
+						})
+						throw new Boom('scheduled message was rejected by the server', { statusCode: 502 })
+					}
+					fullMsg.key.id = prepared.messageId
+					if (prepared.envelope.length > 0) {
+						fullMsg.message = WAProto.Message.decode(prepared.envelope)
 					}
 					if (ctx.fullConfig.emitOwnEvents !== false) {
 						ctx.ev.emit('messages.upsert', {

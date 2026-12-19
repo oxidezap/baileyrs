@@ -119,19 +119,25 @@ export const getUnschedulableContentReason = (content: AnyMessageContent): strin
 	return 'only text, one image or one video can be scheduled'
 }
 
-/** Result the bridge returns for a scheduled send. Envelope is the sealed proto the core published. */
-export interface ScheduledMessageResult {
+/** Recovery data the bridge returns when it seals a schedule. Envelope is the sealed proto the core will publish. */
+export interface ScheduledPreparationResult {
 	messageId: string
 	revealKeyId: string
 	revealKey: Uint8Array
 	scheduledAt: number
-	acknowledgement: string
 	envelope: Uint8Array
+}
+
+export type ScheduledAcknowledgement = 'accepted' | 'rejected' | 'indeterminate'
+
+export interface ScheduledPublicationResult {
+	messageId: string
+	acknowledgement: ScheduledAcknowledgement
 }
 
 export interface ScheduledUnscheduleResult {
 	messageId: string
-	acknowledgement: string
+	acknowledgement: ScheduledAcknowledgement
 }
 
 const malformedScheduledResult = (what: string): Boom =>
@@ -154,20 +160,36 @@ const asBytesField = (record: Record<string, unknown>, field: string, what: stri
 	return value
 }
 
-/** Validate the bridge scheduled-send result at the boundary before trusting its fields. */
-export const parseScheduledMessageResult = (value: unknown): ScheduledMessageResult => {
-	const record = asRecord(value, 'scheduled message')
+const asAcknowledgementField = (record: Record<string, unknown>, what: string): ScheduledAcknowledgement => {
+	const value = record.acknowledgement
+	if (value !== 'accepted' && value !== 'rejected' && value !== 'indeterminate') {
+		throw malformedScheduledResult(what)
+	}
+	return value
+}
+
+/** Validate the bridge preparation result at the boundary before trusting its fields. */
+export const parseScheduledPreparationResult = (value: unknown): ScheduledPreparationResult => {
+	const record = asRecord(value, 'scheduled preparation')
 	const scheduledAt = record.scheduledAt
 	if (typeof scheduledAt !== 'number' || !Number.isSafeInteger(scheduledAt) || scheduledAt <= 0) {
-		throw malformedScheduledResult('scheduled message')
+		throw malformedScheduledResult('scheduled preparation')
 	}
 	return {
-		messageId: asStringField(record, 'messageId', 'scheduled message'),
-		revealKeyId: asStringField(record, 'revealKeyId', 'scheduled message'),
-		revealKey: asBytesField(record, 'revealKey', 'scheduled message'),
+		messageId: asStringField(record, 'messageId', 'scheduled preparation'),
+		revealKeyId: asStringField(record, 'revealKeyId', 'scheduled preparation'),
+		revealKey: asBytesField(record, 'revealKey', 'scheduled preparation'),
 		scheduledAt,
-		acknowledgement: asStringField(record, 'acknowledgement', 'scheduled message'),
-		envelope: asBytesField(record, 'envelope', 'scheduled message')
+		envelope: asBytesField(record, 'envelope', 'scheduled preparation')
+	}
+}
+
+/** Validate the bridge publication result at the boundary before trusting its fields. */
+export const parseScheduledPublicationResult = (value: unknown): ScheduledPublicationResult => {
+	const record = asRecord(value, 'scheduled publication')
+	return {
+		messageId: asStringField(record, 'messageId', 'scheduled publication'),
+		acknowledgement: asAcknowledgementField(record, 'scheduled publication')
 	}
 }
 
@@ -176,7 +198,7 @@ export const parseScheduledUnscheduleResult = (value: unknown): ScheduledUnsched
 	const record = asRecord(value, 'scheduled unschedule')
 	return {
 		messageId: asStringField(record, 'messageId', 'scheduled unschedule'),
-		acknowledgement: asStringField(record, 'acknowledgement', 'scheduled unschedule')
+		acknowledgement: asAcknowledgementField(record, 'scheduled unschedule')
 	}
 }
 
@@ -223,7 +245,7 @@ export const resolveScheduledMessageCache = (
 export const rememberScheduledMessage = async (
 	cache: CacheStore,
 	messageKey: { remoteJid: string; id: string; participant?: string },
-	result: ScheduledMessageResult,
+	result: ScheduledPreparationResult,
 	logger?: { warn: (obj: unknown, msg: string) => void }
 ): Promise<void> => {
 	const pending: PendingScheduledMessage = {
