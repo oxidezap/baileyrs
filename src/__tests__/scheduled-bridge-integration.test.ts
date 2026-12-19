@@ -26,7 +26,21 @@ const envelope = WAProto.Message.encode({
 	}
 }).finish()
 
-const setup = (publishAcknowledgement = 'accepted') => {
+const makeDurableCache = () => {
+	const store = new Map<string, unknown>()
+	return {
+		get: <T>(key: string) => store.get(key) as T | undefined,
+		set: (key: string, value: unknown) => {
+			store.set(key, value)
+		},
+		del: (key: string) => {
+			store.delete(key)
+		},
+		flushAll: () => store.clear()
+	}
+}
+
+const setup = (publishAcknowledgement = 'accepted', scheduledMessageCache?: ReturnType<typeof makeDurableCache>) => {
 	const calls: Array<{ method: string; args: unknown[] }> = []
 	const logger = {
 		level: 'silent',
@@ -70,7 +84,7 @@ const setup = (publishAcknowledgement = 'accepted') => {
 	const ctx = {
 		ev,
 		logger,
-		fullConfig: { options: {}, emitOwnEvents: false },
+		fullConfig: { options: {}, emitOwnEvents: false, ...(scheduledMessageCache ? { scheduledMessageCache } : {}) },
 		getUser: () => ({ id: '15550000000@s.whatsapp.net' }),
 		getMe: () => ({ id: '15550000000@s.whatsapp.net' }),
 		withClient: async <T>(operation: (client: unknown) => T | Promise<T>) => operation(client)
@@ -104,6 +118,35 @@ describe('scheduled sends through the bridge operation', () => {
 		assert.equal(calls[2]?.method, 'unscheduleMessage')
 		assert.deepEqual(calls[2]?.args.slice(0, 3), [DM, SCHEDULED_ID, 'reveal-1'])
 		assert.equal(revoked.length, 1)
+	})
+
+	it('a restarted socket can still cancel through the shared durable cache', async () => {
+		const cache = makeDurableCache()
+		const sendAt = Math.floor(Date.now() / 1000) + 3600
+
+		const before = setup('accepted', cache)
+		const sent = await before.methods.sendMessage(DM, { text: 'later' }, { scheduledTimestamp: sendAt })
+		assert.equal(sent.key.id, SCHEDULED_ID)
+
+		// Restart: fresh socket and bridge client, same caller-owned cache.
+		const after = setup('accepted', cache)
+		await after.methods.unscheduleMessage(DM, sent.key)
+		assert.deepEqual(
+			after.calls.filter(call => call.method === 'unscheduleMessage').map(call => call.args.slice(0, 3)),
+			[[DM, SCHEDULED_ID, 'reveal-1']]
+		)
+	})
+
+	it('an indeterminate acknowledgement publishes once and stays cancellable', async () => {
+		const { calls, methods } = setup('indeterminate')
+		const sendAt = Math.floor(Date.now() / 1000) + 3600
+
+		const sent = await methods.sendMessage(DM, { text: 'later' }, { scheduledTimestamp: sendAt })
+		assert.equal(sent.key.id, SCHEDULED_ID)
+		assert.equal(calls.filter(call => call.method === 'publishScheduledMessage').length, 1)
+
+		await methods.unscheduleMessage(DM, sent.key)
+		assert.equal(calls.filter(call => call.method === 'unscheduleMessage').length, 1)
 	})
 
 	it('forgets the reveal record when the server rejects the publication', async () => {
