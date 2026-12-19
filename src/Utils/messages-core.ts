@@ -3,11 +3,7 @@ import { BufferRuntime } from '../Runtime/buffer.ts'
 import LongRuntime from 'long'
 import type { Readable } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'stream/web'
-import type {
-	MediaType as BridgeMediaType,
-	UploadMediaResult,
-	WasmWhatsAppClient
-} from '@oxidezap/whatsapp-rust-bridge'
+import type { UploadMediaResult, WasmWhatsAppClient } from '@oxidezap/whatsapp-rust-bridge'
 import {
 	buildButtonsMessage,
 	buildInteractiveMessage,
@@ -16,7 +12,7 @@ import {
 	buildTemplateMessage,
 	replyButtonsToInteractive
 } from '../Compatibility/interactive-messages.ts'
-import { toBridgeMediaType } from '../Compatibility/media-type.ts'
+import { toBridgeMediaType, type BridgeUploadMediaWithKey } from '../Compatibility/media-type.ts'
 import { prepareStickerPackMessage } from '../Compatibility/sticker-pack.ts'
 import {
 	CALL_AUDIO_PREFIX,
@@ -498,17 +494,16 @@ export const generateWAMessageContent = async (
 		// The widened cast carries the optional media key the sticker pack
 		// preview thumbnail needs; released bridge builds without the third
 		// parameter ignore it and reject the media type instead.
-		const uploadMedia = options.waClient?.uploadMedia as
-			| ((data: Uint8Array, mediaType: BridgeMediaType, mediaKey?: Uint8Array) => Promise<UploadMediaResult>)
-			| undefined
+		const waClient = options.waClient
+		const uploadMedia = waClient?.uploadMedia as BridgeUploadMediaWithKey | undefined
 		m.stickerPackMessage = await prepareStickerPackMessage(message.stickerPack, {
 			logger: options.logger,
 			jid: options.jid,
 			options: options.options,
 			upload:
 				options.upload ??
-				(uploadMedia
-					? async (media, opts) => uploadMedia(media, toBridgeMediaType(opts.mediaType), opts.mediaKey)
+				(uploadMedia && waClient
+					? async (media, opts) => uploadMedia.call(waClient, media, toBridgeMediaType(opts.mediaType), opts.mediaKey)
 					: undefined)
 		})
 	} else if (hasNonNullishProperty(message, 'text')) {

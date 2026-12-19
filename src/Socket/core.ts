@@ -12,7 +12,7 @@ import { hydrateHostAuthCreds } from '../Compatibility/host-auth-state.ts'
 import { makeHistoryRuntime } from '../Runtime/bridge.ts'
 import { makeMutex } from '../Compatibility/internal/make-mutex.ts'
 import { isNativeMemoryStore } from '../Compatibility/internal/native-memory-store.ts'
-import { toBridgeMediaType } from '../Compatibility/media-type.ts'
+import { toBridgeMediaType, type BridgeUploadMediaWithKey } from '../Compatibility/media-type.ts'
 import { bindSignalRepositoryContext, makeDefaultSignalRepository } from '../Compatibility/signal-repository.ts'
 import { bridgeBusinessProfileToBaileys, resolveRecentMessageCacheConfig } from '../Compatibility/socket-results.ts'
 import { makeStanzaResponseMethods } from '../Compatibility/stanza-responses.ts'
@@ -1174,12 +1174,22 @@ const createWASocketFactoryInner = (
 		 * callers (or `prepareWAMessageMedia(msg, { upload: sock.waUploadToServer })`)
 		 * keep working. Delegates to the bridge's encrypt + CDN-failover upload.
 		 */
-		waUploadToServer: async (data: Uint8Array | Buffer, opts: { mediaType: MediaType }): Promise<UploadMediaResult> => {
+		waUploadToServer: async (
+			data: Uint8Array | Buffer,
+			opts: { mediaType: MediaType; mediaKey?: Uint8Array }
+		): Promise<UploadMediaResult> => {
 			// The upstream set, which is wider than what the bridge uploads:
 			// `toBridgeMediaType` below still refuses the ones it cannot map.
 			assertArgumentDomain('waUploadToServer', 'mediaType', opts?.mediaType, MEDIA_TYPES)
 			const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
-			return ctx.withClient(client => client.uploadMedia(bytes, toBridgeMediaType(opts.mediaType)))
+			return ctx.withClient(client =>
+				(client.uploadMedia as unknown as BridgeUploadMediaWithKey).call(
+					client,
+					bytes,
+					toBridgeMediaType(opts.mediaType),
+					opts.mediaKey
+				)
+			)
 		},
 		...makePrivacyMethods(ctx),
 		updateDefaultDisappearingMode: async (duration: number) => {
