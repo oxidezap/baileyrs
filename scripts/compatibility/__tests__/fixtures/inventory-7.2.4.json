@@ -1,0 +1,1448 @@
+{
+	"target": "baileys@7.2.4",
+	"localEntry": "src/index.ts",
+	"counts": {
+		"upstreamExports": 618,
+		"localExports": 439,
+		"missing": 227,
+		"extra": 48
+	},
+	"classification": {
+		"missingPublicContract": {
+			"description": "public export names upstream 7.2.4 exposes that this package does not",
+			"items": [
+				{
+					"name": "__testOnly_ivForCounter",
+					"origin": "Utils/noise-handler.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ACCOUNT_RESTRICTED_TEXT",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "AddonJidForms",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "AddonJidPair",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "AddonUseCase",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "assertPublicHttpUrl",
+					"origin": "Utils/link-preview.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BinaryInfo",
+					"origin": "WAM/BinaryInfo.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "BinaryNodeCodingOptions",
+					"origin": "WABinary/types.d.ts",
+					"owner": "baileyrs-binary"
+				},
+				{
+					"name": "BotMessageCandidate",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BotMessageInput",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildAddonJidCandidates",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildButtonsMessage",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildGroupHistoryReportingNode",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildInteractiveMessage",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildListMessage",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildListSections",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildNativeFlowButton",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildNativeFlowResponse",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildPollAddOptionLists",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildReplyButtons",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildScheduledMessageMetaNode",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildTemplateButtons",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "buildTemplateMessage",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "CallStanzaAck",
+					"origin": "Types/Call.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "CallStanzaDecision",
+					"origin": "Types/Call.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "CallStanzaHandler",
+					"origin": "Types/Call.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "cancelledScheduledMessageCacheKey",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "CandidateDecryptResult",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ChatLabelAssociation",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "ChatLabelAssociationActionBody",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "chatModificationToAppPatch",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ChatMutationMap",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "compressGroupHistory",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "configureSuccessfulPairing",
+					"origin": "Utils/validate-connection.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodeBinaryNode",
+					"origin": "WABinary/decode.d.ts",
+					"owner": "baileyrs-binary"
+				},
+				{
+					"name": "decodeDecompressedBinaryNode",
+					"origin": "WABinary/decode.d.ts",
+					"owner": "baileyrs-binary"
+				},
+				{
+					"name": "decodeGroupHistory",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodeMessageNode",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodePatches",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodePollAddOptionMessage",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodeScheduledMessageRevealKey",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodeSyncdMutations",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodeSyncdPatch",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decodeSyncdSnapshot",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decompressGroupHistory",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decompressingIfRequired",
+					"origin": "WABinary/decode.d.ts",
+					"owner": "baileyrs-binary"
+				},
+				{
+					"name": "decryptConditionalRevealMessage",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "DecryptedMessageAddon",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "DECRYPTION_RETRY_CONFIG",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decryptMessageAddon",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "DecryptMessageAddonInput",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "decryptMessageNode",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "DEFAULT_RECENT_MESSAGE_CACHE_SIZE",
+					"origin": "Utils/message-retry-manager.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "defaultReconnectPolicy",
+					"origin": "Utils/reconnect.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "derivePairingCodeKey",
+					"origin": "Utils/crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "DisconnectInitiator",
+					"origin": "Types/State.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "downloadEncryptedContent",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "downloadExternalBlob",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "downloadExternalPatch",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "downloadGroupHistoryBundle",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "encodeBinaryNode",
+					"origin": "WABinary/encode.d.ts",
+					"owner": "baileyrs-binary"
+				},
+				{
+					"name": "encodeGroupHistory",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "encodePollAddOptionMessage",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "encodeSignedDeviceIdentity",
+					"origin": "Utils/validate-connection.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "encodeSyncdPatch",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "encodeWAM",
+					"origin": "WAM/encode.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "encryptedStream",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "encryptScheduledMessage",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ensureLTHashStateVersion",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "Event",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "EventInputType",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "extractAddressingContext",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "extractSyncdPatches",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "FLAG_BYTE",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "generateGroupHistoryReportingTokens",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "generateLoginNode",
+					"origin": "Utils/validate-connection.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "generateOrGetPreKeys",
+					"origin": "Utils/signal.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "generateRegistrationNode",
+					"origin": "Utils/validate-connection.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "generateStatusMentionMessage",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "generateThumbnail",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getAudioWaveform",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getBizNodeForMessage",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getDecryptionJid",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getEphemeralExpiration",
+					"origin": "Utils/message-secret-store.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getGroupMetadataUsernames",
+					"origin": "Utils/username.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getInteractiveResponse",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getMediaKeys",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getMessageAddonEnvelope",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getMessageAddonKind",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getMessageKeyUsernames",
+					"origin": "Utils/username.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getMessageSecret",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getMessageSecretKeyId",
+					"origin": "Utils/message-secret-store.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getNativeFlowName",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getNextPreKeys",
+					"origin": "Utils/signal.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getNextPreKeysNode",
+					"origin": "Utils/signal.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getPairingCodePlatform",
+					"origin": "Utils/companion-reg-client-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getRawMediaUploadData",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getStatusMention",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getStatusMentionMetaAttrs",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getStatusSessionScope",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getUnschedulableReason",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getVideoMetadata",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "getWAUploadToServer",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "Global",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "GROUP_HISTORY_BUNDLE_TIME_LIMIT_SECONDS",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_MAX_DOWNLOAD_BYTES",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_MAX_INFLATED_BYTES",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_MAX_RECORDS",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_MESSAGE_COUNT_LIMIT",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_MIMETYPE",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_PIN_LIMIT",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_RECEIVER_TIME_LIMIT_SECONDS",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GROUP_HISTORY_TIME_LIMIT_SECONDS",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GroupCreateOptions",
+					"origin": "Types/GroupMetadata.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "GroupHistory",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GroupHistoryAssociatedMessageList",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GroupHistoryMessage",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GroupHistoryReportingToken",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "GroupMemberShareHistoryMode",
+					"origin": "Types/GroupMetadata.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "handleIdentityChange",
+					"origin": "Utils/identity-change-handler.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "hasGroupStatusWrapper",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "InteractiveMediaPreparer",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "InteractiveResponse",
+					"origin": "Types/Interactive.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "isAnimatedWebp",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isAnimatedWebpFile",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isAppStateSyncIrrecoverable",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isExpiredDisappearingMessage",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isGroupHistoryReceiver",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isGroupHistoryShareableMessage",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isGroupStatusAddon",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isGroupStatusMessage",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isGroupStatusStanza",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isMissingKeyError",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "issueTcTokenIfNeeded",
+					"origin": "Utils/index.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isUsernameKey",
+					"origin": "Utils/username.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isWhatsAppMediaHost",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "Label",
+					"origin": "Types/Label.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "LabelActionBody",
+					"origin": "Types/Label.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "LabelAssociation",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "LabelAssociationType",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "LabelAssociationTypes",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "LabelColor",
+					"origin": "Types/Label.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "LT_HASH_ANTI_TAMPERING",
+					"origin": "Utils/lt-hash.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "LTHashMismatchError",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "makeAddonParentLookup",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "makeLtHashGenerator",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "makeNoiseHandler",
+					"origin": "Utils/noise-handler.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MAX_STATUS_MENTIONS",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MAX_SYNC_ATTEMPTS",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MEDIA_HKDF_INFO_OVERRIDES",
+					"origin": "Defaults/index.d.ts",
+					"owner": "baileyrs-constants"
+				},
+				{
+					"name": "MESSAGE_EDIT_WINDOW_SECONDS",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageAddonDeps",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageAddonEnvelope",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageAddonFailureReason",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageAddonKind",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageAddonParent",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageAddonResult",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageLabelAssociation",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "MessageLabelAssociationActionBody",
+					"origin": "Types/LabelAssociation.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "messageSecretCrypto",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageSecretCrypto",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MessageSecretStore",
+					"origin": "Utils/message-secret-store.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "migrateAuthState",
+					"origin": "Utils/migrate-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MigrateAuthStateOptions",
+					"origin": "Utils/migrate-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MigrateAuthStateResult",
+					"origin": "Utils/migrate-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MISSING_KEYS_ERROR_TEXT",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "NACK_REASONS",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "newLTHashState",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "NO_MESSAGE_FOUND_ERROR_TEXT",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "nodeMessageSecretCrypto",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "NodeSqliteDatabase",
+					"origin": "Utils/use-sqlite-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "NoiseCertificateRoot",
+					"origin": "Types/Socket.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "normalizeUsername",
+					"origin": "Utils/username.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "OFFLINE_BATCH_DEBOUNCE_MS",
+					"origin": "Defaults/index.d.ts",
+					"owner": "baileyrs-constants"
+				},
+				{
+					"name": "OFFLINE_BATCH_SIZE",
+					"origin": "Defaults/index.d.ts",
+					"owner": "baileyrs-constants"
+				},
+				{
+					"name": "orphanRevealKeyCacheKey",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "parseScheduledMessageMeta",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "PendingScheduledMessage",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "pendingScheduledMessageCacheKey",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "PollAddOptionMessage",
+					"origin": "Types/Message.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "processGroupHistoryBundle",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ProcessGroupHistoryOptions",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "processSyncAction",
+					"origin": "Utils/chat-utils.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "promiseTimeout",
+					"origin": "Utils/generics.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "readTcToken",
+					"origin": "Utils/index.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ReconnectContext",
+					"origin": "Types/Socket.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "ReconnectPolicy",
+					"origin": "Types/Socket.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "replyButtonsToInteractive",
+					"origin": "Utils/interactive-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ResolvedUsername",
+					"origin": "Types/Username.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "runDetached",
+					"origin": "Utils/generics.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SCHEDULED_MESSAGE_LIMIT_NACK_CODE",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SCHEDULED_MESSAGE_RETENTION_SECONDS",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ScheduledMessageMeta",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SECRET_ENC_TYPE",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "selectGroupHistoryMessages",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SelectGroupHistoryOptions",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "selectOutOfWindowPinnedMessages",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SendGroupHistoryOptions",
+					"origin": "Types/Message.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "SendGroupHistoryResult",
+					"origin": "Types/Message.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "sentScheduledMessageCacheKey",
+					"origin": "Utils/scheduled-messages.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SERVER_ERROR_CODES",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "SocketStatus",
+					"origin": "Types/State.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "SqliteAuthStateDriver",
+					"origin": "Utils/use-sqlite-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "sqliteDriverLoaders",
+					"origin": "Utils/use-sqlite-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "StoredMessageSecret",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "toGroupHistoryWebMessageInfo",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "toMessageSecretBytes",
+					"origin": "Utils/message-addon.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "UNSUPPORTED_STATUS_SESSION_ERROR_TEXT",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "unwrapDeviceSentMessage",
+					"origin": "Utils/decode-wa-message.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "UploadParams",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "uploadWithNodeHttp",
+					"origin": "Utils/messages-media.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "UsernameAvailability",
+					"origin": "Types/Username.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "UsernameErrorCode",
+					"origin": "Types/Username.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "UsernameInfo",
+					"origin": "Types/Username.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "UsernameState",
+					"origin": "Types/Username.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "UsernameUpdate",
+					"origin": "Types/Username.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "UsernameValidationError",
+					"origin": "Utils/username.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "useSqliteAuthState",
+					"origin": "Utils/use-sqlite-auth-state.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "validateMessageHistoryBundle",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "validateMessageHistoryMetadata",
+					"origin": "Utils/group-history.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "validateUsername",
+					"origin": "Utils/username.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "Value",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "verifyNoiseCertificateChain",
+					"origin": "Utils/noise-handler.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "wasmMessageSecretCrypto",
+					"origin": "Utils/message-secret-crypto.d.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "WEB_EVENTS",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "WEB_GLOBALS",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "wrapGroupStatusMessage",
+					"origin": "Utils/group-status.d.ts",
+					"owner": "baileyrs-runtime"
+				}
+			]
+		},
+		"localOnlyExports": {
+			"description": "public export names this package exposes that upstream 7.2.4 does not (internal differences to justify or drop)",
+			"items": [
+				{
+					"name": "_registerActiveBridgeClient",
+					"origin": "Utils/messages-core.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "_unregisterActiveBridgeClient",
+					"origin": "Utils/messages-core.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "Boom",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BoomConstructor",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "boomify",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BoomOptions",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BoomOutput",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BoomPayload",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BRIDGE_INTERNAL_KEY_PREFIX",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "BRIDGE_INTERNAL_KEY_TYPES",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "CatalogPage",
+					"origin": "Types/Product.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "CollectionsPage",
+					"origin": "Types/Product.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "CONVERSATION_HISTORY_SYNC_TYPES",
+					"origin": "Utils/process-history-message.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "DownloadMediaMessageContext",
+					"origin": "Utils/messages-core.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "EventBufferTimers",
+					"origin": "Utils/event-buffer.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "HostSocketConfig",
+					"origin": "Types/index.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "IdentityChangeDebounceCache",
+					"origin": "Compatibility/public-api/identity-change-handler.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "isBoom",
+					"origin": "Utils/boom.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isBridgeInternalKeyType",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isConversationHistorySync",
+					"origin": "Utils/process-history-message.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "isUnsupportedDirSync",
+					"origin": "Utils/use-bridge-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MEDIA_DOWNLOAD_TYPES",
+					"origin": "Utils/messages-core.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MEDIA_TYPES",
+					"origin": "Defaults/index.ts",
+					"owner": "baileyrs-constants"
+				},
+				{
+					"name": "MediaDownloadType",
+					"origin": "Utils/messages-core.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "MediaMetadata",
+					"origin": "Types/Message.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "MESSAGE_RECEIPT_TYPES",
+					"origin": "Types/Message.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "NativeAuthenticationState",
+					"origin": "Types/Auth.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "PARTICIPANT_ACTIONS",
+					"origin": "Types/GroupMetadata.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "prepareLegacyAuthRollback",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "prepareNativeAuthRollback",
+					"origin": "Utils/index.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "setPlatformInfo",
+					"origin": "Utils/browser-utils.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "sha256Portable",
+					"origin": "Utils/crypto.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "StickerAudioContent",
+					"origin": "Types/Message.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "useLegacyMultiFileAuthState",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "useMemoryStore",
+					"origin": "Utils/use-memory-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "WA_CHAT_STATES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_DEFAULT_VERSION",
+					"origin": "Defaults/index.ts",
+					"owner": "baileyrs-constants"
+				},
+				{
+					"name": "WA_PRESENCE_STATUSES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_PRESENCES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_PRIVACY_CALL_VALUES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_PRIVACY_GROUP_ADD_VALUES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_PRIVACY_MESSAGES_VALUES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_PRIVACY_ONLINE_VALUES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_PRIVACY_VALUES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WA_READ_RECEIPTS_VALUES",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WAChatState",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "WAPresenceStatus",
+					"origin": "Types/Chat.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "wrapLegacyStore",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				}
+			]
+		},
+		"structuralMismatchCounts": {
+			"description": "auditor mismatched counts per category from the committed matrix snapshot; item detail needs a detailed auditor run",
+			"categories": {
+				"exports": {
+					"matched": 375,
+					"missing": 249,
+					"mismatched": 0,
+					"extra": 56,
+					"total": 624,
+					"coverage": 60.1
+				},
+				"functions": {
+					"matched": 8127,
+					"missing": 521,
+					"mismatched": 1393,
+					"extra": 0,
+					"total": 10041,
+					"coverage": 80.94
+				},
+				"fields": {
+					"matched": 14333,
+					"missing": 626,
+					"mismatched": 1810,
+					"extra": 560,
+					"total": 16769,
+					"coverage": 85.47
+				},
+				"events": {
+					"matched": 948,
+					"missing": 21,
+					"mismatched": 36,
+					"extra": 18,
+					"total": 1005,
+					"coverage": 94.33
+				}
+			}
+		},
+		"declarationOnlyEvidence": {
+			"description": "auditor matched counts per category: declaration-level agreement only, no runtime evidence implied",
+			"categories": {
+				"exports": 375,
+				"functions": 8127,
+				"fields": 14333,
+				"events": 948
+			}
+		}
+	},
+	"limits": [
+		"export names only: function, field, and event item diffs require the declaration auditor",
+		"name collection is textual and undercounts re-export chains the auditor resolves through the compiler",
+		"matched names are declaration-level only and carry no runtime evidence by themselves"
+	]
+}

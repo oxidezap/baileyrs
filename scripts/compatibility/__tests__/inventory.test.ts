@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const repoRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../..')
+const inventoryScript = join(repoRoot, 'scripts/compatibility/inventory.ts')
+const fixturePath = join(repoRoot, 'scripts/compatibility/__tests__/fixtures/inventory-7.2.4.json')
+
+interface InventoryOutput {
+	target: string
+	counts: { upstreamExports: number; localExports: number; missing: number; extra: number }
+	classification: {
+		missingPublicContract: { items: Array<{ name: string }> }
+		localOnlyExports: { items: Array<{ name: string }> }
+	}
+}
+
+const runInventory = (upstreamPkg: string, write: boolean): InventoryOutput => {
+	const args = [inventoryScript, '--upstream', upstreamPkg]
+	if (write) args.push('--write')
+	return JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' })) as InventoryOutput
+}
+
+const runInventoryExpectFailure = (upstreamPkg: string): string => {
+	try {
+		execFileSync(process.execPath, [inventoryScript, '--upstream', upstreamPkg, '--write'], { encoding: 'utf8' })
+	} catch (error) {
+		return String((error as { stderr?: unknown }).stderr ?? error)
+	}
+	throw new Error('inventory run unexpectedly succeeded')
+}
+
+/** A minimal unpacked baileys-shaped package. Declaration and runtime siblings disagree on purpose. */
+const makeSyntheticPackage = (dir: string, version: string): string => {
+	const pkg = join(dir, 'package')
+	mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+	writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version })}\n`)
+	writeFileSync(join(pkg, 'lib/index.d.ts'), "export * from './Types/index.js'\n")
+	writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
+	writeFileSync(
+		join(pkg, 'lib/Types/index.d.ts'),
+		"export type BaileysEventMap = { 'test.event': { count: number } }\n"
+	)
+	writeFileSync(join(pkg, 'lib/Types/index.js'), 'export const runtimeOnlyThing = 1\n')
+	return pkg
+}
+
+describe('static export inventory', () => {
+	it('resolves the declaration sibling ahead of the runtime sibling', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-decl-'))
+		try {
+			const pkg = makeSyntheticPackage(dir, '7.2.4')
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+			const extra = output.classification.localOnlyExports.items.map(item => item.name)
+
+			// The shared type-only export is on both sides, so it lands in
+			// neither diff. Reading the `.js` sibling instead listed it as
+			// local-only and reported the runtime-only name as missing.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('BaileysEventMap'), false)
+			assert.equal(extra.includes('BaileysEventMap'), false)
+			assert.equal(missing.includes('runtimeOnlyThing'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('fails on a wrong upstream version before writing the fixture', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-version-'))
+		try {
+			const pkg = makeSyntheticPackage(dir, '7.0.0')
+			const before = readFileSync(fixturePath, 'utf8')
+
+			const stderr = runInventoryExpectFailure(pkg)
+
+			assert.match(stderr, /baileys@7\.2\.4/)
+			assert.equal(readFileSync(fixturePath, 'utf8'), before)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('fails on a missing entry declaration before writing the fixture', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-entry-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), '{"name":"baileys","version":"7.2.4"}\n')
+			const before = readFileSync(fixturePath, 'utf8')
+
+			const stderr = runInventoryExpectFailure(pkg)
+
+			assert.match(stderr, /lib\/index\.d\.ts/)
+			assert.equal(readFileSync(fixturePath, 'utf8'), before)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('fails on a nonexistent upstream directory before writing the fixture', () => {
+		const before = readFileSync(fixturePath, 'utf8')
+
+		const stderr = runInventoryExpectFailure(join(repoRoot, 'scripts/compatibility/__tests__/fixtures/no-such-package'))
+
+		assert.match(stderr, /package\.json/)
+		assert.equal(readFileSync(fixturePath, 'utf8'), before)
+	})
+})
