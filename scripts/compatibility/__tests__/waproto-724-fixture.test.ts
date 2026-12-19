@@ -32,7 +32,7 @@ describe('waproto 7.2.4 vendored schema inputs', () => {
 
 		const proto = readFileSync(join(fixtureDir, 'WAProto.proto'), 'utf8')
 		assert.equal([...proto.matchAll(/^message [A-Za-z0-9_]+/gm)].length, 226)
-		assert.equal([...proto.matchAll(/^\s+message [A-Za-z0-9_]+/gm)].length, 627)
+		assert.equal([...proto.matchAll(/^[ \t]+message [A-Za-z0-9_]+/gm)].length, 416)
 		assert.equal([...proto.matchAll(/^enum [A-Za-z0-9_]+/gm)].length, 16)
 	})
 })
