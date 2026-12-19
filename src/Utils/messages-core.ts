@@ -905,10 +905,14 @@ export const generateWAMessage = async (
 	content: AnyMessageContent,
 	options: MessageGenerationOptions & RuntimeRandomOptions & RuntimeLongOptions
 ) => {
-	const contentOptions =
-		options.messageId && options.logger
-			? { ...options, logger: options.logger.child({ msgId: options.messageId }) }
-			: options
+	// The recipient rides along so generation-time checks that depend on
+	// it (the sticker-pack channel rejection) see the actual destination,
+	// not whatever the caller put in options.jid.
+	const contentOptions = {
+		...options,
+		jid,
+		...(options.messageId && options.logger ? { logger: options.logger.child({ msgId: options.messageId }) } : {})
+	}
 	return generateWAMessageFromContent(jid, await generateWAMessageContent(content, contentOptions), options)
 }
 
