@@ -880,6 +880,21 @@ describe('dispatch: business agents, assignments and usernames', () => {
 		])
 	})
 
+	it('does not emit chat-assignment.update for an ignored chat', () => {
+		const { ctx, ev } = makeCtx()
+		;(ctx as { fullConfig: { shouldIgnoreJid?: (jid: string) => boolean } }).fullConfig.shouldIgnoreJid = jid =>
+			jid.startsWith('5511')
+		const updates: BaileysEventMap['chat-assignment.update'][] = []
+		ev.on('chat-assignment.update', payload => updates.push(payload))
+
+		makeEventHandler(ctx)({
+			type: 'chat_assignment_update',
+			data: { chat_jid: jid('5511'), agent_id: 'agent-1', from_full_sync: false }
+		} as never)
+
+		expect(updates).toEqual([])
+	})
+
 	it('learns usernames into contacts once, and removal carries an explicit undefined', () => {
 		const { ctx, ev } = makeCtx()
 		const updates: BaileysEventMap['contacts.update'][] = []

@@ -735,7 +735,10 @@ const DISPATCHERS: DispatcherMap = {
 		ctx.ev.emit('contacts.update', [{ id: evt.jid, imgUrl: evt.removed ? null : 'changed' }]),
 
 	businessAgentUpdate: (evt, { ctx }) => ctx.ev.emit('agent.update', describeBusinessAgent(ctx, evt.update)),
-	chatAssignmentUpdate: (evt, { ctx }) => ctx.ev.emit('chat-assignment.update', evt.update),
+	chatAssignmentUpdate: (evt, { ctx }) => {
+		if (ctx.fullConfig.shouldIgnoreJid?.(evt.update.jid)) return
+		ctx.ev.emit('chat-assignment.update', evt.update)
+	},
 	usernameSet: (evt, { ctx }) => learnUsername(ctx, evt.lid, evt.username),
 	usernameDelete: (evt, { ctx }) => learnUsername(ctx, evt.lid, null),
 	ownUsernameUpdate: (evt, { ctx }) => {
