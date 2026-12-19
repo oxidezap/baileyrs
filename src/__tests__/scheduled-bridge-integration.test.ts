@@ -26,7 +26,7 @@ const envelope = WAProto.Message.encode({
 	}
 }).finish()
 
-const setup = (publishAcknowledgement: string = 'accepted') => {
+const setup = (publishAcknowledgement = 'accepted') => {
 	const calls: Array<{ method: string; args: unknown[] }> = []
 	const logger = {
 		level: 'silent',
