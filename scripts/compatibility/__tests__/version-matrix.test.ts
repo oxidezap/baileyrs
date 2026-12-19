@@ -182,23 +182,6 @@ describe('upstream version matrix pins', () => {
 		assert.equal(strictMatrixFailed(snapshot([])), true)
 	})
 
-<	it('committed summary snapshot covers all eleven pins with complete evidence', () => {
-		const fixturePath = resolve(fileURLToPath(new URL('.', import.meta.url)), 'fixtures', 'version-matrix-summary.json')
-		const snapshot = JSON.parse(readFileSync(fixturePath, 'utf8')) as VersionMatrixSnapshot
-		assert.equal(snapshot.maxDepth, 3)
-		assert.deepEqual(
-			snapshot.versions.map(entry => entry.version),
-			BAILEYS_VERSION_PINS.map(pin => pin.version)
-		)
-		for (const entry of snapshot.versions) {
-			assert.equal(entry.tarballVerified, true, entry.version)
-			assert.equal(entry.evidenceComplete, true, entry.version)
-			assert.equal(entry.truncated, false, entry.version)
-		}
-		const rc14 = snapshot.versions[0]!
-		assert.equal(rc14.categories.events.coverage, 100)
-	})
-
 	it('normalizes locations and type text for installs and builds outside the repository', () => {
 		const category = { matched: 0, missing: 1, mismatched: 0, extra: 0, total: 1, coverage: 0 }
 		const installDir = resolve('/tmp/matrix-A/7.2.4/package')
@@ -236,6 +219,23 @@ describe('upstream version matrix pins', () => {
 		assert.equal(entry.items?.[0]?.upstreamLocation, 'baileys@7.2.4/lib/Types/Events.d.ts:3:5')
 		assert.equal(entry.items?.[0]?.localLocation, 'lib/Socket/core.d.ts:9:1')
 		assert.equal(entry.items?.[0]?.expected, 'typeof import("baileys@7.2.4/lib/hidden")')
+	})
+
+	it('committed summary snapshot covers all eleven pins with complete evidence', () => {
+		const fixturePath = resolve(fileURLToPath(new URL('.', import.meta.url)), 'fixtures', 'version-matrix-summary.json')
+		const snapshot = JSON.parse(readFileSync(fixturePath, 'utf8')) as VersionMatrixSnapshot
+		assert.equal(snapshot.maxDepth, 3)
+		assert.deepEqual(
+			snapshot.versions.map(entry => entry.version),
+			BAILEYS_VERSION_PINS.map(pin => pin.version)
+		)
+		for (const entry of snapshot.versions) {
+			assert.equal(entry.tarballVerified, true, entry.version)
+			assert.equal(entry.evidenceComplete, true, entry.version)
+			assert.equal(entry.truncated, false, entry.version)
+		}
+		const rc14 = snapshot.versions[0]!
+		assert.equal(rc14.categories.events.coverage, 100)
 	})
 
 	it('strict CLI mode requires tarballs', () => {
