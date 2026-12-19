@@ -105,8 +105,8 @@ export const makeMessageMethodsCore = (
 						throw new Boom(`This message cannot be scheduled: ${contentReason}`, { statusCode: 400 })
 					}
 					// Generation helpers reject the option themselves. The
-					// send path strips it so its own validation and refusal
-					// below stay the only scheduled-send outcome.
+					// send path strips it so its own validation and the
+					// bridge prepare/publish below stay the only outcomes.
 					generationOptions.scheduledTimestamp = undefined
 				}
 				const fullMsg = await generateWAMessage(jid, content, generationOptions)
