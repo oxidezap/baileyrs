@@ -4,6 +4,7 @@ import type { UpdateBussinesProfileProps } from '../Types/Bussines.ts'
 import type { WAMediaUpload } from '../Types/Message.ts'
 import { bridgeBusinessAgentToBaileys, type BridgeBusinessAgentResult } from '../Compatibility/socket-results.ts'
 import type { BusinessAgent, SignalRepositoryWithLIDStore } from '../Types/index.ts'
+import { unrefTimer } from '../Runtime/bytes.ts'
 import { Boom } from '../Utils/boom.ts'
 import { isPnUser, jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import type { SocketContext } from './types.ts'
@@ -203,13 +204,41 @@ const gatedBusinessDirectoryBridge = (client: unknown): BusinessDirectoryBridge 
  */
 const readWhenComplete = async <T extends { state: string }>(
 	bridge: BusinessDirectoryBridge,
-	read: () => Promise<T>
+	read: () => Promise<T>,
+	timeoutMs?: number
 ): Promise<Extract<T, { state: 'complete' }>> => {
 	let result = await read()
 	if (result.state === 'complete') return result as Extract<T, { state: 'complete' }>
 	let syncError: unknown
 	try {
-		await bridge.syncChatAssignments?.()
+		const syncing = bridge.syncChatAssignments?.()
+		if (syncing) {
+			if (timeoutMs) {
+				// Bound the attempt by the socket query timeout. The sync
+				// itself keeps running coalesced in the core; abandoning
+				// the await only bounds this read, which then rechecks
+				// and refuses below if nothing completed in time.
+				let timer: unknown
+				let timedOut = false
+				await Promise.race([
+					syncing,
+					new Promise<void>(resolve => {
+						timer = unrefTimer(
+							setTimeout(() => {
+								timedOut = true
+								resolve()
+							}, timeoutMs)
+						)
+					})
+				])
+				if (timer !== undefined) clearTimeout(timer as ReturnType<typeof setTimeout>)
+				if (timedOut) {
+					syncError = new Boom('Timed out waiting for chat assignment sync', { statusCode: 408 })
+				}
+			} else {
+				await syncing
+			}
+		}
 	} catch (error) {
 		syncError = error
 	}
@@ -285,7 +314,7 @@ export const makeBusinessDirectoryMethods = (
 			const agents = await ctx.withClient(async client => {
 				const gated = gatedBusinessDirectoryBridge(client)
 				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents()
-				const result = await readWhenComplete(gated, () => gated.getBusinessAgentsIfComplete!())
+				const result = await readWhenComplete(gated, () => gated.getBusinessAgentsIfComplete!(), ctx.fullConfig.defaultQueryTimeoutMs)
 				return result.agents
 			})
 			return agents.map(agent => bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined))
@@ -296,7 +325,7 @@ export const makeBusinessDirectoryMethods = (
 			const agent = await ctx.withClient(async client => {
 				const gated = gatedBusinessDirectoryBridge(client)
 				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat)
-				const result = await readWhenComplete(gated, () => gated.getAssignedAgentIfComplete!(chat))
+				const result = await readWhenComplete(gated, () => gated.getAssignedAgentIfComplete!(chat), ctx.fullConfig.defaultQueryTimeoutMs)
 				return result.agent
 			})
 			return agent ? bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined) : undefined
@@ -307,7 +336,7 @@ export const makeBusinessDirectoryMethods = (
 			return ctx.withClient(async client => {
 				const gated = gatedBusinessDirectoryBridge(client)
 				if (!gated) return requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId)
-				const result = await readWhenComplete(gated, () => gated.getAssignedChatsIfComplete!(agentId))
+				const result = await readWhenComplete(gated, () => gated.getAssignedChatsIfComplete!(agentId), ctx.fullConfig.defaultQueryTimeoutMs)
 				return result.chats
 			})
 		},

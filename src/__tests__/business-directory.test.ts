@@ -229,6 +229,26 @@ describe('business directory reads', () => {
 		assert.equal(legacyReads, 0)
 	})
 
+	it('bounds a hanging sync by the query timeout and then refuses with 409', async () => {
+		const { methods, ctx } = setup({
+			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' }),
+			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' }),
+			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' }),
+			syncChatAssignments: () => new Promise<void>(() => {})
+		})
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+
+		const startedAt = Date.now()
+		await assert.rejects(methods.getAgents(), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 409)
+			const cause = (error as { cause?: { output?: { statusCode?: number } } }).cause
+			assert.equal(cause?.output?.statusCode, 408)
+			return true
+		})
+		assert.ok(Date.now() - startedAt < 5000, 'the read must not wait on a dead gateway sync')
+	})
+
 	it('refuses with a 501 when the gated surface lacks the sync operation', async () => {
 		const { methods } = setup({
 			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' }),
