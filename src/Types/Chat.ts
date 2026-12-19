@@ -152,6 +152,7 @@ export type ChatModification =
 	| { addMessageLabel: MessageLabelAssociationActionBody }
 	| { removeMessageLabel: MessageLabelAssociationActionBody }
 	| { quickReply: QuickReplyAction }
+	| { chatAssignment: { agentId: string } }
 
 export type InitialReceivedChatsState = {
 	[jid: string]: {
