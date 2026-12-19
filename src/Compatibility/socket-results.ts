@@ -1,10 +1,11 @@
 import type {
 	BlocklistEntryResult,
 	BusinessProfileResult,
+	CacheConfig,
 	MembershipRequestResult,
 	ParticipantChangeResult
 } from '@oxidezap/whatsapp-rust-bridge/host'
-import type { BinaryNode, WABusinessHoursConfig, WABusinessProfile } from '../Types/index.ts'
+import type { BinaryNode, RecentMessageCacheOptions, WABusinessHoursConfig, WABusinessProfile } from '../Types/index.ts'
 
 export type ParticipantUpdateResult = {
 	status: string
@@ -15,6 +16,25 @@ export type ParticipantUpdateResult = {
 export type MembershipRequestUpdateResult = {
 	status: string
 	jid: string | undefined
+}
+
+/**
+ * Fold the upstream `recentMessageCache` option into the bridge cache
+ * config. An explicit `cache.recentMessages` entry wins, because it is
+ * the lower-level knob this package already documented. A zero or
+ * infinite TTL means no expiry upstream, so the bridge TTL stays unset.
+ */
+export const resolveRecentMessageCacheConfig = (
+	cache: CacheConfig | undefined,
+	recentMessageCache: RecentMessageCacheOptions | undefined
+): CacheConfig | undefined => {
+	if (!recentMessageCache) return cache
+	if (cache?.recentMessages) return cache
+	const recentMessages: CacheConfig['recentMessages'] = {}
+	if (recentMessageCache.maxMessages !== undefined) recentMessages.capacity = recentMessageCache.maxMessages
+	const ttlMs = recentMessageCache.ttlMs
+	if (ttlMs !== undefined && ttlMs > 0 && Number.isFinite(ttlMs)) recentMessages.ttlSecs = ttlMs / 1000
+	return { ...cache, recentMessages }
 }
 
 /** Translate the neutral blocklist result without exposing transport metadata. */

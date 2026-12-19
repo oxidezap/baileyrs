@@ -808,21 +808,12 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			}
 		})
 
-		it('keeps the bridge 0.28.3 events out of Baileys events', () => {
-			// None of these has a channel in the pinned Baileys rc14 contract:
-			// usernames arrive through sync-action contact updates and USync
-			// queries, chat themes ride a protocol message rc14 does not
-			// declare, and upstream's chat-utils does not branch on the
-			// business agent, assignment or note sync actions. Acknowledged
-			// as noop, with no payload field copied across.
+		it('keeps chat theme and contact note events out of Baileys events', () => {
+			// A chat theme rides a protocol message with no Baileys event,
+			// and contact notes have no upstream event either. Both stay
+			// acknowledged as noop, with no payload field copied across.
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
 			const events = [
-				{ type: 'username_set', data: { lid: jid('1000', 'lid'), username: 'alice' } },
-				{ type: 'username_delete', data: { lid: jid('1000', 'lid'), display_name: 'Alice' } },
-				{
-					type: 'own_username_update',
-					data: { lid: jid('1000', 'lid'), info: { username: 'me', state: 'ACTIVE', context: null } }
-				},
 				{
 					type: 'chat_theme_update',
 					data: {
@@ -835,18 +826,6 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 						theme: { color_scheme_id: 'Emerald', wallpaper: null },
 						is_from_me: true
 					}
-				},
-				{
-					type: 'device_agent_update',
-					data: {
-						agent_id: 'agent-1',
-						agent: { id: 'agent-1', name: 'Agent', device_id: 0, deleted: false, is_me: true },
-						from_full_sync: false
-					}
-				},
-				{
-					type: 'chat_assignment_update',
-					data: { chat_jid: jid('5511', 's.whatsapp.net'), agent_id: 'agent-1', from_full_sync: true }
 				},
 				{
 					type: 'note_edit_update',
@@ -865,10 +844,72 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			}
 		})
 
+		it('maps business agent, assignment and username events to canonical events', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+
+			expect(adaptBridgeEvent({ type: 'username_set', data: { lid: jid('1000', 'lid'), username: 'alice' } })).toEqual({
+				type: 'usernameSet',
+				lid: '1000@lid',
+				username: 'alice'
+			})
+			expect(
+				adaptBridgeEvent({
+					type: 'username_delete',
+					data: { lid: jid('1000', 'lid'), display_name: 'Alice' }
+				})
+			).toEqual({ type: 'usernameDelete', lid: '1000@lid' })
+			expect(
+				adaptBridgeEvent({
+					type: 'own_username_update',
+					data: { lid: jid('1000', 'lid'), info: { username: 'me', state: 'ACTIVE', context: null } }
+				})
+			).toEqual({ type: 'ownUsernameUpdate', username: 'me', lid: '1000@lid' })
+			expect(
+				adaptBridgeEvent({
+					type: 'device_agent_update',
+					data: {
+						agent_id: 'agent-1',
+						agent: { id: 'agent-1', name: 'Agent', device_id: 2, deleted: false, is_me: false },
+						from_full_sync: false
+					}
+				})
+			).toEqual({
+				type: 'businessAgentUpdate',
+				update: { id: 'agent-1', name: 'Agent', deviceId: 2, deleted: false, isMe: false, removed: false }
+			})
+			expect(
+				adaptBridgeEvent({
+					type: 'device_agent_update',
+					data: { agent_id: 'agent-1', agent: null, from_full_sync: false }
+				})
+			).toEqual({
+				type: 'businessAgentUpdate',
+				update: { id: 'agent-1', name: '', deviceId: -1, deleted: false, isMe: false, removed: true }
+			})
+			expect(
+				adaptBridgeEvent({
+					type: 'chat_assignment_update',
+					data: { chat_jid: jid('5511', 's.whatsapp.net'), agent_id: 'agent-1', from_full_sync: true }
+				})
+			).toEqual({
+				type: 'chatAssignmentUpdate',
+				update: { jid: '5511@s.whatsapp.net', agentId: 'agent-1' }
+			})
+			expect(
+				adaptBridgeEvent({
+					type: 'chat_assignment_update',
+					data: { chat_jid: jid('5511', 's.whatsapp.net'), agent_id: null, from_full_sync: false }
+				})
+			).toEqual({
+				type: 'chatAssignmentUpdate',
+				update: { jid: '5511@s.whatsapp.net', agentId: '' }
+			})
+		})
+
 		it('own_username_update never surfaces the username lookup key', () => {
 			// The published union omits `pin` and the bridge deletes it before
 			// dispatch. The adapter still must not copy it if a payload ever
-			// carried it: the noop result carries only the bridge type name.
+			// carried it: the canonical result carries only username state.
 			const result = adaptBridgeEvent({
 				type: 'own_username_update',
 				data: {
@@ -876,7 +917,7 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 					info: { username: 'me', state: 'ACTIVE', pin: 'lookup-key-must-not-surface', context: 'ACTIVE' }
 				}
 			} as never)
-			expect(result).toEqual({ type: 'noop', bridgeType: 'own_username_update' })
+			expect(result).toEqual({ type: 'ownUsernameUpdate', username: 'me', lid: '1000@lid' })
 			expect(JSON.stringify(result).includes('lookup-key-must-not-surface')).toBe(false)
 			expect(JSON.stringify(result).includes('pin')).toBe(false)
 		})

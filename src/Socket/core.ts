@@ -14,7 +14,7 @@ import { makeMutex } from '../Compatibility/internal/make-mutex.ts'
 import { isNativeMemoryStore } from '../Compatibility/internal/native-memory-store.ts'
 import { toBridgeMediaType } from '../Compatibility/media-type.ts'
 import { bindSignalRepositoryContext, makeDefaultSignalRepository } from '../Compatibility/signal-repository.ts'
-import { bridgeBusinessProfileToBaileys } from '../Compatibility/socket-results.ts'
+import { bridgeBusinessProfileToBaileys, resolveRecentMessageCacheConfig } from '../Compatibility/socket-results.ts'
 import { makeStanzaResponseMethods } from '../Compatibility/stanza-responses.ts'
 import { makeParticipatingRefreshHandler } from '../Compatibility/participating-refresh.ts'
 import { makeQueryFunction, makeTaggedMessageWaiter } from '../Compatibility/tagged-message-waiter.ts'
@@ -668,7 +668,7 @@ const createWASocketFactoryInner = (
 			makeHttpClient(fullConfig),
 			eventHandlers,
 			bridgeStore,
-			fullConfig.cache ?? null,
+			resolveRecentMessageCacheConfig(fullConfig.cache, fullConfig.recentMessageCache) ?? null,
 			fullConfig.version,
 			fullConfig.wantedPreKeyCount ?? null,
 			// Passed through exactly as configured, never normalized by truthiness:

@@ -25,7 +25,7 @@ import type {
 	WhatsAppEvent,
 	WhatsAppEventCallbacks
 } from '@oxidezap/whatsapp-rust-bridge/host'
-import type { CanonicalEvent, CanonicalMessage } from '../Bridge/index.ts'
+import type { CanonicalEvent, CanonicalMessage, CanonicalReceipt } from '../Bridge/index.ts'
 import { adaptBridgeEvent, adaptBridgeMessageWire } from '../Bridge/index.ts'
 import { decodeHistorySyncWireBatch } from '../Bridge/history-sync-wire.ts'
 import { bridgeGroupMetadataToBaileys } from '../Compatibility/group-metadata.ts'
@@ -44,7 +44,7 @@ import { LabelAssociationType } from '../Types/LabelAssociation.ts'
 import { Boom } from '../Utils/boom.ts'
 import { toNumber, unrefTimer } from '../Runtime/bytes.ts'
 import { CONVERSATION_HISTORY_SYNC_TYPES } from '../Utils/process-history-message-core.ts'
-import { isJidBroadcast, isJidGroup } from '../WABinary/jid-utils.ts'
+import { isJidBroadcast, isJidGroup, jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import {
 	buildGroupCreateStubMessage,
 	buildGroupJoinRequestEvents,
@@ -171,8 +171,94 @@ const emitInboundPushName = (
 	ctx.ev.emit('contacts.update', [{ id, notify: evt.pushName }])
 }
 
+/**
+ * Receipt type to message status, mirroring upstream
+ * `getStatusFromReceiptType`. An absent type is a delivery receipt. The
+ * bridge canonicalizes absent and explicit delivered onto the same
+ * `delivered` value, so both land on DELIVERY_ACK here. Types upstream
+ * does not map (`played-self`, `sent`, `retry`, and the rest) stay
+ * undefined and emit nothing.
+ */
+const receiptStatusForType = (
+	receiptType: CanonicalReceipt['receiptType'],
+	receiptTypeRaw?: string
+): WAProto.WebMessageInfo.Status | undefined => {
+	// The bridge keeps an explicit wire `delivered` as Other("delivered")
+	// because its known-variant list spells the wire form `delivery`.
+	// Servers and mocks both send the explicit form, so it lands here.
+	if (receiptType === 'other' && (receiptTypeRaw === 'delivered' || receiptTypeRaw === 'delivery')) {
+		return WAProto.WebMessageInfo.Status.DELIVERY_ACK
+	}
+	switch (receiptType) {
+		case undefined:
+		case 'delivered':
+			return WAProto.WebMessageInfo.Status.DELIVERY_ACK
+		case 'sender':
+			return WAProto.WebMessageInfo.Status.SERVER_ACK
+		case 'read':
+		case 'read-self':
+			return WAProto.WebMessageInfo.Status.READ
+		case 'played':
+			return WAProto.WebMessageInfo.Status.PLAYED
+		default:
+			return undefined
+	}
+}
+
 const hasSameUpsertMetadata = (left: MessageUpsertMetadata, right: MessageUpsertMetadata) =>
 	left.type === right.type && left.requestId === right.requestId
+
+/**
+ * Usernames learned from WhatsApp, deduplicated per socket the way upstream
+ * `learnUsernames` does it. The empty string marks a removed username, so
+ * a removal is emitted once and a repeat of the same username stays silent.
+ */
+const knownUsernamesByContext = new WeakMap<SocketContext, Map<string, string>>()
+
+const knownUsernamesFor = (ctx: SocketContext): Map<string, string> => {
+	let known = knownUsernamesByContext.get(ctx)
+	if (!known) {
+		known = new Map()
+		knownUsernamesByContext.set(ctx, known)
+	}
+	return known
+}
+
+/** Record a username written by any contact path, so dedupe stays in sync with what consumers were told. */
+const rememberUsername = (ctx: SocketContext, id: string, username: string | null): void => {
+	const known = knownUsernamesFor(ctx)
+	known.set(id, username ?? '')
+	if (known.size > 5000) {
+		const oldest = known.keys().next().value
+		if (oldest !== undefined) known.delete(oldest)
+	}
+}
+
+const learnUsername = (ctx: SocketContext, rawId: string, rawUsername: string | null): void => {
+	if (rawUsername === '') return
+	const id = jidNormalizedUser(rawId)
+	if (!id || ctx.fullConfig.shouldIgnoreJid?.(id)) return
+	const username = rawUsername === null ? null : rawUsername.startsWith('@') ? rawUsername.slice(1) : rawUsername
+	if (knownUsernamesFor(ctx).get(id) === (username ?? '')) return
+	rememberUsername(ctx, id, username)
+	// A removed username rides as an explicit `undefined` property, which
+	// spreads and `Object.assign` apply as a deletion of the stored value.
+	ctx.ev.emit('contacts.update', [{ id, username: username ?? undefined }])
+}
+
+/** Upstream `describeAgent`: the primary device takes the account name, and `isMe` follows the own device id. */
+const describeBusinessAgent = (
+	ctx: SocketContext,
+	agent: Extract<CanonicalEvent, { type: 'businessAgentUpdate' }>['update']
+): typeof agent => {
+	const me = ctx.getMe()
+	const ownDevice = me?.id ? jidDecode(me.id)?.device : undefined
+	return {
+		...agent,
+		name: agent.deviceId === 0 ? me?.name || me?.verifiedName || agent.name : agent.name,
+		isMe: ownDevice !== undefined ? ownDevice === agent.deviceId : agent.isMe
+	}
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Dispatch table — one entry per CanonicalEvent variant.
@@ -351,13 +437,17 @@ const emitConnectionUpdate = (ctx: SocketContext, update: Partial<ConnectionStat
 const DISPATCHERS: DispatcherMap = {
 	// ── Connection lifecycle ──
 	connected: (_, { ctx }) => {
-		// Upstream marks the account unavailable on open when it is not marked online,
-		// from a listener that runs before the caller's, so a caller's presence wins.
-		if (ctx.fullConfig.markOnlineOnConnect === false) {
-			ctx
-				.withClient(client => client.sendPresence('unavailable'))
-				.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
-		}
+		// Mirror upstream chats.js on open: announce presence from a listener
+		// that runs before the caller's, so a caller's presence wins. The
+		// bridge automatic policy may announce available too. Sending it here
+		// as well matters when the engine automatic send never fires (the
+		// fresh-companion initial-sync path), which otherwise leaves this
+		// client's delivery receipts going out as inactive.
+		ctx
+			.withClient(client =>
+				client.sendPresence(ctx.fullConfig.markOnlineOnConnect === false ? 'unavailable' : 'available')
+			)
+			.catch(error => ctx.reportUnexpectedError(error, 'presence update requests'))
 		emitConnectionUpdate(ctx, { connection: 'open' })
 	},
 	offlineSyncCompleted: (_, { ctx }) =>
@@ -588,26 +678,54 @@ const DISPATCHERS: DispatcherMap = {
 	},
 
 	receipt: (evt, { ctx }) => {
-		// Fan out one MessageUserReceiptUpdate per id (upstream emits
-		// per-id) and pick the timestamp slot from the receipt type so
-		// consumers branching on `receipt.readTimestamp` /
-		// `receipt.playedTimestamp` see the right field populated.
+		// Mirror upstream receipt handling since 7.2. A direct-chat receipt
+		// updates the message status on `messages.update` without touching
+		// `messageTimestamp`, and additionally carries its own time on
+		// `message-receipt.update` for delivery, read, and played. Group and
+		// status receipts only emit `message-receipt.update`, attributed to
+		// the acknowledging participant. Receipt types with no status
+		// mapping emit nothing.
+		const status = receiptStatusForType(evt.receiptType, evt.receiptTypeRaw)
+		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
-		const receipt: { receiptTimestamp?: number; readTimestamp?: number; playedTimestamp?: number } = {}
-		if (evt.receiptType === 'read' || evt.receiptType === 'read-self') {
-			receipt.readTimestamp = evt.timestamp
-		} else if (evt.receiptType === 'played' || evt.receiptType === 'played-self') {
-			receipt.playedTimestamp = evt.timestamp
-		} else {
-			receipt.receiptTimestamp = evt.timestamp
+		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {
+			if (!evt.senderJid) return
+			const receiptKey = status === WAProto.WebMessageInfo.Status.DELIVERY_ACK ? 'receiptTimestamp' : 'readTimestamp'
+			ctx.ev.emit(
+				'message-receipt.update',
+				evt.messageIds.map(id => ({
+					key: { remoteJid: evt.chatJid, id, fromMe: evt.isFromMe, participant: evt.senderJid },
+					receipt: { userJid: jidNormalizedUser(evt.senderJid), [receiptKey]: evt.timestamp }
+				}))
+			)
+			return
 		}
 		ctx.ev.emit(
-			'message-receipt.update',
+			'messages.update',
 			evt.messageIds.map(id => ({
 				key: { remoteJid: evt.chatJid, id, fromMe: evt.isFromMe, participant },
-				receipt
+				update: { status }
 			}))
 		)
+		const receiptKey =
+			status === WAProto.WebMessageInfo.Status.DELIVERY_ACK
+				? 'receiptTimestamp'
+				: status === WAProto.WebMessageInfo.Status.READ
+					? 'readTimestamp'
+					: status === WAProto.WebMessageInfo.Status.PLAYED
+						? 'playedTimestamp'
+						: undefined
+		if (receiptKey && Number.isSafeInteger(evt.timestamp) && evt.timestamp > 0) {
+			const rawUserJid = evt.senderJid ?? (evt.isFromMe ? ctx.getMe()?.id : evt.chatJid)
+			const userJid = rawUserJid ? jidNormalizedUser(rawUserJid) : undefined
+			ctx.ev.emit(
+				'message-receipt.update',
+				evt.messageIds.map(id => ({
+					key: { remoteJid: evt.chatJid, id, fromMe: evt.isFromMe, participant },
+					receipt: { userJid, [receiptKey]: evt.timestamp }
+				}))
+			)
+		}
 	},
 
 	undecryptableMessage: (evt, { ctx }) => {
@@ -660,11 +778,20 @@ const DISPATCHERS: DispatcherMap = {
 		// instead of bare ids. `verifiedName` is intentionally not set —
 		// that comes from a different notification path (business-level
 		// verification).
-		const update: { id: string; name?: string; lid?: string; phoneNumber?: string } = { id: evt.jid }
+		const update: { id: string; name?: string; lid?: string; phoneNumber?: string; username?: string } = {
+			id: evt.jid
+		}
 		const name = evt.fullName ?? evt.firstName
 		if (name) update.name = name
 		if (evt.lidJid) update.lid = evt.lidJid
 		if (evt.pnJid) update.phoneNumber = evt.pnJid
+		if (evt.username) {
+			update.username = evt.username
+			rememberUsername(ctx, jidNormalizedUser(evt.jid) ?? evt.jid, evt.username)
+		} else if (evt.usernameCleared) {
+			update.username = undefined
+			rememberUsername(ctx, jidNormalizedUser(evt.jid) ?? evt.jid, null)
+		}
 		ctx.ev.emit('contacts.update', [update])
 	},
 	pictureUpdate: (evt, { ctx }) =>
@@ -672,6 +799,20 @@ const DISPATCHERS: DispatcherMap = {
 		// absence instead of refetching forever. `'changed'` is the
 		// sentinel for "invalidate cache, refetch on demand".
 		ctx.ev.emit('contacts.update', [{ id: evt.jid, imgUrl: evt.removed ? null : 'changed' }]),
+
+	businessAgentUpdate: (evt, { ctx }) => ctx.ev.emit('agent.update', describeBusinessAgent(ctx, evt.update)),
+	chatAssignmentUpdate: (evt, { ctx }) => {
+		if (ctx.fullConfig.shouldIgnoreJid?.(evt.update.jid)) return
+		ctx.ev.emit('chat-assignment.update', evt.update)
+	},
+	usernameSet: (evt, { ctx }) => learnUsername(ctx, evt.lid, evt.username),
+	usernameDelete: (evt, { ctx }) => learnUsername(ctx, evt.lid, null),
+	ownUsernameUpdate: (evt, { ctx }) => {
+		// The credential mirror is owned by the bridge merge, so the own
+		// account effect here is the contacts record for the account lid.
+		// The payload carries no lookup key by construction.
+		if (evt.lid) learnUsername(ctx, evt.lid, evt.username)
+	},
 
 	// ── Presence ──
 	presence: (evt, { ctx }) =>
