@@ -1237,7 +1237,7 @@ const createWASocketFactoryInner = (
 		...makeStanzaResponseMethods(ctx),
 		...makePresenceMethods(ctx),
 		...makeBlockingMethods(ctx),
-		...makeBusinessDirectoryMethods(ctx),
+		...makeBusinessDirectoryMethods(ctx, signalRepository),
 		...makeNewsletterMethods(ctx),
 		...makeBusinessMethods(ctx),
 		...makeServerQueryMethods(ctx),
