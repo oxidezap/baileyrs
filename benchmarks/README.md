@@ -19,16 +19,17 @@ CLI 5.6.3 accepts [`--skip-upload`](https://github.com/CodSpeedHQ/codspeed/blob/
 
 ## What each row measures
 
-| Rows                    | Measured work                                                                               |
-| ----------------------- | ------------------------------------------------------------------------------------------- |
-| Local outgoing          | Public message envelope and protobuf serialization                                          |
-| Local incoming          | Protobuf decode and bridge metadata adaptation                                              |
-| Local encode and decode | Protobuf facade                                                                             |
-| Auth                    | Fresh credential mirror and host store hydration                                            |
-| Host store              | Write and defensive-copy read, repeated 100 times for a single row or 10 for a 32-row batch |
-| First DM                | First send through delivery, including Signal session setup                                 |
-| Steady DM               | Send through receiver event and sender receipt                                              |
-| Burst                   | 16 sequential sends through delivery receipts                                               |
+| Rows                    | Measured work                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| Local outgoing          | Public message envelope and protobuf serialization                                            |
+| Local incoming          | Protobuf decode and bridge metadata adaptation                                                |
+| Local encode and decode | Protobuf facade                                                                               |
+| Auth                    | Fresh credential mirror and host store hydration                                              |
+| Host store              | Write and defensive-copy read, repeated 100 times for a single row or 10 for a 32-row batch   |
+| First DM                | First send through delivery, including Signal session setup                                   |
+| Steady DM               | Send through receiver event and sender receipt                                                |
+| Burst                   | 16 sequential sends through delivery receipts                                                 |
+| Group burst             | Warmed sender-key send to two members through delivery and receipts, 16 sequential roundtrips |
 
 The [microbenchmarks](../bench) also cover JIDs, nodes, BufferJSON, message helpers, polls and batched bridge events. Local rows isolate JavaScript and store paths. Bartender rows include both client endpoints, ACKs and receipts in the same Node process. The mock server runs separately.
 
@@ -40,7 +41,7 @@ Small rows batch operations so a cold page or GC does not dominate one sample. T
 
 The [benchmark worker](../vitest.config.ts) uses `--no-liftoff` and `--wasm-wrapper-tiering-budget=1` to move Wasm function and import-wrapper compilation into setup or warmup. Default background compilation had inflated memory results on identical builds. The suite measures warmed code, including the first DM on a fresh session.
 
-Idle and pairing rows were dropped because timers and startup traffic dominated the results. Single-message DM memory readings were also noisy, so use burst rows for that comparison. Rows that mainly allocate on the JS heap, including protobuf decode and fresh auth state, skip memory mode and keep simulation.
+Idle and pairing rows were dropped because timers and startup traffic dominated the results. Single-message Bartender memory readings were also noisy, so use burst rows for that comparison. The group row reported peaks of about 39 KB and about 102 KB for unchanged code, which is why it measures 16 roundtrips. Rows that mainly allocate on the JS heap, including protobuf decode and fresh auth state, skip memory mode and keep simulation.
 
 ## Running against Bartender
 
