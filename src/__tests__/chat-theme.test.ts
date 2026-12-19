@@ -136,6 +136,11 @@ describe('shared chat themes', () => {
 		await expect400(() =>
 			methods.setChatTheme(DM, { wallpaper: { kind: 'stock', stockImageId: '00002', dimLevel: 2 } })
 		)
+		await expect400(() =>
+			methods.setChatTheme(DM, {
+				wallpaper: { kind: 'custom', image: new Uint8Array([1]), dimLevel: 1 + Number.EPSILON }
+			})
+		)
 		await expect400(() => methods.setChatTheme(DM, { wallpaper: { kind: 'custom', image: new Uint8Array() } }))
 		await expect400(() =>
 			methods.setChatTheme(DM, {
