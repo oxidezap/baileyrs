@@ -180,8 +180,15 @@ const emitInboundPushName = (
  * undefined and emit nothing.
  */
 const receiptStatusForType = (
-	receiptType: CanonicalReceipt['receiptType']
+	receiptType: CanonicalReceipt['receiptType'],
+	receiptTypeRaw?: string
 ): WAProto.WebMessageInfo.Status | undefined => {
+	// The bridge keeps an explicit wire `delivered` as Other("delivered")
+	// because its known-variant list spells the wire form `delivery`.
+	// Servers and mocks both send the explicit form, so it lands here.
+	if (receiptType === 'other' && (receiptTypeRaw === 'delivered' || receiptTypeRaw === 'delivery')) {
+		return WAProto.WebMessageInfo.Status.DELIVERY_ACK
+	}
 	switch (receiptType) {
 		case undefined:
 		case 'delivered':
@@ -674,7 +681,7 @@ const DISPATCHERS: DispatcherMap = {
 		// status receipts only emit `message-receipt.update`, attributed to
 		// the acknowledging participant. Receipt types with no status
 		// mapping emit nothing.
-		const status = receiptStatusForType(evt.receiptType)
+		const status = receiptStatusForType(evt.receiptType, evt.receiptTypeRaw)
 		if (status === undefined) return
 		const participant = evt.isGroup ? evt.senderJid : undefined
 		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {

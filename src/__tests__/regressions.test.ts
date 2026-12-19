@@ -843,6 +843,31 @@ describe('dispatch: receipt fan-out', () => {
 	})
 })
 
+it('group delivery receipt with an explicit delivered wire type still carries receiptTimestamp', () => {
+	const { ctx, ev } = makeCtx()
+	const receiptUpdates: BaileysEventMap['message-receipt.update'][] = []
+	const messageUpdates: BaileysEventMap['messages.update'][] = []
+	ev.on('message-receipt.update', payload => receiptUpdates.push(payload))
+	ev.on('messages.update', payload => messageUpdates.push(payload))
+
+	makeEventHandler(ctx)({
+		type: 'receipt',
+		data: {
+			source: { chat: jid('120363', 'g.us'), sender: jid('5511'), is_group: true, is_from_me: true },
+			message_ids: ['GRP-1'],
+			// The bridge keeps an explicit wire "delivered" as Other(...),
+			// because its known-variant spelling is "delivery".
+			type: { Other: 'delivered' },
+			timestamp: 1730003600
+		}
+	} as never)
+
+	expect(messageUpdates).toEqual([])
+	expect(receiptUpdates[0]?.[0]?.receipt.receiptTimestamp).toBe(1730003600)
+	expect(receiptUpdates[0]?.[0]?.receipt.userJid).toBe('5511@s.whatsapp.net')
+	expect(receiptUpdates[0]?.[0]?.key.participant).toBe('5511@s.whatsapp.net')
+})
+
 describe('dispatch: business agents, assignments and usernames', () => {
 	it('emits agent.update with the account name on the primary device', () => {
 		const { ctx, ev } = makeCtx()
