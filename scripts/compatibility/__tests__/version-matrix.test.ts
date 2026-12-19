@@ -13,8 +13,11 @@ import {
 	resolveDeclarationEntry,
 	tarballFileName,
 	verifyInstallMatchesTarball,
-	verifyTarballBytes
+	strictMatrixFailed,
+	verifyTarballBytes,
+	type VersionMatrixSnapshot
 } from '../version-matrix-core.ts'
+import { runCli } from '../version-matrix.ts'
 
 describe('upstream version matrix pins', () => {
 	it('pins the eleven releases from rc14 to 7.2.4 in order', () => {
@@ -101,6 +104,78 @@ describe('upstream version matrix pins', () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
 		}
+	})
+
+	it('evidence completeness requires a verified tarball and non-zero event evidence', () => {
+		const category = { matched: 1, missing: 0, mismatched: 0, extra: 0, total: 1, coverage: 100 }
+		const base = {
+			localEntry: 'lib/index.d.ts',
+			upstreamEntry: 'upstream.d.ts',
+			maxDepth: 3,
+			maxItems: 50000,
+			truncated: false,
+			droppedItems: 0,
+			scopes: ['exports'],
+			diagnostics: [],
+			summary: {
+				...category,
+				categories: { exports: category, functions: category, fields: category, events: category }
+			},
+			items: []
+		} as unknown as CompatibilityReport
+		const pin = BAILEYS_VERSION_PINS.find(candidate => candidate.version === '7.2.4')!
+		const options = {
+			installPackageDir: resolve(repoRoot, '.cache/sandboxes/7.2.4/package'),
+			declarationEntry: resolve(repoRoot, '.cache/sandboxes/7.2.4/package/lib/index.d.ts'),
+			includeItems: false
+		}
+		assert.equal(normalizeReport(base, pin, options).evidenceComplete, false)
+		assert.equal(normalizeReport(base, pin, { ...options, tarballVerified: true }).evidenceComplete, true)
+		assert.equal(
+			normalizeReport({ ...base, truncated: true }, pin, { ...options, tarballVerified: true }).evidenceComplete,
+			false
+		)
+		assert.equal(
+			normalizeReport({ ...base, diagnostics: ['boom'] }, pin, { ...options, tarballVerified: true }).evidenceComplete,
+			false
+		)
+	})
+
+	it('strict gate fails on incomplete evidence but never on version differences', () => {
+		const entry = (overrides: Record<string, unknown>) =>
+			({
+				version: '7.2.4',
+				commit: 'e3e205501c4f74157332651ea75fa6b7a195c549',
+				integrity: 'sha512-x',
+				shasum: 'x',
+				tarballVerified: true,
+				evidenceComplete: true,
+				declarationEntry: 'baileys@7.2.4/lib/index.d.ts',
+				categories: {},
+				truncated: false,
+				droppedItems: 0,
+				diagnostics: 0,
+				strictFailed: true,
+				...overrides
+			}) as VersionMatrixSnapshot['versions'][number]
+		const snapshot = (versions: VersionMatrixSnapshot['versions']): VersionMatrixSnapshot => ({
+			compiler: 'typescript-compat-auditor@6.0.3',
+			localEntry: 'lib/index.d.ts',
+			maxDepth: 3,
+			versions
+		})
+
+		// A release with many missing and mismatched declarations is still a
+		// complete inventory. Differences are findings, not execution errors.
+		assert.equal(strictMatrixFailed(snapshot([entry({ strictFailed: true })])), false)
+		assert.equal(strictMatrixFailed(snapshot([entry({ tarballVerified: false, evidenceComplete: false })])), true)
+		assert.equal(strictMatrixFailed(snapshot([entry({ truncated: true, evidenceComplete: false })])), true)
+		assert.equal(strictMatrixFailed(snapshot([entry({ diagnostics: 2, evidenceComplete: false })])), true)
+		assert.equal(strictMatrixFailed(snapshot([])), true)
+	})
+
+	it('strict CLI mode requires tarballs', () => {
+		assert.throws(() => runCli(['--installs', 'somewhere', '--strict']), /--strict requires --tarballs/)
 	})
 
 	it('resolves the declaration entry from the install manifest and rejects a wrong version', () => {
