@@ -19,6 +19,12 @@ export type LegacyKeysStore = {
 	set(data: Record<string, Record<string, unknown>>): Awaitable<void>
 	/** Enumerate all matching IDs inside the current transaction for snapshot replacement. */
 	listKeys?(type: string, prefix: string): Awaitable<string[]>
+	/**
+	 * Enumerate every ID stored under a type, decoding filename escapes
+	 * back to the ID form callers pass to `get`. Unlike `listKeys`, no ID
+	 * is skipped for containing an escaped separator.
+	 */
+	listKeysAll?(type: string): Awaitable<string[]>
 	bridgeTransaction?<T>(work: (keys: LegacyKeysStore) => Promise<T>): Promise<T>
 }
 
