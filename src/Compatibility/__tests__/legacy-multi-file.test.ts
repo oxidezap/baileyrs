@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -61,6 +61,33 @@ describe('legacy multi-file creds durability', () => {
 			const goodBackup = await readFile(join(folder, 'creds.json.bak'), 'utf8')
 			await writeFile(join(folder, 'creds.json'), '{torn')
 			const auth = await useLegacyMultiFileAuthState(folder, { migrate: true })
+			await auth.saveCreds()
+			assert.equal(await readFile(join(folder, 'creds.json.bak'), 'utf8'), goodBackup)
+			const main = JSON.parse(await readFile(join(folder, 'creds.json'), 'utf8'), BufferJSON.reviver) as {
+				noiseKey: { public: Uint8Array }
+			}
+			assert.equal(main.noiseKey.public.length, 32)
+		}))
+
+	it('a failed promotion after recovery keeps the flag and the good backup for the next save', () =>
+		withFolder(async folder => {
+			await writeCreds(folder)
+			await writeCreds(folder, '.bak')
+			const goodBackup = await readFile(join(folder, 'creds.json.bak'), 'utf8')
+			await writeFile(join(folder, 'creds.json'), '{torn')
+			const auth = await useLegacyMultiFileAuthState(folder, { migrate: true })
+
+			// Block the promotion rename by putting a directory where the
+			// primary file belongs. The tmp write succeeds, the rename fails.
+			await rm(join(folder, 'creds.json'))
+			await mkdir(join(folder, 'creds.json'))
+			await assert.rejects(auth.saveCreds())
+			assert.equal(await readFile(join(folder, 'creds.json.bak'), 'utf8'), goodBackup)
+
+			// Restore the corrupt primary and save again. The retained flag
+			// must still skip rotation, so the good backup survives.
+			await rm(join(folder, 'creds.json'), { recursive: true })
+			await writeFile(join(folder, 'creds.json'), '{torn again')
 			await auth.saveCreds()
 			assert.equal(await readFile(join(folder, 'creds.json.bak'), 'utf8'), goodBackup)
 			const main = JSON.parse(await readFile(join(folder, 'creds.json'), 'utf8'), BufferJSON.reviver) as {
