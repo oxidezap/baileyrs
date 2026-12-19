@@ -354,6 +354,14 @@ const rowText = (row: unknown, field: string): string | undefined => {
  * disk. Every store operation either commits fully before resolving or
  * leaves the previous state untouched, including multi-row patches.
  *
+ * Runtime floor, verified against the built package entrypoint:
+ * Node 22.3 imports this package without loading SQLite and `{ dbPath }`
+ * fails with the opt-in error below; Node 22.13 runs the default path
+ * without a flag (including `Statement.iterate` and the `Uint8Array`
+ * blob binding used here) but refuses injected `node:sqlite` handles
+ * because they expose no `isTransaction`; Node 22.16 accepts native
+ * injection. The package `engines` range is unchanged by this helper.
+ *
  * Transaction ownership: the handle must be idle when passed in, and
  * the caller must not start a transaction on it while the store is in
  * use. Writes refuse while an externally started transaction is active
