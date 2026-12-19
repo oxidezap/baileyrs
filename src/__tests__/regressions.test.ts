@@ -882,8 +882,8 @@ describe('dispatch: business agents, assignments and usernames', () => {
 
 	it('does not emit chat-assignment.update for an ignored chat', () => {
 		const { ctx, ev } = makeCtx()
-		;(ctx as { fullConfig: { shouldIgnoreJid?: (jid: string) => boolean } }).fullConfig.shouldIgnoreJid = jid =>
-			jid.startsWith('5511')
+		;(ctx as { fullConfig: { shouldIgnoreJid?: (chatJid: string) => boolean } }).fullConfig.shouldIgnoreJid = chatJid =>
+			chatJid.startsWith('5511')
 		const updates: BaileysEventMap['chat-assignment.update'][] = []
 		ev.on('chat-assignment.update', payload => updates.push(payload))
 
