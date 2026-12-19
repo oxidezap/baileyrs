@@ -807,7 +807,6 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
 			}
 		})
-
 		it('keeps chat theme and contact note events out of Baileys events', () => {
 			// A chat theme rides a protocol message with no Baileys event,
 			// and contact notes have no upstream event either. Both stay

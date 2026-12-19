@@ -4,7 +4,16 @@ import LongRuntime from 'long'
 import type { Readable } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'stream/web'
 import type { UploadMediaResult, WasmWhatsAppClient } from '@oxidezap/whatsapp-rust-bridge'
+import {
+	buildButtonsMessage,
+	buildInteractiveMessage,
+	buildListMessage,
+	buildNativeFlowResponse,
+	buildTemplateMessage,
+	replyButtonsToInteractive
+} from '../Compatibility/interactive-messages.ts'
 import { toBridgeMediaType } from '../Compatibility/media-type.ts'
+import { prepareStickerPackMessage } from '../Compatibility/sticker-pack.ts'
 import {
 	CALL_AUDIO_PREFIX,
 	CALL_VIDEO_PREFIX,
@@ -451,7 +460,42 @@ export const generateWAMessageContent = async (
 	options: MessageContentGenerationOptions & RuntimeRandomOptions
 ) => {
 	let m: WAMessageContent = {}
-	if (hasNonNullishProperty(message, 'text')) {
+	if (options.scheduledTimestamp !== undefined) {
+		// Scheduling is a send-time operation owned by the bridge. A
+		// generated message carries no schedule, so accepting the option
+		// here would silently send immediately through `relayMessage`.
+		throw new Boom(
+			'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
+			{ statusCode: 501 }
+		)
+	}
+	const prepareInteractiveMedia = (media: Parameters<typeof prepareWAMessageMedia>[0]) =>
+		prepareWAMessageMedia(media, options)
+	// A raw buttonsMessage is dropped by WA Web and not rendered by the phone apps.
+	if (hasNonNullishProperty(message, 'buttonsMessage')) {
+		await buildButtonsMessage()
+	} else if (hasNonNullishProperty(message, 'interactive')) {
+		m.interactiveMessage = await buildInteractiveMessage(message.interactive, prepareInteractiveMedia, options.logger)
+	} else if (hasNonNullishProperty(message, 'replyButtons')) {
+		m.interactiveMessage = await buildInteractiveMessage(
+			replyButtonsToInteractive(message.replyButtons),
+			prepareInteractiveMedia,
+			options.logger
+		)
+	} else if (hasNonNullishProperty(message, 'template')) {
+		m.templateMessage = await buildTemplateMessage(message.template, prepareInteractiveMedia)
+	} else if (hasNonNullishProperty(message, 'list')) {
+		m.listMessage = buildListMessage(message.list)
+	} else if (hasNonNullishProperty(message, 'nativeFlowResponse')) {
+		m.interactiveResponseMessage = buildNativeFlowResponse(message.nativeFlowResponse)
+	} else if (hasNonNullishProperty(message, 'stickerPack')) {
+		m.stickerPackMessage = await prepareStickerPackMessage(message.stickerPack, {
+			logger: options.logger,
+			jid: options.jid,
+			options: options.options,
+			upload: options.upload
+		})
+	} else if (hasNonNullishProperty(message, 'text')) {
 		const extContent = { text: message.text } as WATextMessage
 
 		let urlInfo = message.linkPreview
@@ -861,10 +905,14 @@ export const generateWAMessage = async (
 	content: AnyMessageContent,
 	options: MessageGenerationOptions & RuntimeRandomOptions & RuntimeLongOptions
 ) => {
-	const contentOptions =
-		options.messageId && options.logger
-			? { ...options, logger: options.logger.child({ msgId: options.messageId }) }
-			: options
+	// The recipient rides along so generation-time checks that depend on
+	// it (the sticker-pack channel rejection) see the actual destination,
+	// not whatever the caller put in options.jid.
+	const contentOptions = {
+		...options,
+		jid,
+		...(options.messageId && options.logger ? { logger: options.logger.child({ msgId: options.messageId }) } : {})
+	}
 	return generateWAMessageFromContent(jid, await generateWAMessageContent(content, contentOptions), options)
 }
 
