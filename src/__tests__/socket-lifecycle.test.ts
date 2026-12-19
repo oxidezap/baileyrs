@@ -28,19 +28,31 @@ interface FakeClient {
 	disconnected: boolean
 	freed: boolean
 	sendCount: number
+	autoReconnectCalls: boolean[]
 	sendNode: (frame: unknown) => Promise<string>
 }
 
 interface Harness {
 	factory: ReturnType<typeof createWASocketFactory>
 	clients: FakeClient[]
+	/** The store argument handed to each `createWhatsAppClient` call, in order. */
+	stores: unknown[]
+	/** How many times client creation was entered. */
+	creationAttempts: () => number
+	holdCreation: () => void
+	releaseCreation: () => void
 	fireConnected: () => void
 	fireLoggedOut: () => void
+	fireDisconnected: () => void
 }
 
 const makeHarness = (): Harness => {
 	const clients: FakeClient[] = []
+	const stores: unknown[] = []
 	let handlers: { onEvent: (event: unknown) => void } | undefined
+	let attempts = 0
+	let gate: Promise<void> | undefined
+	let releaseGate: (() => void) | undefined
 
 	const factory = createWASocketFactory({
 		...nodeRuntime,
@@ -48,13 +60,17 @@ const makeHarness = (): Harness => {
 			...nodeRuntime.bridge,
 			initWasmEngine() {},
 			async createWhatsAppClient(...args: unknown[]) {
+				attempts++
 				handlers = args[2] as { onEvent: (event: unknown) => void }
+				stores.push(args[3])
+				if (gate) await gate
 				const state = {
 					name: `client-${clients.length + 1}`,
 					runStarted: false,
 					disconnected: false,
 					freed: false,
-					sendCount: 0
+					sendCount: 0,
+					autoReconnectCalls: [] as boolean[]
 				}
 				const fake = {
 					...state,
@@ -62,7 +78,9 @@ const makeHarness = (): Harness => {
 						state.sendCount++
 						return `sent:${state.name}`
 					},
-					setAutoReconnect() {},
+					setAutoReconnect(enabled: boolean) {
+						state.autoReconnectCalls.push(enabled)
+					},
 					setInitialPushName: async () => {},
 					setDeviceProps: async () => {},
 					getJid: async () => undefined,
@@ -91,7 +109,8 @@ const makeHarness = (): Harness => {
 					runStarted: { get: () => state.runStarted },
 					disconnected: { get: () => state.disconnected },
 					freed: { get: () => state.freed },
-					sendCount: { get: () => state.sendCount }
+					sendCount: { get: () => state.sendCount },
+					autoReconnectCalls: { get: () => state.autoReconnectCalls }
 				})
 				const record = fake as unknown as FakeClient
 				clients.push(record)
@@ -103,8 +122,20 @@ const makeHarness = (): Harness => {
 	return {
 		factory,
 		clients,
+		stores,
+		creationAttempts: () => attempts,
+		holdCreation: () => {
+			gate = new Promise<void>(resolve => {
+				releaseGate = resolve
+			})
+		},
+		releaseCreation: () => {
+			gate = undefined
+			releaseGate?.()
+		},
 		fireConnected: () => handlers!.onEvent({ type: 'connected', data: {} }),
-		fireLoggedOut: () => handlers!.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } })
+		fireLoggedOut: () => handlers!.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } }),
+		fireDisconnected: () => handlers!.onEvent({ type: 'disconnected', data: {} })
 	}
 }
 
@@ -231,6 +262,132 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			await assert.rejects(sock.connect(), /destroyed/)
 		} finally {
 			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a disconnect landing mid-startup cancels the generation before it runs', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		try {
+			h.holdCreation()
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => h.creationAttempts() === 1, 'client creation to be entered')
+
+			const disconnecting = sock.disconnect()
+			h.releaseCreation()
+			await disconnecting
+
+			assert.match(await connectOutcome, /Disconnected/)
+			assert.equal(sock.getStatus(), 'closed')
+			// The cancelled startup never ran its client, and the disconnect
+			// joined it instead of leaving it to connect behind our back.
+			assert.equal(h.clients[0]?.runStarted, false)
+			assert.equal(h.clients[0]?.freed, true)
+
+			await connectAndOpen(sock, h, 1)
+			assert.equal(await sock.sendNode({ tag: 'iq', attrs: {} }), 'sent:client-2')
+		} finally {
+			h.releaseCreation()
+			await sock.end(undefined)
+		}
+	})
+
+	it('reconnect: false stops at a transport drop instead of retrying inside the bridge client', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		try {
+			await connectAndOpen(sock, h, 0)
+			// The managed generation starts with bridge retries disabled, so
+			// the drop reaches the managed close path and the policy.
+			assert.deepEqual(h.clients[0]?.autoReconnectCalls, [false])
+
+			h.fireDisconnected()
+			await waitFor(() => sock.getStatus() === 'closed', 'socket to close after the drop')
+			const closeUpdate = updates.find(update => update.connection === 'close')
+			assert.equal(closeUpdate?.lastDisconnect?.initiatedBy, 'transport')
+			await tick()
+			assert.equal(h.clients.length, 1)
+		} finally {
+			await sock.end(undefined)
+		}
+	})
+
+	it('a connect() from a close listener is not settled with the closing generation error', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let reconnected: Promise<void> | undefined
+		sock.ev.on('connection.update', update => {
+			if (update.connection === 'close' && !reconnected) {
+				reconnected = sock.connect()
+			}
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireLoggedOut()
+			await waitFor(() => h.clients.length === 2, 'listener reconnect to mint a new client')
+			await waitFor(() => (h.clients[1]?.runStarted ?? false) === true, 'second client to start')
+			h.fireConnected()
+			await reconnected
+			assert.equal(sock.getStatus(), 'open')
+			assert.equal(await sock.sendNode({ tag: 'iq', attrs: {} }), 'sent:client-2')
+		} finally {
+			await sock.end(undefined)
+		}
+	})
+
+	it('destroy() publishes one close even when a server close lands during teardown', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		sock.registerSocketEndHandler(() => {
+			h.fireLoggedOut()
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await sock.destroy()
+			await tick()
+			await tick()
+
+			assert.equal(sock.getStatus(), 'destroyed')
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('managed sockets pass the host-backed store to every generation, native memory included', async () => {
+		const h = makeHarness()
+		const store = useMemoryStore({ native: true })
+		const auth = await createAuthenticationState(store)
+		const sock = h.factory({ auth, logger, waWebSocketUrl: 'ws://127.0.0.1:1', autoConnect: false } as never)
+		try {
+			await connectAndOpen(sock, h, 0)
+			// The socket-local native backend dies with its bridge client, so
+			// a managed socket must hand the reusable host store instead.
+			assert.equal(h.stores[0], store)
+			await sock.disconnect()
+			await connectAndOpen(sock, h, 1)
+			assert.equal(h.stores[1], store)
+		} finally {
+			await sock.end(undefined)
+		}
+
+		// A default socket keeps the native backend it asked for.
+		const h2 = makeHarness()
+		const auth2 = await createAuthenticationState(useMemoryStore({ native: true }))
+		const sock2 = h2.factory({ auth: auth2, logger, waWebSocketUrl: 'ws://127.0.0.1:1' } as never)
+		try {
+			await waitFor(() => h2.clients.length === 1, 'default native client to be created')
+			assert.equal(h2.stores[0], null)
+		} finally {
+			await sock2.end(undefined)
 		}
 	})
 
