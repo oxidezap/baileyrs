@@ -253,7 +253,7 @@ export interface StickerPackPrepareOptions {
 	logger?: ILogger
 	jid?: string
 	options?: RequestInit
-	upload?: (media: Buffer, opts: { mediaType: MediaType }) => Promise<UploadMediaResult>
+	upload?: (media: Buffer, opts: { mediaType: MediaType | 'sticker-pack' }) => Promise<UploadMediaResult>
 }
 
 /**
@@ -324,7 +324,7 @@ export const prepareStickerPackMessage = async (
 		...stickers.map((sticker, index) => ({ name: sticker.fileName, data: webps[index]! })),
 		{ name: trayIconFileName, data: trayIcon }
 	])
-	const packResult = await options.upload(zip, { mediaType: 'sticker-pack' as MediaType })
+	const packResult = await options.upload(zip, { mediaType: 'sticker-pack' })
 	options.logger?.debug({ stickerPackId, stickers: stickers.length }, 'uploaded sticker pack')
 	if (!packResult.directPath) {
 		throw new Boom('the sticker pack upload returned no directPath', { statusCode: 500 })

@@ -1,5 +1,5 @@
 import type { ILogger } from './Utils/logger.ts'
-import type { WAMessage } from './host-shared.ts'
+import type { MediaType, WAMessage } from './host-shared.ts'
 import type { HostSocketOperationName } from './host-socket-operations.ts'
 import type * as HostBridge from '@oxidezap/whatsapp-rust-bridge/host'
 import type Long from 'long'
@@ -278,6 +278,9 @@ export type HostMessageGenerationOptions = {
 	backgroundColor?: string
 	font?: number
 	scheduledTimestamp?: Date | number
+	// Custom upload receives 'sticker-pack' for sticker packs, which have
+	// no bridge-codec media type and route only through this callback.
+	upload?: (media: Buffer, opts: { mediaType: MediaType | 'sticker-pack' }) => Promise<HostBridge.UploadMediaResult>
 }
 
 type HostWASocketBase = {

@@ -45,6 +45,21 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	void sentMessage.then(message => void message.key.id)
 	const content: HostAnyMessageContent = { text: 'hello' }
 	const options: HostMessageGenerationOptions = { messageId: 'MSG1', quoted: priorMessage, broadcast: true }
+	// Sticker packs route only through a custom upload and arrive as
+	// 'sticker-pack', which the callback type must admit without a cast.
+	const stickerUpload: NonNullable<HostMessageGenerationOptions['upload']> = async (media, opts) => {
+		const mediaType: string = opts.mediaType === 'sticker-pack' ? 'sticker-pack' : opts.mediaType
+		void mediaType
+		return {
+			url: 'https://example.test/pack.zip',
+			directPath: '/pack.zip',
+			mediaKey: new Uint8Array(32),
+			fileEncSha256: new Uint8Array(32),
+			fileSha256: new Uint8Array(32),
+			fileLength: media.length
+		}
+	}
+	void socket.sendMessage('120@g.us', { text: 'pack' }, { upload: stickerUpload })
 	void socket.sendMessage('120@g.us', { text: 'reply' }, { quoted: priorMessage })
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content

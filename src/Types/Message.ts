@@ -524,7 +524,7 @@ export type MediaGenerationOptions = {
 	 * exists to keep `prepareWAMessageMedia(message, { upload: sock.waUploadToServer })`
 	 * working when migrating bots from upstream Baileys.
 	 */
-	upload?: (media: Buffer, opts: { mediaType: MediaType }) => Promise<UploadMediaResult>
+	upload?: (media: Buffer, opts: { mediaType: MediaType | 'sticker-pack' }) => Promise<UploadMediaResult>
 }
 
 export type WAMediaUploadFunction = (
