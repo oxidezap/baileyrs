@@ -633,6 +633,48 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('destroy() from a socket end handler after an await does not await its own teardown', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		let handlerDestroySettled = false
+		let innerDestroy: Promise<void> | undefined
+		let socketEnds = 0
+		sock.registerSocketEndHandler(async () => {
+			socketEnds++
+			handlerEntered = true
+			await handlerGate
+			innerDestroy = sock.destroy()
+			await innerDestroy
+			handlerDestroySettled = true
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+
+			// The external destroy creates the cached teardown promise first;
+			// the handler's own destroy must not join (and wait on) it.
+			const destroying = sock.destroy()
+			await waitFor(() => handlerEntered, 'socket end handler to start')
+
+			releaseHandler()
+			await waitFor(() => handlerDestroySettled, 'handler destroy to settle without joining its own teardown')
+			await destroying
+			assert.notEqual(innerDestroy, destroying)
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler release')
+			await sock.destroy()
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients.length, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('end() during a gated end handler records intent without waiting, then completes once', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
