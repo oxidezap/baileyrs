@@ -174,9 +174,11 @@ jobs:
   e2e:
     name: E2E tests
     needs: changes
-    # Fork PRs cannot pull the private mock image without secrets.
+    # Fork and Dependabot PRs cannot pull the private mock image:
+    # Dependabot-triggered runs only see Dependabot secrets, not Actions secrets.
     if: >-
       needs.changes.outputs.run == 'true' &&
+      github.actor != 'dependabot[bot]' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
