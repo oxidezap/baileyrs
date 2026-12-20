@@ -542,6 +542,24 @@ describe('a closed-domain argument is rejected before it reaches the bridge', { 
 		expect(stale).toEqual([])
 	})
 
+	it('still detects a new literal-union socket parameter outside the covered set', () => {
+		// The directory deadline state machine lives outside the socket
+		// surface (Compatibility/internal), so the socket scan no longer
+		// sees its internal phase field. This pins that the scan itself
+		// still flags a genuinely new public parameter shape.
+		const text =
+			"export const makeFakeMethods = (ctx: SocketContext) => ({ fakeUpdate: async (action: 'alpha' | 'beta') => action })"
+		const found: string[] = []
+		for (const match of text.matchAll(ANNOTATED_PARAMETER)) {
+			const { parameter, type } = match.groups!
+			if (!type!.startsWith("'")) continue
+			found.push(`fake.ts:${enclosingName(text, match.index)}:${parameter}`)
+		}
+		const covered = new Set(CASES.flatMap(entry => (entry.source ? [entry.source] : [])))
+		const uncovered = found.filter(key => !covered.has(key) && !(key in EXEMPT))
+		expect(uncovered).toEqual(['fake.ts:fakeUpdate:action'])
+	})
+
 	describe('the accepted values match what the core deserializes', () => {
 		const valuesOf = (label: string): string[] =>
 			(CASES.find(entry => entry.label === label)!.values as string[]).toSorted()

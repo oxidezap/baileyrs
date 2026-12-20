@@ -439,13 +439,51 @@ export const makeEventBuffer = (
 	let bufferCount = 0
 	let bufferTimeout: unknown
 	let flushPendingTimeout: unknown
+	// Assignment events are single updates held in arrival order while
+	// buffering, released after the consolidated flush like upstream:
+	// directory changes must not overtake the buffered messages they
+	// belong with.
+	let assignmentEvents: BaileysEventData[] = []
+	// One synchronous delivery queue with a cursor, owned by exactly one
+	// flush at a time. Invariants:
+	// - The active buffer (`data` / `assignmentEvents` while `buffering`)
+	//   only accumulates; it reaches consumers when a flush cuts it into
+	//   queue units (consolidated map first, then each held assignment).
+	// - Only the delivery owner advances the cursor. It does so before
+	//   emitting each unit, so a throwing listener consumes its unit
+	//   exactly once and leaves every unstarted unit queued behind the
+	//   cursor for the next flush, which drains them by becoming owner
+	//   again -- no fictitious buffer cycle needed. Within a unit, the
+	//   dispatcher delivers one type at a time; when a listener throws,
+	//   the types it had not reached yet are re-queued as one remainder
+	//   unit right behind the cursor (built only on that error path), so
+	//   the retry delivers exactly the unstarted types. The throwing
+	//   type counts as started and is never replayed.
+	// - A nested flush never splices or drains: with a buffer open it
+	//   cuts and enqueues behind the owner's units and returns true;
+	//   without one it cuts nothing and returns false.
+	// - An assignment or bufferable event emitted while units are
+	//   pending (delivering, or retained after a throw) queues behind
+	//   them even without an open buffer, instead of overtaking them.
+	// Upstream flush lets a synchronous assignment emitted by a flush
+	// listener jump ahead of still-held assignments; preserving arrival
+	// order here is a deliberate, documented divergence.
+	let delivering = false
+	let deliveryQueue: BaileysEventData[] = []
+	let deliveryCursor = 0
+	// The one ordering rule for already-cut deliveries: while an owner is
+	// delivering or units are retained after a throw, every producer queues
+	// behind them instead of emitting directly.
+	const hasQueuedDeliveries = () => delivering || deliveryCursor < deliveryQueue.length
 	// Whether a `messages.upsert` was buffered since the last release, and its
 	// type. Lets `emit` skip scanning the pending upserts on every message.
 	let hasPendingUpserts = false
 	let pendingUpsertType: BaileysEventMap['messages.upsert']['type'] | undefined
 
 	ev.on('event', (events: BaileysEventData) => {
-		for (const event of Object.keys(events) as BaileysEvent[]) {
+		const keys = Object.keys(events) as BaileysEvent[]
+		for (let index = 0; index < keys.length; index++) {
+			const event = keys[index]!
 			if (event === 'connection.update') {
 				// Delivered listener by listener, unlike every other event.
 				// `EventEmitter.emit()` stops at the first listener that throws,
@@ -475,33 +513,75 @@ export const makeEventBuffer = (
 				}
 				continue
 			}
-			ev.emit(event, events[event])
+			try {
+				ev.emit(event, events[event])
+			} catch (err) {
+				if (index + 1 < keys.length) {
+					const remaining = Object.fromEntries(
+						keys.slice(index + 1).map(restEvent => [restEvent, events[restEvent]])
+					) as BaileysEventData
+					deliveryQueue.splice(deliveryCursor, 0, remaining)
+				}
+				throw err
+			}
 		}
 	})
 
 	const flush = () => {
-		if (!buffering) return false
-		buffering = false
-		bufferCount = 0
-		if (bufferTimeout !== undefined) timers.clearTimeout(bufferTimeout)
-		if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
-		bufferTimeout = undefined
-		flushPendingTimeout = undefined
-		if (historyCache.size > 10_000) historyCache.clear()
-
-		const next = makeBufferData()
+		if (!buffering && !delivering && deliveryCursor >= deliveryQueue.length) return false
 		let conditionalUpdates = 0
-		for (const update of Object.values(data.chatUpdates)) {
-			if (update.conditional && update.id) {
-				next.chatUpdates[update.id] = update
-				delete data.chatUpdates[update.id]
-				conditionalUpdates += 1
+		let cut = false
+		if (buffering) {
+			buffering = false
+			bufferCount = 0
+			if (bufferTimeout !== undefined) timers.clearTimeout(bufferTimeout)
+			if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
+			bufferTimeout = undefined
+			flushPendingTimeout = undefined
+			if (historyCache.size > 10_000) historyCache.clear()
+
+			const next = makeBufferData()
+			for (const update of Object.values(data.chatUpdates)) {
+				if (update.conditional && update.id) {
+					next.chatUpdates[update.id] = update
+					delete data.chatUpdates[update.id]
+					conditionalUpdates += 1
+				}
 			}
+			const consolidated = consolidateEvents(data)
+			const batchAssignments = assignmentEvents
+			assignmentEvents = []
+			// Swap the buffer data and upsert state BEFORE any emit, like
+			// upstream: listeners run inside `emit`, and a re-entrant
+			// `buffer()` + emit must land in the fresh buffer instead of
+			// the object about to be overwritten here.
+			data = next
+			hasPendingUpserts = false
+			pendingUpsertType = undefined
+			if (Object.keys(consolidated).length) deliveryQueue.push(consolidated)
+			for (const update of batchAssignments) deliveryQueue.push(update)
+			cut = true
 		}
-		const consolidated = consolidateEvents(data)
-		if (Object.keys(consolidated).length) ev.emit('event', consolidated)
-		data = next
-		hasPendingUpserts = false
+		// Owner barrier, after the conditional cut and before any splice
+		// or cursor movement: a nested flush only enqueues (when it cut
+		// a fresh buffer) and never touches the owner's cursor. Without
+		// a new buffer it cut nothing, so it reports false.
+		if (delivering) return cut
+		if (deliveryCursor > 0) {
+			deliveryQueue.splice(0, deliveryCursor)
+			deliveryCursor = 0
+		}
+		delivering = true
+		try {
+			while (deliveryCursor < deliveryQueue.length) {
+				const unit = deliveryQueue[deliveryCursor++]
+				if (unit) ev.emit('event', unit)
+			}
+			deliveryQueue.length = 0
+			deliveryCursor = 0
+		} finally {
+			delivering = false
+		}
 		logger.trace({ conditionalChatUpdatesLeft: conditionalUpdates }, 'released buffered events')
 		return true
 	}
@@ -540,12 +620,31 @@ export const makeEventBuffer = (
 			if (isUpsert && hasPendingUpserts && pendingUpsertType !== upsertType) {
 				const pending = Object.values(data.messageUpserts)
 				if (pending.length && pending[0]!.type !== upsertType) {
-					ev.emit('event', {
+					const release: BaileysEventData = {
 						'messages.upsert': { messages: pending.map(item => item.message), type: pending[0]!.type }
-					})
+					}
+					if (hasQueuedDeliveries()) deliveryQueue.push(release)
+					else ev.emit('event', release)
 					data.messageUpserts = {}
 				}
 				hasPendingUpserts = false
+			}
+			if (event === 'agent.update' || event === 'chat-assignment.update') {
+				if (buffering) {
+					assignmentEvents.push({ [event]: eventData } as BaileysEventData)
+					return true
+				}
+				if (hasQueuedDeliveries()) {
+					deliveryQueue.push({ [event]: eventData } as BaileysEventData)
+					return true
+				}
+			} else if (!buffering && hasQueuedDeliveries() && BUFFERABLE_EVENT_SET.has(event)) {
+				// A bufferable event emitted mid-delivery without an open
+				// buffer queues behind every unit already cut instead of
+				// overtaking them; with a buffer open it stays in that
+				// buffer until its own flush, handled below.
+				deliveryQueue.push({ [event]: eventData } as BaileysEventData)
+				return true
 			}
 			if (buffering && BUFFERABLE_EVENT_SET.has(event)) {
 				append(data, historyCache, event as BufferableEvent, eventData as never, logger)
@@ -589,6 +688,9 @@ export const makeEventBuffer = (
 			if (bufferTimeout !== undefined) timers.clearTimeout(bufferTimeout)
 			if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
 			historyCache.clear()
+			assignmentEvents = []
+			deliveryQueue = []
+			deliveryCursor = 0
 			data = makeBufferData()
 			hasPendingUpserts = false
 			buffering = false
