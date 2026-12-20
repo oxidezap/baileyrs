@@ -1,0 +1,137 @@
+name: CodSpeed diagnostic pair (#236)
+
+# Diagnostic only, never a gate: paired A/A + A/B memory measurements for
+# the warmed group sender-key benchmark on a single runner, with one
+# shared fixture (the 2094fc7 benchmarks/e2e/fixture.ts, whose roundtrip
+# completion accepts either receipt timestamp) applied to every leg.
+# Legs: A=327d989 (main with #252), B=2094fc7 (#236 head), A2=327d989.
+# No CodSpeed upload: no id-token permission is granted to this job.
+
+on:
+  push:
+    branches:
+      - diagnostic/codspeed-236-pair
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  pair:
+    name: Paired memory A-A-B (group warmed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mock-server:
+        image: ghcr.io/whiskeysockets-devtools/bartender@sha256:091d3aa86e0f0dfa5f8d9e02211e267352ff9690a33685b88240606a97606d0d
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.BARTENDER_GHCR_TOKEN }}
+        ports:
+          - 8080:8080
+        env:
+          CHATSTATE_TTL_SECS: '3'
+          ADV_SECRET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        options: --log-driver none
+    env:
+      SOCKET_URL: wss://127.0.0.1:8080/ws/chat
+      ADV_SECRET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      LOG_LEVEL: silent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Leg A setup (327d989 + common fixture)
+        run: |
+          set -euo pipefail
+          git checkout 327d989bbd1f84b6694d223b546c3873a7ce2ee9
+          git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
+          npm ci --ignore-scripts
+          node scripts/ci/wait-for-mock.mjs
+          echo "LEG A sha=$(git rev-parse HEAD)"
+
+      - name: Measure leg A
+        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        with:
+          mode: memory
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery (16 roundtrips)"
+          disable-memory-capture-stack: 'false'
+          disable-memory-track-physical: 'false'
+
+      - name: Collect leg A results
+        if: always()
+        run: |
+          mkdir -p diag-results/A
+          find . -path ./node_modules -prune -o -type d -name '*codspeed*' -print
+          find . -path ./node_modules -prune -o -type f \( -name '*.codspeed.json' -o -name 'results.json' \) -print
+          cp -r target/codspeed diag-results/A/ 2>/dev/null || true
+          cp -r .codspeed diag-results/A/ 2>/dev/null || true
+
+      - name: Leg B setup (2094fc7 + common fixture)
+        run: |
+          set -euo pipefail
+          git checkout 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3
+          git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
+          npm ci --ignore-scripts
+          node scripts/ci/wait-for-mock.mjs
+          echo "LEG B sha=$(git rev-parse HEAD)"
+
+      - name: Measure leg B
+        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        with:
+          mode: memory
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery (16 roundtrips)"
+          disable-memory-capture-stack: 'false'
+          disable-memory-track-physical: 'false'
+
+      - name: Collect leg B results
+        if: always()
+        run: |
+          mkdir -p diag-results/B
+          find . -path ./node_modules -prune -o -type d -name '*codspeed*' -print
+          find . -path ./node_modules -prune -o -type f \( -name '*.codspeed.json' -o -name 'results.json' \) -print
+          cp -r target/codspeed diag-results/B/ 2>/dev/null || true
+          cp -r .codspeed diag-results/B/ 2>/dev/null || true
+
+      - name: Leg A2 setup (327d989 + common fixture)
+        run: |
+          set -euo pipefail
+          git checkout 327d989bbd1f84b6694d223b546c3873a7ce2ee9
+          git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
+          npm ci --ignore-scripts
+          node scripts/ci/wait-for-mock.mjs
+          echo "LEG A2 sha=$(git rev-parse HEAD)"
+
+      - name: Measure leg A2
+        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        with:
+          mode: memory
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery (16 roundtrips)"
+          disable-memory-capture-stack: 'false'
+          disable-memory-track-physical: 'false'
+
+      - name: Collect leg A2 results
+        if: always()
+        run: |
+          mkdir -p diag-results/A2
+          find . -path ./node_modules -prune -o -type d -name '*codspeed*' -print
+          find . -path ./node_modules -prune -o -type f \( -name '*.codspeed.json' -o -name 'results.json' \) -print
+          cp -r target/codspeed diag-results/A2/ 2>/dev/null || true
+          cp -r .codspeed diag-results/A2/ 2>/dev/null || true
+          find diag-results -type f | head -n 50
+
+      - name: Upload diagnostic results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codspeed-diag-236-results
+          path: diag-results/
+          if-no-files-found: warn
