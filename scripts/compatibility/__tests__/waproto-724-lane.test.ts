@@ -89,6 +89,35 @@ describe('waproto 7.2.4 opt-in lane', () => {
 		}
 	})
 
+	it('never upgrades groupingVerified on mere field presence in flattened bridge types', () => {
+		// Bridge declarations flatten oneofs into optional fields, so a
+		// field being present says nothing about its group membership.
+		// Even with every oneof field present, the lane must keep
+		// reporting grouping as unverified instead of passing it.
+		const flattened = bridgeFixture.replace(
+			'embeddedMessage?:(proto.IEmbeddedMessage|null);',
+			'embeddedMessage?:(proto.IEmbeddedMessage|null);embeddedMusic?:(proto.IEmbeddedMusic|null);'
+		)
+		const report = runLane({ protoText, bridgeText: flattened, metadata }) as {
+			groupingVerified: boolean
+			messages: Array<{
+				name: string
+				missingInBridge: string[]
+				oneofGroups: Array<{ oneof: string; fields: string[]; presentInBridge: string[]; missingInBridge: string[] }>
+			}>
+		}
+		assert.equal(report.groupingVerified, false)
+		assert.deepEqual(report.messages[0]?.missingInBridge, [])
+		assert.deepEqual(report.messages[0]?.oneofGroups, [
+			{
+				oneof: 'content',
+				fields: ['embeddedMessage', 'embeddedMusic'],
+				presentInBridge: ['embeddedMessage', 'embeddedMusic'],
+				missingInBridge: []
+			}
+		])
+	})
+
 	it('keeps parent namespaces across anonymous braces and implements clauses', () => {
 		const schema = parseBridge(`
 declare namespace proto {
