@@ -506,3 +506,103 @@ describe('event buffer — nested flush during delivery (7.2 divergence)', () =>
 		expect(order).toEqual(['groups:First', 'agent:agent-1', 'groups:Reentrant', 'agent:agent-2'])
 	})
 })
+
+describe('event buffer — delivery queue ordering and failure recovery (7.2 divergence)', () => {
+	it('queues a nested flush batch behind the batch currently emitting', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		let reentered = false
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			for (const update of updates) order.push(`groups:${update.subject ?? update.id}`)
+			if (!reentered) {
+				reentered = true
+				ev.buffer()
+				ev.emit('groups.update', [{ id: '120@g.us', subject: 'Reentrant' }])
+				ev.emit('agent.update', {
+					id: 'agent-2',
+					name: 'Second',
+					deviceId: -1,
+					deleted: false,
+					isMe: false,
+					removed: false
+				})
+				ev.flush()
+			}
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			order.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.flush()
+
+		expect(order).toEqual(['groups:First', 'agent:agent-1', 'groups:Reentrant', 'agent:agent-2'])
+	})
+
+	it('queues bufferable events emitted mid-delivery behind the current batch', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		let reentered = false
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			for (const update of updates) order.push(`groups:${update.subject ?? update.id}`)
+			if (!reentered) {
+				reentered = true
+				ev.emit('groups.update', [{ id: '120@g.us', subject: 'Reentrant' }])
+			}
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			order.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.flush()
+
+		expect(order).toEqual(['groups:First', 'agent:agent-1', 'groups:Reentrant'])
+	})
+
+	it('keeps unstarted units queued after a listener throws, without redelivering the started unit', () => {
+		const ev = makeEventBuffer(logger)
+		const attempts: string[] = []
+		const delivered: string[] = []
+		let throwing = true
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			for (const update of updates) delivered.push(`groups:${update.subject ?? update.id}`)
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			attempts.push(agent.id)
+			if (throwing) throw new Error('listener failed')
+			delivered.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('agent.update', {
+			id: 'agent-2',
+			name: 'Second',
+			deviceId: -1,
+			deleted: false,
+			isMe: false,
+			removed: false
+		})
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		let thrown: unknown
+		try {
+			ev.flush()
+		} catch (err) {
+			thrown = err
+		}
+		expect(thrown).toBeInstanceOf(Error)
+		expect((thrown as Error).message).toBe('listener failed')
+		expect(attempts).toEqual(['agent-1'])
+		expect(delivered).toEqual(['groups:First'])
+
+		throwing = false
+		ev.flush()
+		expect(attempts).toEqual(['agent-1', 'agent-2'])
+		expect(delivered).toEqual(['groups:First', 'agent:agent-2'])
+	})
+})

@@ -444,18 +444,23 @@ export const makeEventBuffer = (
 	// directory changes must not overtake the buffered messages they
 	// belong with.
 	let assignmentEvents: BaileysEventData[] = []
-	// Batches already cut by a flush, in arrival order, plus the single
-	// delivery owner. Separating cut batches from the still-open buffer
-	// keeps three orderings straight: events buffered in an open cycle
-	// stay in the active buffer until a flush cuts them; a nested flush
-	// enqueues its whole batch behind the batch currently emitting; and
-	// an unbuffered assignment emitted mid-delivery queues behind it
-	// instead of overtaking still-held assignments. Upstream flush lets
-	// that synchronous assignment jump ahead, leaving consumers with
-	// the older held state applied last; preserving arrival order here
-	// is a deliberate, documented divergence.
+	// One synchronous delivery queue with a cursor, owned by exactly one
+	// flush at a time. Cut batches are flattened to one unit per emit
+	// (consolidated map first, then each held assignment) and appended
+	// to this queue; the active buffer stays separate until a flush
+	// cuts it. A nested flush enqueues its whole cut behind the batch
+	// currently emitting, an unbuffered assignment or bufferable event
+	// emitted mid-delivery queues behind everything already cut, and
+	// the cursor advances past a unit before emitting it, so a throwing
+	// listener never redelivers a started unit and never strands the
+	// units behind it: the next flush drains from the cursor without
+	// needing a fictitious new buffer cycle. Upstream flush lets a
+	// synchronous assignment emitted by a flush listener jump ahead of
+	// still-held assignments; preserving arrival order here is a
+	// deliberate, documented divergence.
 	let delivering = false
-	let readyBatches: Array<{ consolidated: BaileysEventData; assignments: BaileysEventData[] }> = []
+	let deliveryQueue: BaileysEventData[] = []
+	let deliveryCursor = 0
 	// Whether a `messages.upsert` was buffered since the last release, and its
 	// type. Lets `emit` skip scanning the pending upserts on every message.
 	let hasPendingUpserts = false
@@ -497,44 +502,51 @@ export const makeEventBuffer = (
 	})
 
 	const flush = () => {
-		if (!buffering) return false
-		buffering = false
-		bufferCount = 0
-		if (bufferTimeout !== undefined) timers.clearTimeout(bufferTimeout)
-		if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
-		bufferTimeout = undefined
-		flushPendingTimeout = undefined
-		if (historyCache.size > 10_000) historyCache.clear()
-
-		const next = makeBufferData()
+		if (!buffering && !delivering && deliveryCursor >= deliveryQueue.length) return false
 		let conditionalUpdates = 0
-		for (const update of Object.values(data.chatUpdates)) {
-			if (update.conditional && update.id) {
-				next.chatUpdates[update.id] = update
-				delete data.chatUpdates[update.id]
-				conditionalUpdates += 1
+		if (buffering) {
+			buffering = false
+			bufferCount = 0
+			if (bufferTimeout !== undefined) timers.clearTimeout(bufferTimeout)
+			if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
+			bufferTimeout = undefined
+			flushPendingTimeout = undefined
+			if (historyCache.size > 10_000) historyCache.clear()
+
+			const next = makeBufferData()
+			for (const update of Object.values(data.chatUpdates)) {
+				if (update.conditional && update.id) {
+					next.chatUpdates[update.id] = update
+					delete data.chatUpdates[update.id]
+					conditionalUpdates += 1
+				}
 			}
+			const consolidated = consolidateEvents(data)
+			const batchAssignments = assignmentEvents
+			assignmentEvents = []
+			// Swap the buffer data and upsert state BEFORE any emit, like
+			// upstream: listeners run inside `emit`, and a re-entrant
+			// `buffer()` + emit must land in the fresh buffer instead of
+			// the object about to be overwritten here.
+			data = next
+			hasPendingUpserts = false
+			pendingUpsertType = undefined
+			if (Object.keys(consolidated).length) deliveryQueue.push(consolidated)
+			for (const update of batchAssignments) deliveryQueue.push(update)
+			if (delivering) return true
 		}
-		const consolidated = consolidateEvents(data)
-		const batchAssignments = assignmentEvents
-		assignmentEvents = []
-		// Swap the buffer data and upsert state BEFORE the synchronous
-		// emits, like upstream: listeners run inside `emit`, and a
-		// re-entrant `buffer()` + emit must land in the fresh buffer
-		// instead of the object about to be overwritten here.
-		data = next
-		hasPendingUpserts = false
-		pendingUpsertType = undefined
-		readyBatches.push({ consolidated, assignments: batchAssignments })
-		if (delivering) return true
+		if (deliveryCursor > 0) {
+			deliveryQueue.splice(0, deliveryCursor)
+			deliveryCursor = 0
+		}
 		delivering = true
 		try {
-			while (readyBatches.length) {
-				const batch = readyBatches.shift()
-				if (!batch) break
-				if (Object.keys(batch.consolidated).length) ev.emit('event', batch.consolidated)
-				for (const update of batch.assignments) ev.emit('event', update)
+			while (deliveryCursor < deliveryQueue.length) {
+				const unit = deliveryQueue[deliveryCursor++]
+				if (unit) ev.emit('event', unit)
 			}
+			deliveryQueue.length = 0
+			deliveryCursor = 0
 		} finally {
 			delivering = false
 		}
@@ -589,9 +601,16 @@ export const makeEventBuffer = (
 					return true
 				}
 				if (delivering) {
-					readyBatches.push({ consolidated: {}, assignments: [{ [event]: eventData } as BaileysEventData] })
+					deliveryQueue.push({ [event]: eventData } as BaileysEventData)
 					return true
 				}
+			} else if (!buffering && delivering && BUFFERABLE_EVENT_SET.has(event)) {
+				// A bufferable event emitted mid-delivery without an open
+				// buffer queues behind every unit already cut instead of
+				// overtaking them; with a buffer open it stays in that
+				// buffer until its own flush, handled below.
+				deliveryQueue.push({ [event]: eventData } as BaileysEventData)
+				return true
 			}
 			if (buffering && BUFFERABLE_EVENT_SET.has(event)) {
 				append(data, historyCache, event as BufferableEvent, eventData as never, logger)
@@ -636,7 +655,8 @@ export const makeEventBuffer = (
 			if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
 			historyCache.clear()
 			assignmentEvents = []
-			readyBatches = []
+			deliveryQueue = []
+			deliveryCursor = 0
 			data = makeBufferData()
 			hasPendingUpserts = false
 			buffering = false
