@@ -3,9 +3,9 @@ import type { CatalogPage, CollectionsPage, GetCatalogOptions, ProductCreate, Pr
 import type { UpdateBussinesProfileProps } from '../Types/Bussines.ts'
 import type { WAMediaUpload } from '../Types/Message.ts'
 import { bridgeBusinessAgentToBaileys, type BridgeBusinessAgentResult } from '../Compatibility/socket-results.ts'
-import type { BusinessAgent } from '../Types/index.ts'
+import type { BusinessAgent, SignalRepositoryWithLIDStore } from '../Types/index.ts'
 import { Boom } from '../Utils/boom.ts'
-import { jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
+import { isPnUser, jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import type { SocketContext } from './types.ts'
 
 /**
@@ -147,21 +147,30 @@ export interface BusinessDirectoryBridge {
 	getBusinessAgents(): Promise<BridgeBusinessAgentResult[]>
 	getAssignedAgent(jid: string): Promise<BridgeBusinessAgentResult | undefined>
 	getAssignedChats(agentId: string): Promise<string[]>
+	assignChat(jid: string, agentId: string): Promise<void>
+	unassignChat(jid: string): Promise<void>
 }
 
-const businessDirectoryBridge = (client: unknown): BusinessDirectoryBridge => {
+/**
+ * Resolve the directory operations this call needs, refusing cleanly on a
+ * bridge build that predates them. Reads and writes are guarded separately,
+ * so a bridge with only the reads still serves them.
+ */
+export const requireBusinessDirectoryBridge = (
+	client: unknown,
+	required: ReadonlyArray<keyof BusinessDirectoryBridge>
+): BusinessDirectoryBridge => {
 	const candidate = client as Partial<BusinessDirectoryBridge>
-	if (
-		typeof candidate.getBusinessAgents !== 'function' ||
-		typeof candidate.getAssignedAgent !== 'function' ||
-		typeof candidate.getAssignedChats !== 'function'
-	) {
-		throw new Boom('business directory reads are not available yet: the installed bridge does not expose them', {
+	if (required.some(method => typeof candidate[method] !== 'function')) {
+		throw new Boom('business directory operations are not available yet: the installed bridge does not expose them', {
 			statusCode: 501
 		})
 	}
 	return candidate as BusinessDirectoryBridge
 }
+
+const READ_METHODS = ['getBusinessAgents', 'getAssignedAgent', 'getAssignedChats'] as const
+const WRITE_METHODS = ['assignChat', 'unassignChat'] as const
 
 // Mirrors upstream requireChat: the JID must look like user@server with a
 // decodable user part, and reads use the normalized form.
@@ -179,22 +188,57 @@ const businessAgentIdOf = (agent: string | BusinessAgent): string => {
 	return id
 }
 
-export const makeBusinessDirectoryMethods = (ctx: SocketContext) => {
+export const makeBusinessDirectoryMethods = (
+	ctx: SocketContext,
+	signalRepository?: Pick<SignalRepositoryWithLIDStore, 'lidMapping'>
+) => {
+	// Mirrors upstream setChatAssignment: validate the chat, refuse bridges
+	// without writes before any lookup, then write against its LID when the
+	// mapping store knows one without a network lookup, else against the
+	// normalized chat as given. The lookup runs inside the same withClient
+	// call as the write, on the same client the guard just resolved.
+	const setChatAssignment = async (jid: string, agentId: string): Promise<void> => {
+		const chat = requireChatJid(jid)
+		await ctx.withClient(async client => {
+			const bridge = requireBusinessDirectoryBridge(client, WRITE_METHODS)
+			let target = chat
+			if (isPnUser(chat)) {
+				const lid = await signalRepository?.lidMapping.getLIDForPN(chat)
+				if (lid) target = jidNormalizedUser(lid) ?? chat
+			}
+			return agentId ? bridge.assignChat(target, agentId) : bridge.unassignChat(target)
+		})
+	}
+
 	return {
 		getAgents: async (): Promise<BusinessAgent[]> => {
-			const agents = await ctx.withClient(client => businessDirectoryBridge(client).getBusinessAgents())
+			const agents = await ctx.withClient(client =>
+				requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents()
+			)
 			return agents.map(agent => bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined))
 		},
 
 		getChatAssignment: async (jid: string): Promise<BusinessAgent | undefined> => {
 			const chat = requireChatJid(jid)
-			const agent = await ctx.withClient(client => businessDirectoryBridge(client).getAssignedAgent(chat))
+			const agent = await ctx.withClient(client =>
+				requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat)
+			)
 			return agent ? bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined) : undefined
 		},
 
 		getAssignedChats: async (agent: string | BusinessAgent): Promise<string[]> => {
 			const agentId = businessAgentIdOf(agent)
-			return ctx.withClient(client => businessDirectoryBridge(client).getAssignedChats(agentId))
+			return ctx.withClient(client => requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId))
+		},
+
+		assignChat: async (jid: string, agent: string | BusinessAgent): Promise<void> => {
+			// The agent check runs before the chat check, as upstream does.
+			const agentId = businessAgentIdOf(agent)
+			await setChatAssignment(jid, agentId)
+		},
+
+		unassignChat: async (jid: string): Promise<void> => {
+			await setChatAssignment(jid, '')
 		}
 	}
 }
