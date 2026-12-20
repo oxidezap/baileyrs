@@ -234,6 +234,11 @@ const rememberUsername = (ctx: SocketContext, id: string, username: string | nul
 	}
 }
 
+/** Drop any remembered value: the next set/delete for this id must emit, whatever it carries. */
+const forgetUsername = (ctx: SocketContext, id: string): void => {
+	knownUsernamesFor(ctx).delete(id)
+}
+
 const learnUsername = (ctx: SocketContext, rawId: string, rawUsername: string | null): void => {
 	if (rawUsername === '') return
 	const id = jidNormalizedUser(rawId)
@@ -1214,19 +1219,21 @@ const DISPATCHERS: DispatcherMap = {
 		}
 		// History contacts ride inside the snapshot payload, not as
 		// contacts.update mutations, but consumers still learn their
-		// usernames from it. Record what history just told them so a
-		// later username_set for an older value is not deduped away.
+		// usernames from it. An absent username in history is no
+		// information (only a live delete confirms removal), and while
+		// buffering, an earlier live update may still be emitted after
+		// this snapshot, so neither case may overwrite the remembered
+		// value: forget it instead, and the next live set/delete emits
+		// against whatever consumers actually end up seeing.
 		for (const contact of evt.contacts) {
-			if (contact.id && 'username' in contact) {
-				rememberUsername(
-					ctx,
-					jidNormalizedUser(contact.id) ?? contact.id,
-					typeof contact.username === 'string'
-						? contact.username.startsWith('@')
-							? contact.username.slice(1)
-							: contact.username
-						: null
-				)
+			if (!contact.id) continue
+			const id = jidNormalizedUser(contact.id)
+			if (!id) continue
+			const username = typeof contact.username === 'string' ? contact.username : undefined
+			if (username && !ctx.ev.isBuffering?.()) {
+				rememberUsername(ctx, id, username.startsWith('@') ? username.slice(1) : username)
+			} else {
+				forgetUsername(ctx, id)
 			}
 		}
 		ctx.ev.emit('messaging-history.set', payload)
