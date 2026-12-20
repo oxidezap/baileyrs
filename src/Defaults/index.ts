@@ -103,10 +103,7 @@ export const MEDIA_PATH_MAP: { [T in MediaType]?: string } = {
 	'product-catalog-image': '/product/image',
 	'md-app-state': '',
 	'md-msg-hist': '/mms/md-app-state',
-	'biz-cover-photo': '/pps/biz-cover-photo',
-	// WA Web: WAWebMmsClientFormatHashUrl
-	'sticker-pack': '/mms/sticker-pack',
-	'thumbnail-sticker-pack': '/mms/thumbnail-sticker-pack'
+	'biz-cover-photo': '/pps/biz-cover-photo'
 }
 
 export const MEDIA_HKDF_KEY_MAPPING = {
@@ -128,11 +125,7 @@ export const MEDIA_HKDF_KEY_MAPPING = {
 	'product-catalog-image': '',
 	'payment-bg-image': 'Payment Background',
 	ptv: 'Video',
-	'biz-cover-photo': 'Image',
-	/** WA Web: WAWebCryptoMediaTypeInfo, "WhatsApp Sticker Pack Keys" */
-	'sticker-pack': 'Sticker Pack',
-	/** encrypted with the pack's media key; WA Web: "WhatsApp Sticker Pack Thumbnail Keys" */
-	'thumbnail-sticker-pack': 'Sticker Pack Thumbnail'
+	'biz-cover-photo': 'Image'
 }
 
 export type MediaType = keyof typeof MEDIA_HKDF_KEY_MAPPING

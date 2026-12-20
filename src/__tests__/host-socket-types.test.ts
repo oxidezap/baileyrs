@@ -68,8 +68,8 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	const options: HostMessageGenerationOptions = { messageId: 'MSG1', quoted: priorMessage, broadcast: true }
 	// Sticker packs arrive as 'sticker-pack', which MediaType includes per
 	// upstream 7.2.4, so the callback discriminates it without a cast.
-	const stickerUpload: NonNullable<HostMessageGenerationOptions['upload']> = async (media, opts) => {
-		const mediaType: string = opts.mediaType === 'sticker-pack' ? 'sticker-pack' : opts.mediaType
+	const stickerUpload: NonNullable<HostMessageGenerationOptions['stickerPackUpload']> = async (media, opts) => {
+		const mediaType: 'sticker-pack' = opts.mediaType
 		void mediaType
 		return {
 			url: 'https://example.test/pack.zip',
@@ -80,7 +80,7 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 			fileLength: media.length
 		}
 	}
-	void socket.sendMessage('120@g.us', { text: 'pack' }, { upload: stickerUpload })
+	void socket.sendMessage('120@g.us', { text: 'pack' }, { stickerPackUpload: stickerUpload })
 	void socket.sendMessage('120@g.us', { text: 'reply' }, { quoted: priorMessage })
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content

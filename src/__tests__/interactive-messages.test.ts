@@ -331,7 +331,7 @@ describe('sticker packs', () => {
 				stickers: [{ data: { stream: new Uint8Array(webp) } as never }]
 			},
 			{
-				upload: async media => {
+				stickerPackUpload: async media => {
 					uploaded = media
 					return {
 						url: 'https://example.test/pack.zip',
@@ -348,14 +348,25 @@ describe('sticker packs', () => {
 		assert.ok((uploaded as Buffer).includes(webp))
 	})
 
-	it('refuses without an upload function instead of using a wrong media type', async () => {
+	it('refuses without stickerPackUpload instead of invoking a legacy upload', async () => {
+		let legacyCalls = 0
+		const legacyUpload = async () => {
+			legacyCalls++
+			return {} as never
+		}
 		await assert.rejects(
-			prepareStickerPackMessage({ name: 'Cats', publisher: 'Me', cover: png, stickers: [{ data: webp }] }, {}),
+			prepareStickerPackMessage(
+				{ name: 'Cats', publisher: 'Me', cover: png, stickers: [{ data: webp }] },
+				// The pre-separation shape: a MediaType-typed upload alone must
+				// never be invoked for a sticker pack.
+				{ upload: legacyUpload } as never
+			),
 			error =>
 				isBoom(error) &&
 				error.output.statusCode === 501 &&
-				/custom upload function \(options\.upload\)/.test(error.message)
+				/custom upload function \(options\.stickerPackUpload\)/.test(error.message)
 		)
+		assert.equal(legacyCalls, 0)
 	})
 
 	it('zips and uploads through the caller upload function', async () => {
@@ -371,7 +382,7 @@ describe('sticker packs', () => {
 				stickers: [{ data: webp, emojis: ['🐱'] }]
 			},
 			{
-				upload: async (media, opts) => {
+				stickerPackUpload: async (media, opts) => {
 					uploaded = media
 					uploadedMediaType = opts.mediaType
 					return {
