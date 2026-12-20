@@ -86,6 +86,14 @@ export const PURE_TARGET_NAMES: readonly string[] = [
 	'assertNodeErrorFree',
 	'binaryNodeToString',
 	'getBinaryNodeMessages',
+	// src/WABinary/binary-node-codec.ts — delegates to the bridge codec when
+	// the installed bridge exposes it; see the open divergence entry for the
+	// pinned bridge that does not.
+	'encodeBinaryNode',
+	'decodeBinaryNode',
+
+	// src/Utils/validate-connection.ts
+	'encodeSignedDeviceIdentity',
 
 	// src/Utils/crypto.ts — the deterministic half
 	'aesDecrypt',
