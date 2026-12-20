@@ -690,7 +690,16 @@ const DISPATCHERS: DispatcherMap = {
 		const participant = evt.isGroup ? evt.senderJid : undefined
 		if (evt.isGroup || isJidBroadcast(evt.chatJid)) {
 			if (!evt.senderJid) return
-			const receiptKey = status === WAProto.WebMessageInfo.Status.DELIVERY_ACK ? 'receiptTimestamp' : 'readTimestamp'
+			// Mirror the direct-chat selector below: played receipts carry
+			// playedTimestamp, read carries readTimestamp, and every other
+			// status (delivery, server ack) falls back to receiptTimestamp
+			// instead of being mislabeled as a read.
+			const receiptKey =
+				status === WAProto.WebMessageInfo.Status.READ
+					? 'readTimestamp'
+					: status === WAProto.WebMessageInfo.Status.PLAYED
+						? 'playedTimestamp'
+						: 'receiptTimestamp'
 			ctx.ev.emit(
 				'message-receipt.update',
 				evt.messageIds.map(id => ({
@@ -1202,6 +1211,23 @@ const DISPATCHERS: DispatcherMap = {
 			chunkOrder: evt.chunkOrder,
 			peerDataRequestSessionId: evt.peerDataRequestSessionId,
 			lidPnMappings: evt.lidPnMappings.length > 0 ? evt.lidPnMappings : undefined
+		}
+		// History contacts ride inside the snapshot payload, not as
+		// contacts.update mutations, but consumers still learn their
+		// usernames from it. Record what history just told them so a
+		// later username_set for an older value is not deduped away.
+		for (const contact of evt.contacts) {
+			if (contact.id && 'username' in contact) {
+				rememberUsername(
+					ctx,
+					jidNormalizedUser(contact.id) ?? contact.id,
+					typeof contact.username === 'string'
+						? contact.username.startsWith('@')
+							? contact.username.slice(1)
+							: contact.username
+						: null
+				)
+			}
 		}
 		ctx.ev.emit('messaging-history.set', payload)
 
