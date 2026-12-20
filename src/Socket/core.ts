@@ -1539,9 +1539,6 @@ const createWASocketFactoryInner = (
 	 * close if a connection existed. The socket cannot connect again.
 	 */
 	const destroy = (error?: Error): Promise<void> => {
-		// Later callers join the real teardown instead of resolving while
-		// store flushing, end handlers and client release are pending.
-		if (destroyPromise) return destroyPromise
 		const reason = error ?? new Boom('Socket destroyed', { statusCode: DisconnectReason.connectionClosed })
 		// Intent lands synchronously, before any join: a call arriving while
 		// end handlers run must not lose the terminal shutdown. Inside that
@@ -1555,7 +1552,14 @@ const createWASocketFactoryInner = (
 		const hadConnection =
 			status === 'connecting' || status === 'open' || status === 'closing' || status === 'reconnecting'
 		if (status !== 'destroyed') status = 'closing'
+		// The re-entry check precedes the cached promise: a handler awaiting
+		// destroy() after an await would otherwise join the very teardown
+		// that is waiting for that handler to return.
 		if (runningEndHandlers) return Promise.resolve()
+		// Later callers outside the handler window join the real teardown
+		// instead of resolving while store flushing, end handlers and
+		// client release are pending.
+		if (destroyPromise) return destroyPromise
 		destroyPromise = (async () => {
 			try {
 				await end(reason)
