@@ -5,10 +5,13 @@ name: CodSpeed diagnostic pair (#236)
 # shared fixture (the 2094fc7 benchmarks/e2e/fixture.ts, whose roundtrip
 # completion accepts either receipt timestamp) applied to every leg.
 # Legs: A=327d989 (main with #252), B=2094fc7 (#236 head), A2=327d989.
-# The CodSpeed CLI is invoked directly with --skip-upload and a
-# per-leg --profile-folder, so results stay local JSON files and no
-# CodSpeed upload/dedup is involved. The tarball hash is verified
-# against the release .sha256 before execution.
+# Each leg renames its bench to a diagnostic-prefixed name
+# (diag236-a / diag236-b / diag236-a2 warmed sender-key...) without
+# changing the load, so the three uploads to the same branch/run do
+# not collide on benchmark identity (the previous same-name uploads
+# deduped into one run flagged 'same benchmark ran multiple times').
+# Uploads use the official action tokenless public-repo path, as in
+# codspeed.yml; values are read back per leg by run/benchmark name.
 
 on:
   push:
@@ -52,33 +55,23 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install verified CodSpeed CLI 5.8.0
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/codspeed-bin"
-          cd "$RUNNER_TEMP/codspeed-bin"
-          base=https://github.com/CodSpeedHQ/codspeed/releases/download/v5.8.0
-          curl -fsSL -o codspeed-runner-x86_64-unknown-linux-musl.tar.gz "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSL -o codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256 "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256"
-          sha256sum -c codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256
-          tar xzf codspeed-runner-x86_64-unknown-linux-musl.tar.gz
-          ./codspeed-runner-x86_64-unknown-linux-musl/codspeed --version
-          lscpu | sed -n '1,15p'
-          grep -m1 'model name' /proc/cpuinfo || true
-
       - name: Leg A setup (327d989 + common fixture)
         run: |
           set -euo pipefail
           git checkout -f 327d989bbd1f84b6694d223b546c3873a7ce2ee9
           git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
+          sed -i "s/warmed sender-key send through delivery/diag236-a warmed sender-key send through delivery/" benchmarks/e2e/group.bench.ts
           npm ci --ignore-scripts
           node scripts/ci/wait-for-mock.mjs
           echo "LEG A sha=$(git rev-parse HEAD)"
 
       - name: Measure leg A
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/codspeed-bin/codspeed-runner-x86_64-unknown-linux-musl/codspeed" run -m memory --skip-upload --profile-folder diag-results/A -- env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        with:
+          mode: memory
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+          disable-memory-capture-stack: 'false'
+          disable-memory-track-physical: 'false' 
           find diag-results/A -type f | sort
 
       - name: Leg B setup (2094fc7 + common fixture)
@@ -86,14 +79,18 @@ jobs:
           set -euo pipefail
           git checkout -f 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3
           git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
+          sed -i "s/warmed sender-key send through delivery/diag236-b warmed sender-key send through delivery/" benchmarks/e2e/group.bench.ts
           npm ci --ignore-scripts
           node scripts/ci/wait-for-mock.mjs
           echo "LEG B sha=$(git rev-parse HEAD)"
 
       - name: Measure leg B
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/codspeed-bin/codspeed-runner-x86_64-unknown-linux-musl/codspeed" run -m memory --skip-upload --profile-folder diag-results/B -- env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        with:
+          mode: memory
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+          disable-memory-capture-stack: 'false'
+          disable-memory-track-physical: 'false' 
           find diag-results/B -type f | sort
 
       - name: Leg A2 setup (327d989 + common fixture)
@@ -101,14 +98,18 @@ jobs:
           set -euo pipefail
           git checkout -f 327d989bbd1f84b6694d223b546c3873a7ce2ee9
           git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
+          sed -i "s/warmed sender-key send through delivery/diag236-a2 warmed sender-key send through delivery/" benchmarks/e2e/group.bench.ts
           npm ci --ignore-scripts
           node scripts/ci/wait-for-mock.mjs
           echo "LEG A2 sha=$(git rev-parse HEAD)"
 
       - name: Measure leg A2
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/codspeed-bin/codspeed-runner-x86_64-unknown-linux-musl/codspeed" run -m memory --skip-upload --profile-folder diag-results/A2 -- env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        with:
+          mode: memory
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+          disable-memory-capture-stack: 'false'
+          disable-memory-track-physical: 'false' 
           find diag-results/A2 -type f | sort
 
       - name: Upload diagnostic results
