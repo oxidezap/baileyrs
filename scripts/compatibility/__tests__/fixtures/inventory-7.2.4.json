@@ -1477,7 +1477,7 @@
 	},
 	"limits": [
 		"export names only: function, field, and event item diffs require the declaration auditor",
-		"name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module, named re-exports resolve per selected symbol",
+		"name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module but never carry a default, a name two stars carry from different modules is left out as ambiguous, and named re-exports resolve per selected symbol",
 		"matched names are declaration-level only and carry no runtime evidence by themselves"
 	]
 }

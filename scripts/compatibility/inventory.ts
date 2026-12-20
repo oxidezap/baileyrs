@@ -101,7 +101,8 @@ const exportFormsOf = (tokens: ScanToken[]): ExportForm[] => {
 	const isName = (token: ScanToken | undefined): boolean =>
 		token?.kind === SyntaxKind.Identifier ||
 		token?.kind === SyntaxKind.StringLiteral ||
-		token?.kind === SyntaxKind.NumericLiteral
+		token?.kind === SyntaxKind.NumericLiteral ||
+		token?.kind === SyntaxKind.DefaultKeyword
 	let depth = 0
 	let atStart = true
 	for (let index = 0; index < tokens.length; index++) {
@@ -256,9 +257,45 @@ const collectExports = (
 ): Collected => {
 	const seen = new Set<string>()
 	const names: Collected = new Map()
-	const record = (name: string, file: string): void => {
+	// Each record carries the number of star hops between the entry and the
+	// module whose explicit form introduced it. A shallower record shadows
+	// deeper ones (an explicit export beats what the same module's stars
+	// carry); two records at the same depth from different origins make
+	// the binding ambiguous, and ambiguous names are not counted.
+	const depths = new Map<string, number>()
+	const ambiguous = new Map<string, number>()
+	const record = (name: string, file: string, depth: number): void => {
+		if (name === 'default' && depth > 0) return
 		const origin = relative(rootDir, file).replaceAll('\\', '/')
-		if (!names.has(name)) names.set(name, origin)
+		const ambiguousDepth = ambiguous.get(name)
+		if (ambiguousDepth !== undefined) {
+			if (depth < ambiguousDepth) {
+				ambiguous.delete(name)
+				names.set(name, origin)
+				depths.set(name, depth)
+			}
+			return
+		}
+		const existing = names.get(name)
+		if (existing === undefined) {
+			names.set(name, origin)
+			depths.set(name, depth)
+			return
+		}
+		const existingDepth = depths.get(name)!
+		if (existing === origin) {
+			if (depth < existingDepth) depths.set(name, depth)
+			return
+		}
+		if (depth < existingDepth) {
+			names.set(name, origin)
+			depths.set(name, depth)
+			return
+		}
+		if (depth > existingDepth) return
+		names.delete(name)
+		depths.delete(name)
+		ambiguous.set(name, depth)
 	}
 	const tokenCache = new Map<string, ScanToken[]>()
 	const tokensOf = (file: string): ScanToken[] => {
@@ -287,6 +324,8 @@ const collectExports = (
 				if (form.exported === name) return absolute
 				continue
 			}
+			// A star re-export never carries a default binding.
+			if (name === 'default') continue
 			const target = resolveModule(dirname(absolute), form.specifier)
 			if (target) {
 				const defining = definingModuleOf(target, name, chain)
@@ -295,29 +334,33 @@ const collectExports = (
 		}
 		return null
 	}
-	const visit = (file: string): void => {
+	const visit = (file: string, starDepth: number): void => {
 		const absolute = resolve(file)
 		if (seen.has(absolute) || !existsSync(absolute)) return
 		seen.add(absolute)
-		for (const form of exportFormsOf(tokensOf(absolute))) {
-			if (form.kind === 'star') {
-				const target = resolveModule(dirname(absolute), form.specifier)
-				if (target) visit(target)
-				continue
-			}
+		const forms = exportFormsOf(tokensOf(absolute))
+		// Explicit forms first, so they keep precedence over a name a star
+		// in the same module also carries, regardless of source order.
+		for (const form of forms) {
+			if (form.kind === 'star') continue
 			if (form.kind === 'namespace') {
 				// A namespace re-export is one name; its target module is not expanded.
-				record(form.exported, absolute)
+				record(form.exported, absolute, starDepth)
 				continue
 			}
 			const target = form.specifier ? resolveModule(dirname(absolute), form.specifier) : null
 			// A named re-export belongs to the module that defines the symbol;
 			// when that resolution fails, the barrel stays the honest origin.
 			const defining = target ? definingModuleOf(target, form.local, new Set()) : null
-			record(form.exported, defining ?? absolute)
+			record(form.exported, defining ?? absolute, starDepth)
+		}
+		for (const form of forms) {
+			if (form.kind !== 'star') continue
+			const target = resolveModule(dirname(absolute), form.specifier)
+			if (target) visit(target, starDepth + 1)
 		}
 	}
-	visit(entryFile)
+	visit(entryFile, 0)
 	return names
 }
 
@@ -445,7 +488,7 @@ const main = (): void => {
 		},
 		limits: [
 			'export names only: function, field, and event item diffs require the declaration auditor',
-			'name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module, named re-exports resolve per selected symbol',
+			'name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module but never carry a default, a name two stars carry from different modules is left out as ambiguous, and named re-exports resolve per selected symbol',
 			'matched names are declaration-level only and carry no runtime evidence by themselves'
 		]
 	}

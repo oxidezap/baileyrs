@@ -49,6 +49,18 @@ const makeSyntheticPackage = (dir: string, version: string): string => {
 	return pkg
 }
 
+const makeSyntheticPackageFromFiles = (dir: string, files: Record<string, string>): string => {
+	const pkg = join(dir, 'package')
+	mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+	writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+	for (const [name, content] of Object.entries(files)) {
+		writeFileSync(join(pkg, 'lib/Types', name), content)
+	}
+	writeFileSync(join(pkg, 'lib/index.d.ts'), "export * from './Types/index.js'\n")
+	writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
+	return pkg
+}
+
 describe('static export inventory', () => {
 	it('resolves the declaration sibling ahead of the runtime sibling', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-decl-'))
@@ -324,5 +336,113 @@ describe('static export inventory', () => {
 
 		assert.match(stderr, /package\.json/)
 		assert.equal(readFileSync(fixturePath, 'utf8'), before)
+	})
+
+	it('does not re-export a default through a simple star', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-star-default-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': "export type BaileysEventMap = { 'test.event': { count: number } }\nexport * from './leaf.js'\n",
+				'leaf.d.ts':
+					'export declare const realThing: number\ndeclare function makeThing(): void\nexport default makeThing\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+			const extra = output.classification.localOnlyExports.items.map(item => item.name)
+
+			// Star expansion carries named exports only. The local explicit
+			// default has no upstream counterpart, so it lands in local-only.
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.includes('realThing'), true)
+			assert.equal(extra.includes('default'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not re-export a default through a transitive star', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-star-transitive-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': "export type BaileysEventMap = { 'test.event': { count: number } }\nexport * from './mid.js'\n",
+				'mid.d.ts': "export * from './leaf.js'\n",
+				'leaf.d.ts':
+					'export declare const realThing: number\ndeclare function makeThing(): void\nexport default makeThing\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+			const extra = output.classification.localOnlyExports.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.includes('realThing'), true)
+			assert.equal(extra.includes('default'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('collects an explicit default alias with its defining origin', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-default-alias-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts':
+					"export type BaileysEventMap = { 'test.event': { count: number } }\nexport { default as leafDefault } from './leaf.js'\n",
+				'leaf.d.ts': 'declare function makeThing(): void\nexport default makeThing\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.get('leafDefault'), 'Types/leaf.d.ts')
+			assert.equal(missing.has('default'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('keeps an explicit export ahead of an earlier star with the same name', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-explicit-precedence-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export * from './leaf.js'",
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					'export declare const sharedThing: number'
+				].join('\n'),
+				'leaf.d.ts': 'export declare const sharedThing: string\nexport declare const leafOnly: number\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 3)
+			assert.equal(missing.get('sharedThing'), 'Types/index.d.ts')
+			assert.equal(missing.has('leafOnly'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not count a name brought in by two conflicting stars', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-star-conflict-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './left.js'",
+					"export * from './right.js'"
+				].join('\n'),
+				'left.d.ts': 'export declare const clashingThing: string\n',
+				'right.d.ts': 'export declare const clashingThing: number\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// An ambiguous star binding is not certain parity, so the name
+			// stays out of the collected set instead of keeping the first origin.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('clashingThing'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
 	})
 })
