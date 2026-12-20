@@ -1339,11 +1339,14 @@ export const KNOWN_DIVERGENCES: readonly KnownDivergence[] = [
 		target: /^pure:(encodeBinaryNode|decodeBinaryNode)$/u,
 		status: 'open',
 		// Narrower than the target: only the explicit refusal while the pinned
-		// bridge host exposes no codec. A codec that encodes differently, or
-		// decodes a well-formed frame differently, does not match and fails.
+		// bridge host exposes no codec. The harness retains a Boom status in
+		// the normalized throw, so the match requires the exact name, status
+		// and message — the same status 500, or the same words under a
+		// different refusal, does not match and fails. A codec that encodes
+		// differently, or decodes a well-formed frame differently, also fails.
 		when: divergence =>
-			isThrow(divergence.local) &&
-			divergence.local.includes('binary node codec is not available yet') &&
+			divergence.local ===
+				'<throw Error (status 501): binary node codec is not available yet: the installed bridge does not expose it>' &&
 			!isThrow(divergence.upstream),
 		reason:
 			'The pinned bridge (0.28.3) host surface has no binary-node codec, so the local encode/decode exports refuse explicitly with 501 where upstream encodes a well-formed generated node and decodes the frame its own encoder produced. The codec lands with the bridge codec release and the pin bump that follows; at that point this entry matches nothing, goes stale, and must be deleted rather than inherited. Until then the refusal is the honest behaviour — silently producing bytes through a second JS codec would be a competing implementation, and the unit suite already covers the round-trip conditionally on codec presence.',

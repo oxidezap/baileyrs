@@ -19,14 +19,36 @@
 
 export type Outcome =
 	| { readonly kind: 'return'; readonly value: unknown }
-	| { readonly kind: 'throw'; readonly name: string; readonly message: string }
+	| { readonly kind: 'throw'; readonly name: string; readonly message: string; readonly statusCode?: number }
+
+const throwOutcome = (error: unknown): Outcome => {
+	const failure = error as Error
+	const statusCode = (error as { output?: { statusCode?: unknown } } | null)?.output?.statusCode
+	return {
+		kind: 'throw',
+		name: failure?.name ?? 'Error',
+		message: String(failure?.message ?? error),
+		// Boom-style errors carry their HTTP status beside the message. It is
+		// retained (only when present) so a divergence claim can require an
+		// exact refusal instead of matching on wording alone. Comparison of
+		// two throws still ignores it, as before.
+		...(typeof statusCode === 'number' && Number.isInteger(statusCode) ? { statusCode } : {})
+	}
+}
 
 export const runOutcome = (call: () => unknown): Outcome => {
 	try {
 		return { kind: 'return', value: call() }
 	} catch (error) {
-		const failure = error as Error
-		return { kind: 'throw', name: failure?.name ?? 'Error', message: String(failure?.message ?? error) }
+		return throwOutcome(error)
+	}
+}
+
+export const runOutcomeAsync = async (call: () => unknown): Promise<Outcome> => {
+	try {
+		return { kind: 'return', value: await call() }
+	} catch (error) {
+		return throwOutcome(error)
 	}
 }
 
@@ -363,7 +385,9 @@ export const compareOutcomes = (local: Outcome, upstream: Outcome, options?: Nor
 
 /** Renders an outcome for a failure report. */
 export const showOutcome = (outcome: Outcome): unknown =>
-	outcome.kind === 'throw' ? `<throw ${outcome.name}: ${outcome.message.slice(0, 160)}>` : outcome.value
+	outcome.kind === 'throw'
+		? `<throw ${outcome.name}${outcome.statusCode !== undefined ? ` (status ${outcome.statusCode})` : ''}: ${outcome.message.slice(0, 160)}>`
+		: outcome.value
 
 /**
  * True when `local` is `upstream` with some keys missing, and nothing changed.

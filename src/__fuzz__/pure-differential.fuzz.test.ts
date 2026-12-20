@@ -17,7 +17,7 @@
 import { createCipheriv, createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
 import type { BinaryNode } from '../Types/index.ts'
-import { compareOutcomes, showOutcome, type Outcome } from './harness/compare.ts'
+import { compareOutcomes, runOutcomeAsync, showOutcome } from './harness/compare.ts'
 import type { Divergence } from './harness/divergence.ts'
 import { fuzz } from './harness/runner.ts'
 import type { Random } from './harness/random.ts'
@@ -51,16 +51,6 @@ const CONTENT_TAGS = ['error', 'item', 'enc', 'skmsg', 'missing'] as const
 
 const upstream = (await import('baileys')) as unknown as Record<string, unknown>
 const local = (await import('../index.ts')) as unknown as Record<string, unknown>
-
-/** Awaits a helper that may return a promise, capturing either settlement as an outcome. */
-const runSettled = async (call: () => unknown): Promise<Outcome> => {
-	try {
-		return { kind: 'return', value: await call() }
-	} catch (error) {
-		const failure = error as Error
-		return { kind: 'throw', name: failure?.name ?? 'Error', message: String(failure?.message ?? error) }
-	}
-}
 
 type Args = readonly unknown[]
 
@@ -1498,8 +1488,8 @@ describe('pure helper differential — baileyrs vs baileys', () => {
 					const localArgs = clone(args) as unknown[]
 					const upstreamArgs = clone(args) as unknown[]
 
-					const localOutcome = await runSettled(() => localFunction(...localArgs))
-					const upstreamOutcome = await runSettled(() => upstreamFunction(...upstreamArgs))
+					const localOutcome = await runOutcomeAsync(() => localFunction(...localArgs))
+					const upstreamOutcome = await runOutcomeAsync(() => upstreamFunction(...upstreamArgs))
 
 					const findings: Divergence[] = []
 
