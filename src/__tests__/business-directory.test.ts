@@ -172,7 +172,7 @@ describe('business directory reads', () => {
 		let syncs = 0
 		const { methods } = setup({
 			getBusinessAgentsIfComplete: async () => ({ state: 'complete', agents: [] }),
-			getAssignedAgentIfComplete: async () => ({ state: 'complete', agent: null }),
+			getAssignedAgentIfComplete: async () => ({ state: 'complete', agent: undefined }),
 			getAssignedChatsIfComplete: async () => ({ state: 'complete', chats: [] }),
 			syncChatAssignments: async () => {
 				syncs++

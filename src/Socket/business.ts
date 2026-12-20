@@ -176,7 +176,7 @@ export type BusinessAgentsIfCompleteResult =
 	| { state: 'complete'; agents: BridgeBusinessAgentResult[] }
 	| { state: 'incomplete' }
 export type AssignedAgentIfCompleteResult =
-	| { state: 'complete'; agent: BridgeBusinessAgentResult | null }
+	| { state: 'complete'; agent: BridgeBusinessAgentResult | undefined }
 	| { state: 'incomplete' }
 export type AssignedChatsIfCompleteResult = { state: 'complete'; chats: string[] } | { state: 'incomplete' }
 
