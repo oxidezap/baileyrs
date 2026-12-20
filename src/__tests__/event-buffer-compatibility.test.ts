@@ -378,3 +378,32 @@ describe('event buffer — assignment events under buffering (7.2 semantics)', (
 		expect(order).toEqual(['groups.update', 'agent.update', 'chat-assignment.update', 'chat-assignment.update'])
 	})
 })
+
+describe('event buffer — assignment re-entrancy during flush (7.2 semantics)', () => {
+	it('does not lose assignment events re-entered while flushing', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		let reentered = false
+		ev.on('groups.update', () => {
+			order.push('groups.update')
+			if (!reentered) {
+				reentered = true
+				ev.buffer()
+				ev.emit('agent.update', { id: 'agent-2', name: 'Second', deviceId: -1, deleted: false, isMe: false, removed: false })
+			}
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			order.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'Synthetic' }])
+		ev.flush()
+		// The re-entered agent-2 was held in the reset-after-snapshot array,
+		// so the held batch still delivers first and agent-2 survives.
+		expect(order).toEqual(['groups.update', 'agent:agent-1'])
+		ev.flush()
+		expect(order).toEqual(['groups.update', 'agent:agent-1', 'agent:agent-2'])
+	})
+})
