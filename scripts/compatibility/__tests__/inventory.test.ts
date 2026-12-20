@@ -225,6 +225,98 @@ describe('static export inventory', () => {
 		}
 	})
 
+	it('counts a direct default export on both sides', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-default-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(
+				join(pkg, 'lib/index.d.ts'),
+				[
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					'declare function makeThing(): void',
+					'export default makeThing'
+				].join('\n')
+			)
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+			const extra = output.classification.localOnlyExports.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.includes('default'), false)
+			assert.equal(extra.includes('default'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not fabricate exports from comments or literals', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-comments-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(join(pkg, 'lib/index.d.ts'), "export * from './Types/index.js'\n")
+			writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
+			writeFileSync(
+				join(pkg, 'lib/Types/index.d.ts'),
+				[
+					"export type BaileysEventMap = { 'test.event': { count: number }; literal: 'export const fakeLiteral = 1' }",
+					'// export type FakeComment = { secret: string }',
+					'/* export declare function fakeCommentFn(): void */',
+					'export declare function realFn(): void'
+				].join('\n')
+			)
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.includes('realFn'), true)
+			assert.equal(missing.includes('FakeComment'), false)
+			assert.equal(missing.includes('fakeCommentFn'), false)
+			assert.equal(missing.includes('fakeLiteral'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('counts a namespace re-export as one name without expanding its module', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-namespace-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(join(pkg, 'lib/index.d.ts'), "export * from './Types/index.js'\n")
+			writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
+			writeFileSync(
+				join(pkg, 'lib/Types/Map.d.ts'),
+				[
+					'export type ZedAlpha = { a: number }',
+					'export type ZedBeta = { b: number }',
+					'export declare function zedFn(): void'
+				].join('\n')
+			)
+			writeFileSync(
+				join(pkg, 'lib/Types/index.d.ts'),
+				["export type BaileysEventMap = { 'test.event': { count: number } }", "export * as ZedNs from './Map.js'"].join(
+					'\n'
+				)
+			)
+			writeFileSync(join(pkg, 'lib/Types/index.js'), 'export const runtimeOnlyThing = 1\n')
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.get('ZedNs'), 'Types/index.d.ts')
+			assert.equal(missing.has('ZedAlpha'), false)
+			assert.equal(missing.has('ZedBeta'), false)
+			assert.equal(missing.has('zedFn'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('fails on a nonexistent upstream directory before writing the fixture', () => {
 		const before = readFileSync(fixturePath, 'utf8')
 

@@ -2,9 +2,9 @@
 	"target": "baileys@7.2.4",
 	"localEntry": "src/index.ts",
 	"counts": {
-		"upstreamExports": 619,
-		"localExports": 457,
-		"missing": 220,
+		"upstreamExports": 625,
+		"localExports": 459,
+		"missing": 224,
 		"extra": 58
 	},
 	"classification": {
@@ -373,6 +373,26 @@
 				},
 				{
 					"name": "FLAG_BYTE",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "FLAG_EVENT",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "FLAG_EXTENDED",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "FLAG_FIELD",
+					"origin": "WAM/constants.d.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "FLAG_GLOBAL",
 					"origin": "WAM/constants.d.ts",
 					"owner": "baileyrs"
 				},
@@ -1457,7 +1477,7 @@
 	},
 	"limits": [
 		"export names only: function, field, and event item diffs require the declaration auditor",
-		"name collection is textual and undercounts re-export chains the auditor resolves through the compiler",
+		"name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module, named re-exports resolve per selected symbol",
 		"matched names are declaration-level only and carry no runtime evidence by themselves"
 	]
 }

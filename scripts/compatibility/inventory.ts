@@ -17,24 +17,237 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createScanner, SyntaxKind } from 'typescript/unstable/ast'
 
 /** The only upstream this inventory labels its output for. Anything else fails before collection or writing. */
 const EXPECTED_UPSTREAM_VERSION = '7.2.4'
 
-const DECLARATION =
-	/(?:export\s+(?:declare\s+)?(?:const|let|var|function|async\s+function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
-const NAMED_EXPORTS = /export\s*(?:type\s+)?\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g
-const STAR_EXPORT = /export\s*(?:\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"])/g
+type Collected = Map<string, string>
 
-const parseExportPart = (part: string): { local: string; exported: string } | undefined => {
-	const cleaned = part.trim().replace(/^type\s+/, '')
-	if (!cleaned) return undefined
-	const local = cleaned.split(' as ')[0]!.trim()
-	const exported = cleaned.includes(' as ') ? cleaned.split(' as ').pop()!.trim() : local
-	return /^[A-Za-z_$][\w$]*$/.test(exported) ? { local, exported } : undefined
+interface ScanToken {
+	kind: SyntaxKind
+	text: string
+	lineBreakBefore: boolean
 }
 
-type Collected = Map<string, string>
+/**
+ * Tokenize a declaration file with the TypeScript scanner (already a dev
+ * dependency). Comments are skipped and literals come back as single
+ * tokens, so export-shaped text inside them can never fabricate a name.
+ */
+const tokenize = (file: string): ScanToken[] => {
+	const scanner = createScanner(true, undefined, readFileSync(file, 'utf8'))
+	const tokens: ScanToken[] = []
+	// A `}` that closes a template substitution must be followed by a
+	// re-scan: the scanner otherwise reads the rest of the literal as code
+	// and the closing backtick as a new template opener, swallowing every
+	// declaration up to the next backtick.
+	const frames: Array<'brace' | 'template'> = []
+	// The scanner reads `/` as division; in expression position a regex
+	// literal must be re-scanned whole, or its slashes start comments and
+	// swallow closing punctuation (and every export after it).
+	let regexAllowed = true
+	const endsExpression = (kind: SyntaxKind): boolean =>
+		kind === SyntaxKind.Identifier ||
+		kind === SyntaxKind.NumericLiteral ||
+		kind === SyntaxKind.BigIntLiteral ||
+		kind === SyntaxKind.StringLiteral ||
+		kind === SyntaxKind.NoSubstitutionTemplateLiteral ||
+		kind === SyntaxKind.TemplateTail ||
+		kind === SyntaxKind.RegularExpressionLiteral ||
+		kind === SyntaxKind.CloseParenToken ||
+		kind === SyntaxKind.CloseBracketToken ||
+		kind === SyntaxKind.CloseBraceToken ||
+		kind === SyntaxKind.PlusPlusToken ||
+		kind === SyntaxKind.MinusMinusToken ||
+		kind === SyntaxKind.ThisKeyword ||
+		kind === SyntaxKind.SuperKeyword ||
+		kind === SyntaxKind.TrueKeyword ||
+		kind === SyntaxKind.FalseKeyword ||
+		kind === SyntaxKind.NullKeyword
+	for (;;) {
+		let kind = scanner.scan()
+		if (kind === SyntaxKind.EndOfFile) break
+		if (regexAllowed && (kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken)) {
+			kind = scanner.reScanSlashToken()
+		}
+		tokens.push({ kind, text: scanner.getTokenText(), lineBreakBefore: scanner.hasPrecedingLineBreak() })
+		regexAllowed = kind === SyntaxKind.TemplateHead || kind === SyntaxKind.TemplateMiddle ? true : !endsExpression(kind)
+		if (kind === SyntaxKind.OpenBraceToken) frames.push('brace')
+		else if (kind === SyntaxKind.TemplateHead) frames.push('template')
+		else if (kind === SyntaxKind.CloseBraceToken && frames.at(-1) === 'template') {
+			frames.pop()
+			const segmentKind = scanner.reScanTemplateToken(false)
+			tokens.push({
+				kind: segmentKind,
+				text: scanner.getTokenText(),
+				lineBreakBefore: scanner.hasPrecedingLineBreak()
+			})
+			regexAllowed = !endsExpression(segmentKind)
+			if (segmentKind === SyntaxKind.TemplateMiddle) frames.push('template')
+		} else if (kind === SyntaxKind.CloseBraceToken) frames.pop()
+	}
+	return tokens
+}
+
+type ExportForm =
+	| { kind: 'named'; exported: string; local: string; specifier?: string }
+	| { kind: 'star'; specifier: string }
+	| { kind: 'namespace'; exported: string }
+
+/** Parsed top-level export statements, in source order. */
+const exportFormsOf = (tokens: ScanToken[]): ExportForm[] => {
+	const forms: ExportForm[] = []
+	const isName = (token: ScanToken | undefined): boolean =>
+		token?.kind === SyntaxKind.Identifier ||
+		token?.kind === SyntaxKind.StringLiteral ||
+		token?.kind === SyntaxKind.NumericLiteral
+	let depth = 0
+	let atStart = true
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!
+		if (
+			token.kind === SyntaxKind.OpenBraceToken ||
+			token.kind === SyntaxKind.TemplateHead ||
+			token.kind === SyntaxKind.TemplateMiddle
+		)
+			depth++
+		if (token.kind === SyntaxKind.CloseBraceToken) {
+			depth--
+			atStart = depth === 0
+			continue
+		}
+		if (depth === 0 && token.kind === SyntaxKind.SemicolonToken) atStart = true
+		if (depth !== 0 || token.kind !== SyntaxKind.ExportKeyword || !(atStart || token.lineBreakBefore)) {
+			if (token.kind !== SyntaxKind.SemicolonToken) atStart = false
+			continue
+		}
+		// Parse one export statement starting at `index`; returns the last consumed token index.
+		const parseExport = (): number => {
+			let cursor = index + 1
+			const peek = (): ScanToken | undefined => tokens[cursor]
+			if (peek()?.kind === SyntaxKind.DefaultKeyword || peek()?.kind === SyntaxKind.EqualsToken) {
+				forms.push({ kind: 'named', exported: 'default', local: 'default' })
+				return cursor
+			}
+			if (peek()?.kind === SyntaxKind.AsteriskToken) {
+				cursor++
+				if (peek()?.kind === SyntaxKind.AsKeyword) {
+					const name = tokens[cursor + 1]
+					if (name && isName(name)) forms.push({ kind: 'namespace', exported: name.text })
+					return cursor + 1
+				}
+				if (peek()?.kind === SyntaxKind.FromKeyword) {
+					const specifier = tokens[cursor + 1]
+					if (specifier) forms.push({ kind: 'star', specifier: specifier.text.slice(1, -1) })
+					return cursor + 1
+				}
+				return cursor
+			}
+			if (peek()?.kind === SyntaxKind.TypeKeyword && tokens[cursor + 1]?.kind === SyntaxKind.OpenBraceToken) {
+				cursor++
+			}
+			if (peek()?.kind === SyntaxKind.OpenBraceToken) {
+				cursor++
+				const entries: Array<{ local: string; exported: string }> = []
+				while (cursor < tokens.length && tokens[cursor]!.kind !== SyntaxKind.CloseBraceToken) {
+					const current = tokens[cursor]!
+					if (current.kind === SyntaxKind.CommaToken) {
+						cursor++
+						continue
+					}
+					if (current.kind === SyntaxKind.TypeKeyword) {
+						cursor++
+						continue
+					}
+					if (!isName(current)) break
+					const local = current.text
+					cursor++
+					let exported = local
+					if (tokens[cursor]?.kind === SyntaxKind.AsKeyword) {
+						const alias = tokens[cursor + 1]
+						if (alias && isName(alias)) {
+							exported = alias.text
+							cursor += 2
+						} else {
+							cursor++
+						}
+					}
+					entries.push({ local, exported })
+				}
+				const closeIndex = cursor
+				cursor++
+				let specifier: string | undefined
+				if (tokens[cursor]?.kind === SyntaxKind.FromKeyword) {
+					specifier = tokens[cursor + 1]?.text.slice(1, -1)
+					cursor++
+				}
+				for (const entry of entries) forms.push({ kind: 'named', ...entry, specifier })
+				return specifier !== undefined ? cursor : closeIndex
+			}
+			// Declaration export: consume modifiers, then the declaration head.
+			while (
+				peek()?.kind === SyntaxKind.DeclareKeyword ||
+				peek()?.kind === SyntaxKind.AbstractKeyword ||
+				peek()?.kind === SyntaxKind.AsyncKeyword
+			) {
+				cursor++
+			}
+			const head = peek()
+			if (!head) return cursor
+			if (
+				head.kind === SyntaxKind.ConstKeyword ||
+				head.kind === SyntaxKind.LetKeyword ||
+				head.kind === SyntaxKind.VarKeyword
+			) {
+				cursor++
+				let nested = 0
+				let expectName = true
+				while (cursor < tokens.length) {
+					const current = tokens[cursor]!
+					if (nested === 0 && expectName && isName(current)) {
+						forms.push({ kind: 'named', exported: current.text, local: current.text })
+						expectName = false
+						cursor++
+						continue
+					}
+					if (
+						current.kind === SyntaxKind.OpenBraceToken ||
+						current.kind === SyntaxKind.OpenParenToken ||
+						current.kind === SyntaxKind.OpenBracketToken ||
+						current.kind === SyntaxKind.TemplateHead ||
+						current.kind === SyntaxKind.TemplateMiddle
+					) {
+						nested++
+					} else if (
+						current.kind === SyntaxKind.CloseBraceToken ||
+						current.kind === SyntaxKind.CloseParenToken ||
+						current.kind === SyntaxKind.CloseBracketToken
+					) {
+						nested--
+					} else if (nested === 0 && current.kind === SyntaxKind.CommaToken) {
+						expectName = true
+					} else if (nested === 0 && current.kind === SyntaxKind.SemicolonToken) {
+						break
+					} else if (nested === 0 && current.kind === SyntaxKind.ExportKeyword && current.lineBreakBefore) {
+						cursor--
+						break
+					}
+					cursor++
+				}
+				return cursor
+			}
+			if (isName(tokens[cursor + 1]) && tokens[cursor + 1]!.kind === SyntaxKind.Identifier) {
+				forms.push({ kind: 'named', exported: tokens[cursor + 1]!.text, local: tokens[cursor + 1]!.text })
+				return cursor + 1
+			}
+			return cursor
+		}
+		index = parseExport()
+		atStart = tokens[index]?.kind === SyntaxKind.SemicolonToken
+	}
+	return forms
+}
 
 const collectExports = (
 	entryFile: string,
@@ -47,6 +260,14 @@ const collectExports = (
 		const origin = relative(rootDir, file).replaceAll('\\', '/')
 		if (!names.has(name)) names.set(name, origin)
 	}
+	const tokenCache = new Map<string, ScanToken[]>()
+	const tokensOf = (file: string): ScanToken[] => {
+		const cached = tokenCache.get(file)
+		if (cached) return cached
+		const tokens = tokenize(file)
+		tokenCache.set(file, tokens)
+		return tokens
+	}
 	// The file that ultimately defines `name` as exported by `file`, following
 	// only the re-export chain that carries that one name. Star re-exports are
 	// followed for the name alone; visiting the target module would also
@@ -55,28 +276,18 @@ const collectExports = (
 		const absolute = resolve(file)
 		if (chain.has(absolute) || !existsSync(absolute)) return null
 		chain.add(absolute)
-		const text = readFileSync(absolute, 'utf8')
-		// Fresh regexes per call: nested matching on the shared module-level
-		// patterns would corrupt the outer visit's iterators.
-		const declaration =
-			/(?:export\s+(?:declare\s+)?(?:const|let|var|function|async\s+function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
-		const namedExports = /export\s*(?:type\s+)?\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g
-		const starExport = /export\s*(?:\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"])/g
-		for (const match of text.matchAll(declaration)) {
-			if (match[1] === name) return absolute
-		}
-		for (const match of text.matchAll(namedExports)) {
-			for (const part of match[1]!.split(',')) {
-				const parsed = parseExportPart(part)
-				if (!parsed || parsed.exported !== name) continue
-				if (!match[2]) return absolute
-				const target = resolveModule(dirname(absolute), match[2])
-				return target ? definingModuleOf(target, parsed.local, chain) : null
+		for (const form of exportFormsOf(tokensOf(absolute))) {
+			if (form.kind === 'named') {
+				if (form.exported !== name) continue
+				if (!form.specifier) return absolute
+				const target = resolveModule(dirname(absolute), form.specifier)
+				return target ? definingModuleOf(target, form.local, chain) : null
 			}
-		}
-		for (const match of text.matchAll(starExport)) {
-			if (match[1]) continue
-			const target = resolveModule(dirname(absolute), match[2]!)
+			if (form.kind === 'namespace') {
+				if (form.exported === name) return absolute
+				continue
+			}
+			const target = resolveModule(dirname(absolute), form.specifier)
 			if (target) {
 				const defining = definingModuleOf(target, name, chain)
 				if (defining) return defining
@@ -88,23 +299,22 @@ const collectExports = (
 		const absolute = resolve(file)
 		if (seen.has(absolute) || !existsSync(absolute)) return
 		seen.add(absolute)
-		const text = readFileSync(absolute, 'utf8')
-		for (const match of text.matchAll(DECLARATION)) record(match[1]!, absolute)
-		for (const match of text.matchAll(NAMED_EXPORTS)) {
-			const target = match[2] ? resolveModule(dirname(absolute), match[2]) : null
-			for (const part of match[1]!.split(',')) {
-				const parsed = parseExportPart(part)
-				if (!parsed) continue
-				// A named re-export belongs to the module that defines the symbol;
-				// when that resolution fails, the barrel stays the honest origin.
-				const defining = target ? definingModuleOf(target, parsed.local, new Set()) : null
-				record(parsed.exported, defining ?? absolute)
+		for (const form of exportFormsOf(tokensOf(absolute))) {
+			if (form.kind === 'star') {
+				const target = resolveModule(dirname(absolute), form.specifier)
+				if (target) visit(target)
+				continue
 			}
-		}
-		for (const match of text.matchAll(STAR_EXPORT)) {
-			if (match[1]) record(match[1], absolute)
-			const target = resolveModule(dirname(absolute), match[2]!)
-			if (target) visit(target)
+			if (form.kind === 'namespace') {
+				// A namespace re-export is one name; its target module is not expanded.
+				record(form.exported, absolute)
+				continue
+			}
+			const target = form.specifier ? resolveModule(dirname(absolute), form.specifier) : null
+			// A named re-export belongs to the module that defines the symbol;
+			// when that resolution fails, the barrel stays the honest origin.
+			const defining = target ? definingModuleOf(target, form.local, new Set()) : null
+			record(form.exported, defining ?? absolute)
 		}
 	}
 	visit(entryFile)
@@ -235,7 +445,7 @@ const main = (): void => {
 		},
 		limits: [
 			'export names only: function, field, and event item diffs require the declaration auditor',
-			'name collection is textual and undercounts re-export chains the auditor resolves through the compiler',
+			'name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module, named re-exports resolve per selected symbol',
 			'matched names are declaration-level only and carry no runtime evidence by themselves'
 		]
 	}
