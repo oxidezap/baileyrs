@@ -148,6 +148,7 @@ export type HostSocketOperationName =
 	| 'starMessage'
 	| 'subscribeNewsletterUpdates'
 	| 'unassignChat'
+	| 'unscheduleMessage'
 	| 'updateBlockStatus'
 	| 'updateBussinesProfile'
 	| 'updateCallPrivacy'
