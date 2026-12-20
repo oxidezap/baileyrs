@@ -58,20 +58,7 @@ const acceptsLegacyMainUpload = (): void => {
 			fileLength: 0
 		}
 	}
-	const stickerUpload: NonNullable<MediaGenerationOptions['stickerPackUpload']> = async (_media, opts) => {
-		const mediaType: 'sticker-pack' = opts.mediaType
-		void mediaType
-		return {
-			url: 'https://example.test/pack.zip',
-			directPath: '/pack.zip',
-			mediaKey: new Uint8Array(32),
-			fileEncSha256: new Uint8Array(32),
-			fileSha256: new Uint8Array(32),
-			fileLength: 0
-		}
-	}
 	void legacyUpload
-	void stickerUpload
 }
 
 const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WAMessage): void => {
@@ -79,10 +66,10 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	void sentMessage.then(message => void message.key.id)
 	const content: HostAnyMessageContent = { text: 'hello' }
 	const options: HostMessageGenerationOptions = { messageId: 'MSG1', quoted: priorMessage, broadcast: true }
-	// Sticker packs route only through stickerPackUpload and arrive as
-	// 'sticker-pack', which the callback type must admit without a cast.
-	const stickerUpload: NonNullable<HostMessageGenerationOptions['stickerPackUpload']> = async (media, opts) => {
-		const mediaType: 'sticker-pack' = opts.mediaType
+	// Sticker packs arrive as 'sticker-pack', which MediaType includes per
+	// upstream 7.2.4, so the callback discriminates it without a cast.
+	const stickerUpload: NonNullable<HostMessageGenerationOptions['upload']> = async (media, opts) => {
+		const mediaType: string = opts.mediaType === 'sticker-pack' ? 'sticker-pack' : opts.mediaType
 		void mediaType
 		return {
 			url: 'https://example.test/pack.zip',
@@ -93,7 +80,7 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 			fileLength: media.length
 		}
 	}
-	void socket.sendMessage('120@g.us', { text: 'pack' }, { stickerPackUpload: stickerUpload })
+	void socket.sendMessage('120@g.us', { text: 'pack' }, { upload: stickerUpload })
 	void socket.sendMessage('120@g.us', { text: 'reply' }, { quoted: priorMessage })
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content

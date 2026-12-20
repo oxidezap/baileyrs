@@ -523,16 +523,13 @@ export type MediaGenerationOptions = {
 	 * Prefer `processMedia` for new code — `upload` is a thin compat shim that
 	 * exists to keep `prepareWAMessageMedia(message, { upload: sock.waUploadToServer })`
 	 * working when migrating bots from upstream Baileys.
+	 *
+	 * Sticker packs arrive here with mediaType 'sticker-pack' (in MediaType
+	 * per the upstream 7.2.4 mapping). They still require this custom upload
+	 * because the bridge codec cannot upload that type yet; without one,
+	 * sticker preparation refuses explicitly instead of misrouting.
 	 */
 	upload?: (media: Buffer, opts: { mediaType: MediaType }) => Promise<UploadMediaResult>
-	/**
-	 * Upload route for sticker packs only. They have no bridge-codec media
-	 * type, so they never flow through `upload` above: keeping that field
-	 * MediaType-only preserves the legacy `waUploadToServer` assignability
-	 * under strictFunctionTypes. When absent, a legacy `upload` is adapted
-	 * internally; prefer this field for new code.
-	 */
-	stickerPackUpload?: (media: Buffer, opts: { mediaType: 'sticker-pack' }) => Promise<UploadMediaResult>
 }
 
 export type WAMediaUploadFunction = (

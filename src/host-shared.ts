@@ -45,6 +45,8 @@ export type MediaType =
 	| 'payment-bg-image'
 	| 'ptv'
 	| 'biz-cover-photo'
+	| 'sticker-pack'
+	| 'thumbnail-sticker-pack'
 
 export type MediaDecryptionKeyInfo = { iv: Uint8Array; cipherKey: Uint8Array; macKey?: Uint8Array }
 export type MediaRetryUpdate = {

@@ -351,7 +351,10 @@ describe('sticker packs', () => {
 	it('refuses without an upload function instead of using a wrong media type', async () => {
 		await assert.rejects(
 			prepareStickerPackMessage({ name: 'Cats', publisher: 'Me', cover: png, stickers: [{ data: webp }] }, {}),
-			error => isBoom(error) && error.output.statusCode === 501
+			error =>
+				isBoom(error) &&
+				error.output.statusCode === 501 &&
+				/custom upload function \(options\.upload\)/.test(error.message)
 		)
 	})
 

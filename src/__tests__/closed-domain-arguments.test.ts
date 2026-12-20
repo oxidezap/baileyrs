@@ -64,7 +64,9 @@ const MEDIA_TYPES = [
 	'product-catalog-image',
 	'payment-bg-image',
 	'ptv',
-	'biz-cover-photo'
+	'biz-cover-photo',
+	'sticker-pack',
+	'thumbnail-sticker-pack'
 ]
 
 const RECEIPT_TYPES = ['read', 'read-self', 'hist_sync', 'peer_msg', 'sender', 'inactive', 'played', undefined]
