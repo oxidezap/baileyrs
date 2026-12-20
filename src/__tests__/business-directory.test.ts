@@ -337,4 +337,83 @@ describe('business directory reads', () => {
 			return true
 		})
 	})
+
+	it('refuses with 408 when the first gated read does not conclude', async () => {
+		let syncs = 0
+		const { methods, ctx } = setup({
+			getBusinessAgentsIfComplete: () => new Promise<never>(() => {}),
+			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' as const }),
+			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' as const }),
+			syncChatAssignments: async () => {
+				syncs++
+			}
+		})
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+		const keepAlive = setInterval(() => {}, 1000)
+		try {
+			const startedAt = Date.now()
+			await assert.rejects(methods.getAgents(), error => {
+				assert.ok(isBoom(error))
+				assert.equal(error.output.statusCode, 408)
+				assert.match(error.message, /business directory read/)
+				return true
+			})
+			assert.ok(Date.now() - startedAt < 5000)
+			assert.equal(syncs, 0)
+		} finally {
+			clearInterval(keepAlive)
+		}
+	})
+
+	it('refuses with 408 when the recheck read does not conclude', async () => {
+		let reads = 0
+		let syncs = 0
+		// The first evaluation completes incomplete and the sync succeeds;
+		// only the recheck hangs.
+		const { methods, ctx } = setup({
+			getBusinessAgentsIfComplete: () => {
+				reads++
+				return reads === 1 ? Promise.resolve({ state: 'incomplete' as const }) : new Promise<never>(() => {})
+			},
+			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' as const }),
+			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' as const }),
+			syncChatAssignments: async () => {
+				syncs++
+			}
+		})
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+		const keepAlive = setInterval(() => {}, 1000)
+		try {
+			await assert.rejects(methods.getAgents(), error => {
+				assert.ok(isBoom(error))
+				assert.equal(error.output.statusCode, 408)
+				assert.match(error.message, /business directory read/)
+				return true
+			})
+			assert.equal(syncs, 1)
+			assert.equal(reads, 2)
+		} finally {
+			clearInterval(keepAlive)
+		}
+	})
+
+	it('refuses with 408 when the legacy fallback read does not conclude', async () => {
+		const { methods, ctx } = setup({
+			getBusinessAgents: () => new Promise<never>(() => {}),
+			getAssignedAgent: async () => undefined,
+			getAssignedChats: async () => []
+		})
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+		const keepAlive = setInterval(() => {}, 1000)
+		try {
+			await assert.rejects(methods.getAgents(), error => {
+				assert.ok(isBoom(error))
+				assert.equal(error.output.statusCode, 408)
+				assert.match(error.message, /business directory read/)
+				return true
+			})
+		} finally {
+			clearInterval(keepAlive)
+		}
+	})
 })
