@@ -6,7 +6,6 @@ import { sha256Sync } from '../Runtime/bytes.ts'
 import { getStream } from '../Utils/messages-media-core.ts'
 import { isJidNewsletter } from '../WABinary/jid-utils.ts'
 import type { StickerPackOptions, WAMediaUpload } from '../Types/Message.ts'
-import type { MediaType } from '../Defaults/index.ts'
 import type { proto } from '../WAProto/runtime.ts'
 import type { ILogger } from '../Utils/logger.ts'
 
@@ -253,7 +252,7 @@ export interface StickerPackPrepareOptions {
 	logger?: ILogger
 	jid?: string
 	options?: RequestInit
-	upload?: (media: Buffer, opts: { mediaType: MediaType }) => Promise<UploadMediaResult>
+	stickerPackUpload?: (media: Buffer, opts: { mediaType: 'sticker-pack' }) => Promise<UploadMediaResult>
 }
 
 /**
@@ -268,9 +267,9 @@ export const prepareStickerPackMessage = async (
 	options: StickerPackPrepareOptions
 ): Promise<proto.Message.IStickerPackMessage> => {
 	validatePack(pack, options.jid)
-	if (!options.upload) {
+	if (!options.stickerPackUpload) {
 		throw new Boom(
-			'sticker pack upload needs a custom upload function (options.upload): the bridge codec does not support the sticker-pack media type yet',
+			'sticker pack upload needs a custom upload function (options.stickerPackUpload): the bridge codec does not support the sticker-pack media type yet',
 			{ statusCode: 501 }
 		)
 	}
@@ -324,7 +323,7 @@ export const prepareStickerPackMessage = async (
 		...stickers.map((sticker, index) => ({ name: sticker.fileName, data: webps[index]! })),
 		{ name: trayIconFileName, data: trayIcon }
 	])
-	const packResult = await options.upload(zip, { mediaType: 'sticker-pack' as MediaType })
+	const packResult = await options.stickerPackUpload(zip, { mediaType: 'sticker-pack' })
 	options.logger?.debug({ stickerPackId, stickers: stickers.length }, 'uploaded sticker pack')
 	if (!packResult.directPath) {
 		throw new Boom('the sticker pack upload returned no directPath', { statusCode: 500 })

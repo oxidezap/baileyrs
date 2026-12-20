@@ -230,10 +230,25 @@ describe('upstream version matrix pins', () => {
 			BAILEYS_VERSION_PINS.map(pin => pin.version)
 		)
 		for (const entry of snapshot.versions) {
+			const pin = BAILEYS_VERSION_PINS.find(candidate => candidate.version === entry.version)!
+			assert.equal(entry.commit, pin.commit, entry.version)
+			assert.equal(entry.integrity, pin.integrity, entry.version)
+			assert.equal(entry.shasum, pin.shasum, entry.version)
 			assert.equal(entry.tarballVerified, true, entry.version)
 			assert.equal(entry.evidenceComplete, true, entry.version)
 			assert.equal(entry.truncated, false, entry.version)
+			assert.equal(entry.diagnostics, 0, entry.version)
+			assert.equal(entry.droppedItems, 0, entry.version)
+			for (const [category, value] of Object.entries(entry.categories)) {
+				assert.equal(value.matched + value.missing + value.mismatched, value.total, `${entry.version}/${category}`)
+				assert.equal(
+					value.coverage,
+					value.total === 0 ? 100 : Number(((value.matched / value.total) * 100).toFixed(2)),
+					`${entry.version}/${category}`
+				)
+			}
 		}
+		assert.equal(strictMatrixFailed(snapshot), false)
 		const rc14 = snapshot.versions[0]!
 		assert.equal(rc14.categories.events.coverage, 100)
 	})

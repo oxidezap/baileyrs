@@ -15,6 +15,8 @@ import type {
 } from '../host-types.ts'
 import type { WAMessage } from '../host-shared.ts'
 import { makeMediaCryptoRuntime } from '../host-surface.ts'
+import type { MediaType } from '../Defaults/index.ts'
+import type { MediaGenerationOptions } from '../Types/Message.ts'
 
 const bridgeSurface: HostBridgeRuntime = hostBridge
 const longSurface: HostLongConstructor = Long
@@ -52,12 +54,45 @@ const acceptsManagedLifecycleHostConfig = (auth: HostAuthenticationState): HostS
 		return false
 	}
 })
+// The legacy main-entrypoint upload stays MediaType-only, so a callback
+// written against MediaType (the waUploadToServer pattern) still assigns
+// under strictFunctionTypes. Sticker packs use stickerPackUpload instead.
+const acceptsLegacyMainUpload = (): void => {
+	const legacyUpload: NonNullable<MediaGenerationOptions['upload']> = async (_media, opts) => {
+		const mediaType: MediaType = opts.mediaType
+		void mediaType
+		return {
+			url: 'https://example.test/media',
+			directPath: '/media',
+			mediaKey: new Uint8Array(32),
+			fileEncSha256: new Uint8Array(32),
+			fileSha256: new Uint8Array(32),
+			fileLength: 0
+		}
+	}
+	void legacyUpload
+}
 
 const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WAMessage): void => {
 	const sentMessage: Promise<WAMessage> = socket.sendMessage('120@g.us', { text: 'hello' })
 	void sentMessage.then(message => void message.key.id)
 	const content: HostAnyMessageContent = { text: 'hello' }
 	const options: HostMessageGenerationOptions = { messageId: 'MSG1', quoted: priorMessage, broadcast: true }
+	// Sticker packs route only through stickerPackUpload with the literal
+	// 'sticker-pack' token, so the callback receives it without a cast.
+	const stickerUpload: NonNullable<HostMessageGenerationOptions['stickerPackUpload']> = async (media, opts) => {
+		const mediaType: 'sticker-pack' = opts.mediaType
+		void mediaType
+		return {
+			url: 'https://example.test/pack.zip',
+			directPath: '/pack.zip',
+			mediaKey: new Uint8Array(32),
+			fileEncSha256: new Uint8Array(32),
+			fileSha256: new Uint8Array(32),
+			fileLength: media.length
+		}
+	}
+	void socket.sendMessage('120@g.us', { text: 'pack' }, { stickerPackUpload: stickerUpload })
 	void socket.sendMessage('120@g.us', { text: 'reply' }, { quoted: priorMessage })
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content
@@ -100,6 +135,7 @@ describe('host socket declarations', () => {
 	it('include the complete callable operation surface', () => {
 		assert.equal(typeof acceptsCompleteHostSocketSurface, 'function')
 		assert.equal(typeof acceptsManagedLifecycleHostConfig, 'function')
+		assert.equal(typeof acceptsLegacyMainUpload, 'function')
 		assert.equal(typeof acceptsCustomRuntimeCrypto, 'function')
 		assert.equal(typeof rejectsMalformedHostConfig, 'function')
 		assert.deepEqual(incompleteBridge, {})

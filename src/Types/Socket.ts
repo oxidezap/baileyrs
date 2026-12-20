@@ -51,7 +51,9 @@ export type RecentMessageCacheOptions = {
 	maxMessages?: number
 	/**
 	 * How long a message stays in the cache, in milliseconds. `0`, `Infinity`
-	 * or leaving it unset means no time limit.
+	 * or leaving it unset means no time limit. Positive finite values must
+	 * be a whole number of seconds; anything else is refused at socket
+	 * creation instead of being silently truncated downstream.
 	 */
 	ttlMs?: number
 }
