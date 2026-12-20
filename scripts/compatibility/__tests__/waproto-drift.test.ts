@@ -12,10 +12,13 @@ const upstreamProtoDeclaration = resolve(root, 'node_modules/baileys/WAProto/ind
 
 describe('WAProto drift against upstream Baileys', () => {
 	it('keeps 100% of upstream WAProto declarations without missing or mismatched members', () => {
+		// Proto declarations only. The events scope would look for a
+		// `BaileysEventMap` export these entries do not declare.
 		const report = runCompatibilityAudit({
 			localEntry: localProtoDeclaration,
 			upstreamEntry: upstreamProtoDeclaration,
-			maxDepth: 4
+			maxDepth: 4,
+			scopes: ['exports', 'functions', 'fields']
 		})
 		const unexpected = report.items.filter(item => item.status === 'missing' || item.status === 'mismatch')
 		assert.equal(report.diagnostics.length, 0, report.diagnostics.join('\n'))
@@ -51,7 +54,12 @@ describe('WAProto drift against upstream Baileys', () => {
 				loEntry,
 				'import type { proto } from "./WAProto/index.js"\nexport enum Mode { A = 0, B = 1, C = 2 }\nexport declare const takeMode: (mode: Mode) => void\nexport declare const takeAccount: (account: proto.IAccount) => void\n'
 			)
-			const report = runCompatibilityAudit({ localEntry: loEntry, upstreamEntry: upEntry, maxDepth: 4 })
+			const report = runCompatibilityAudit({
+				localEntry: loEntry,
+				upstreamEntry: upEntry,
+				maxDepth: 4,
+				scopes: ['exports', 'functions', 'fields']
+			})
 			assert.equal(report.diagnostics.length, 0, report.diagnostics.join('\n'))
 			const mismatches = new Set(report.items.filter(item => item.status === 'mismatch').map(item => item.path))
 			assert.equal(mismatches.has('takeMode'), true, [...mismatches].join(', '))

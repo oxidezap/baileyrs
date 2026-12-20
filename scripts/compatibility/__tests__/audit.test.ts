@@ -76,6 +76,52 @@ describe('compatibility auditor', () => {
 		assert.ok(parsed.items.every(item => item.status === 'missing' || item.status === 'mismatch'))
 	})
 
+	it('fails strict mode instead of dropping gaps past the item limit', () => {
+		const azUpstream = resolve(fixtures, 'az-upstream.d.ts')
+		const aLocal = resolve(fixtures, 'a-local.d.ts')
+		const azLocal = resolve(fixtures, 'az-local.d.ts')
+
+		const truncated = runCompatibilityAudit({
+			localEntry: aLocal,
+			upstreamEntry: azUpstream,
+			scopes: ['exports'],
+			maxItems: 1
+		})
+		assert.equal(truncated.truncated, true)
+		assert.ok(truncated.droppedItems >= 1)
+		assert.equal(strictAuditFailed(truncated), true)
+		assert.match(renderCompatibilityReport(truncated), /incomplete:/)
+		assert.match(renderCompatibilityReport(truncated, { format: 'markdown' }), /Max depth:/)
+
+		const uncapped = runCompatibilityAudit({ localEntry: aLocal, upstreamEntry: azUpstream, scopes: ['exports'] })
+		assert.equal(uncapped.truncated, false)
+		assert.ok(uncapped.items.some(item => item.path === 'z' && item.status === 'missing'))
+		assert.equal(strictAuditFailed(uncapped), true)
+
+		const exactFit = runCompatibilityAudit({
+			localEntry: azLocal,
+			upstreamEntry: azUpstream,
+			scopes: ['exports'],
+			maxItems: 2
+		})
+		assert.equal(exactFit.truncated, false)
+		assert.equal(exactFit.droppedItems, 0)
+		assert.equal(strictAuditFailed(exactFit), false)
+	})
+
+	it('fails strict mode when the upstream entry has no BaileysEventMap', () => {
+		const aOnly = resolve(fixtures, 'a-local.d.ts')
+		const noEventMap = runCompatibilityAudit({ localEntry: aOnly, upstreamEntry: aOnly, scopes: ['events'] })
+		assert.ok(noEventMap.items.some(item => item.path === 'BaileysEventMap' && item.status === 'missing'))
+		assert.equal(strictAuditFailed(noEventMap), true)
+		assert.ok(noEventMap.summary.categories.events.total >= 1)
+
+		const compatible = runCompatibilityAudit({ localEntry: upstreamEntry, upstreamEntry, scopes: ['events'] })
+		assert.equal(strictAuditFailed(compatible), false)
+		assert.ok(compatible.summary.categories.events.matched > 0)
+		assert.match(renderCompatibilityReport(compatible), /max depth:/)
+	})
+
 	it('returns strict CLI status for fixture gaps', () => {
 		const stdout = mock.method(process.stdout, 'write', () => true)
 		const stderr = mock.method(process.stderr, 'write', () => true)
