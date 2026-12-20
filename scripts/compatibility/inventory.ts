@@ -31,8 +31,6 @@ interface Binding {
 	origin: string
 }
 
-type ResolvedModule = Map<string, Binding>
-
 const COMPILER_OPTIONS: ts.CompilerOptions = {
 	target: ts.ScriptTarget.ESNext,
 	module: ts.ModuleKind.NodeNext,
@@ -53,12 +51,22 @@ const isWithin = (root: string, file: string): boolean => {
 }
 
 /**
- * Export names and resolved origins for one entry module. The checker
- * resolves aliases and star targets per module, but it settles a name two
- * stars carry from different bindings to the first one without any
- * diagnostic, so each module's candidate sets are combined here by
- * terminal binding identity: explicit exports shadow stars, a star never
- * carries a default, and conflicting star bindings are left out.
+ * Export names and resolved origins for one entry module.
+ *
+ * Collection and resolution are separate passes. The graph pass visits
+ * every module reachable through star re-exports and records each
+ * module's explicit exports (checker-resolved bindings) and star targets;
+ * visited is by module, so collection cannot depend on traversal order or
+ * on branches cut mid-flight. Resolution then answers, per name, the ESM
+ * ResolveExport question with a guard keyed by (module, name) for that
+ * single query: an explicit export wins, a star never carries a default,
+ * one binding reached by two paths is still one binding, and two
+ * different bindings (or an ambiguous child) make the name ambiguous.
+ * The checker settles ambiguous stars to a first binding without any
+ * diagnostic, so the tri-state answer it does not expose is computed
+ * here over checker-resolved identities. A reachable star or re-export
+ * whose target module does not resolve fails the collection instead of
+ * silently producing a shorter name list.
  */
 const collectExports = (
 	program: ts.Program,
@@ -100,45 +108,94 @@ const collectExports = (
 		return { key, origin: relative(root, originFile).replaceAll('\\', '/') }
 	}
 
-	const memo = new Map<ts.Symbol, ResolvedModule>()
-	const visiting = new Set<ts.Symbol>()
-	const resolveModule = (moduleSymbol: ts.Symbol): ResolvedModule => {
-		const memoized = memo.get(moduleSymbol)
-		if (memoized) return memoized
-		if (visiting.has(moduleSymbol)) return new Map()
+	interface ModuleNode {
+		explicit: Map<string, Binding>
+		stars: string[]
+	}
+	const graph = new Map<string, ModuleNode>()
+	const unresolved: string[] = []
+	const noteUnresolved = (specifier: ts.Expression, fromPath: string): void => {
+		unresolved.push(`${specifier.getText()} imported by ${relative(root, fromPath)}`)
+	}
+	const visitModule = (moduleSymbol: ts.Symbol): void => {
 		const sourceFile = sourceBySymbol.get(moduleSymbol)
-		if (!sourceFile) return new Map()
-		visiting.add(moduleSymbol)
+		if (!sourceFile) return
 		const modulePath = resolve(sourceFile.fileName)
-		const resolved: ResolvedModule = new Map()
+		if (graph.has(modulePath)) return
+		const node: ModuleNode = { explicit: new Map(), stars: [] }
+		graph.set(modulePath, node)
 		for (const exported of checker.getExportsOfModule(moduleSymbol)) {
 			const introducing = exported.declarations?.[0]
 			if (!introducing || resolve(introducing.getSourceFile().fileName) !== modulePath) continue
-			resolved.set(exported.name, bindingOf(exported, modulePath))
+			node.explicit.set(exported.name, bindingOf(exported, modulePath))
+			// A named or namespace re-export whose target module does not
+			// resolve cannot be classified. Plain imports are never inspected.
+			let ancestor: ts.Node = introducing
+			while (ancestor.parent && !ts.isExportDeclaration(ancestor)) ancestor = ancestor.parent
+			if (
+				ts.isExportDeclaration(ancestor) &&
+				ancestor.moduleSpecifier &&
+				!checker.getSymbolAtLocation(ancestor.moduleSpecifier)
+			) {
+				noteUnresolved(ancestor.moduleSpecifier, modulePath)
+			}
 		}
-		const explicit = new Set(resolved.keys())
-		const ambiguous = new Set<string>()
 		for (const statement of sourceFile.statements) {
 			if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue
 			const childSymbol = checker.getSymbolAtLocation(statement.moduleSpecifier)
-			if (!childSymbol) continue
-			for (const [name, binding] of resolveModule(childSymbol)) {
-				if (name === 'default' || explicit.has(name) || ambiguous.has(name)) continue
-				const existing = resolved.get(name)
-				if (!existing) {
-					resolved.set(name, binding)
-				} else if (existing.key !== binding.key) {
-					resolved.delete(name)
-					ambiguous.add(name)
-				}
+			const childSource = childSymbol ? sourceBySymbol.get(childSymbol) : undefined
+			if (!childSymbol || !childSource) {
+				noteUnresolved(statement.moduleSpecifier, modulePath)
+				continue
 			}
+			node.stars.push(resolve(childSource.fileName))
+			visitModule(childSymbol)
 		}
-		visiting.delete(moduleSymbol)
-		memo.set(moduleSymbol, resolved)
-		return resolved
+	}
+	visitModule(entrySymbol)
+	if (unresolved.length > 0) {
+		throw new Error(`unresolved export target(s): ${[...new Set(unresolved)].toSorted().join('; ')}`)
 	}
 
-	return new Map([...resolveModule(entrySymbol).entries()].map(([name, binding]) => [name, binding.origin]))
+	const entryPath = resolve(entrySource.fileName)
+	const AMBIGUOUS = 'ambiguous'
+	type Resolution = Binding | typeof AMBIGUOUS | null
+	const resolveExport = (name: string): Resolution => {
+		// The name is fixed for one query, so the (module, name) guard
+		// is a set of modules visited by this query alone.
+		const seen = new Set<string>()
+		const visit = (modulePath: string): Resolution => {
+			if (seen.has(modulePath)) return null
+			seen.add(modulePath)
+			const node = graph.get(modulePath)
+			if (!node) return null
+			const explicit = node.explicit.get(name)
+			if (explicit) return explicit
+			if (name === 'default') return null
+			let result: Binding | null = null
+			for (const childPath of node.stars) {
+				const child = visit(childPath)
+				if (child === AMBIGUOUS) return AMBIGUOUS
+				if (child) {
+					if (result && result.key !== child.key) return AMBIGUOUS
+					result = child
+				}
+			}
+			return result
+		}
+		return visit(entryPath)
+	}
+
+	const collected: Collected = new Map()
+	const candidates = new Set<string>()
+	for (const node of graph.values()) {
+		for (const name of node.explicit.keys()) candidates.add(name)
+	}
+	for (const name of candidates) {
+		const resolution = resolveExport(name)
+		if (resolution && resolution !== AMBIGUOUS) collected.set(name, resolution.origin)
+	}
+	return collected
 }
 
 const ownerForOrigin = (origin: string): string => {

@@ -494,6 +494,141 @@ describe('static export inventory', () => {
 		}
 	})
 
+	it('resolves a star cycle the same way in both orders', () => {
+		for (const order of [
+			["export * from './c1.js'", "export * from './c2.js'"],
+			["export * from './c2.js'", "export * from './c1.js'"]
+		]) {
+			const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-star-cycle-'))
+			try {
+				const pkg = makeSyntheticPackageFromFiles(dir, {
+					'index.d.ts': order.join('\n'),
+					'c1.d.ts': "export * from './c2.js'\nexport declare const cx: string;\n",
+					'c2.d.ts': "export * from './c1.js'\n"
+				})
+				const output = runInventory(pkg, false)
+				const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+				assert.equal(output.counts.upstreamExports, 1)
+				assert.equal(missing.includes('cx'), true)
+			} finally {
+				rmSync(dir, { recursive: true, force: true })
+			}
+		}
+	})
+
+	it('propagates a child star conflict past a sibling barrel', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-child-conflict-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './barrelA.js'",
+					"export * from './barrelB.js'"
+				].join('\n'),
+				'barrelA.d.ts': "export * from './leafL.js'\nexport * from './leafR.js'\n",
+				'barrelB.d.ts': "export * from './leafL.js'\n",
+				'leafL.d.ts': 'export declare const x: string;\n',
+				'leafR.d.ts': 'export declare const x: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// barrelA already conflicts on x, so x is ambiguous at the entry
+			// even though barrelB alone would resolve it.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('x'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('lets an explicit entry export prevail over a child star conflict', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-child-conflict-explicit-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './barrelA.js'",
+					"export * from './barrelB.js'",
+					'export declare const x: boolean;'
+				].join('\n'),
+				'barrelA.d.ts': "export * from './leafL.js'\nexport * from './leafR.js'\n",
+				'barrelB.d.ts': "export * from './leafL.js'\n",
+				'leafL.d.ts': 'export declare const x: string;\n',
+				'leafR.d.ts': 'export declare const x: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.get('x'), 'Types/index.d.ts')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('counts one binding reached through two different paths once', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-two-paths-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './midA.js'",
+					"export * from './midB.js'"
+				].join('\n'),
+				'midA.d.ts': "export { thing } from './leaf.js'\n",
+				'midB.d.ts': "export * from './leaf.js'\n",
+				'leaf.d.ts': 'export declare const thing: string;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.get('thing'), 'Types/leaf.d.ts')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('fails when a reachable star target does not resolve', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-unresolved-star-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': "export type BaileysEventMap = { 'test.event': { count: number } }\nexport * from './gone.js'\n"
+			})
+			const before = readFileSync(fixturePath, 'utf8')
+
+			const stderr = runInventoryExpectFailure(pkg)
+
+			assert.match(stderr, /unresolved/)
+			assert.equal(readFileSync(fixturePath, 'utf8'), before)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('ignores an unresolved import that no export depends on', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-unresolved-import-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"import type { Whatever } from './gone.js'",
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './leaf.js'"
+				].join('\n'),
+				'leaf.d.ts': 'export declare const realThing: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.includes('realThing'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('keeps two distinct bindings of one leaf apart', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-same-leaf-'))
 		try {
