@@ -2,8 +2,8 @@
 	"target": "baileys@7.2.4",
 	"localEntry": "src/index.ts",
 	"counts": {
-		"upstreamExports": 625,
-		"localExports": 459,
+		"upstreamExports": 624,
+		"localExports": 458,
 		"missing": 224,
 		"extra": 58
 	},
@@ -1203,7 +1203,7 @@
 				},
 				{
 					"name": "CONVERSATION_HISTORY_SYNC_TYPES",
-					"origin": "Utils/process-history-message.ts",
+					"origin": "Utils/process-history-message-core.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1263,7 +1263,7 @@
 				},
 				{
 					"name": "isConversationHistorySync",
-					"origin": "Utils/process-history-message.ts",
+					"origin": "Utils/process-history-message-core.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1318,7 +1318,7 @@
 				},
 				{
 					"name": "ProcessedHistorySync",
-					"origin": "Utils/process-history-message.ts",
+					"origin": "Utils/process-history-message-core.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1477,7 +1477,7 @@
 	},
 	"limits": [
 		"export names only: function, field, and event item diffs require the declaration auditor",
-		"name collection scans export declarations with the TypeScript scanner without executing the package; star re-exports expand their target module but never carry a default, a name two stars carry from different modules is left out as ambiguous, and named re-exports resolve per selected symbol",
+		"name collection resolves export declarations with the TypeScript checker without executing the package; star re-exports expand their resolved target exports but never carry a default, a name two stars carry from different bindings is left out as ambiguous, and named re-exports resolve to their defining declaration",
 		"matched names are declaration-level only and carry no runtime evidence by themselves"
 	]
 }

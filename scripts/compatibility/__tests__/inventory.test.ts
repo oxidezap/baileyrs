@@ -320,7 +320,7 @@ describe('static export inventory', () => {
 			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
 
 			assert.equal(output.counts.upstreamExports, 2)
-			assert.equal(missing.get('ZedNs'), 'Types/index.d.ts')
+			assert.equal(missing.get('ZedNs'), 'Types/Map.d.ts')
 			assert.equal(missing.has('ZedAlpha'), false)
 			assert.equal(missing.has('ZedBeta'), false)
 			assert.equal(missing.has('zedFn'), false)
@@ -441,6 +441,80 @@ describe('static export inventory', () => {
 			// stays out of the collected set instead of keeping the first origin.
 			assert.equal(output.counts.upstreamExports, 1)
 			assert.equal(missing.includes('clashingThing'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not fabricate exports from generic parameter lists', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-generics-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': "export * from './leaf.js'\n",
+				'leaf.d.ts': [
+					'export declare const wrap: <K, V>(value: K) => V;',
+					'export declare function plain<K, V>(x: K): V;',
+					'export type Pair<K, V> = { k: K; v: V };'
+				].join('\n')
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 3)
+			assert.equal(missing.includes('K'), false)
+			assert.equal(missing.includes('V'), false)
+			assert.equal(missing.includes('wrap'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not let one sibling barrel shadow the star of another', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-sibling-barrels-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './barrelA.js'",
+					"export * from './barrelB.js'"
+				].join('\n'),
+				'barrelA.d.ts': "export { thing } from './leafA.js'\n",
+				'leafA.d.ts': 'export declare const thing: string;\n',
+				'barrelB.d.ts': "export * from './leafB.js'\n",
+				'leafB.d.ts': 'export declare const thing: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// Both barrels are stars at this level, so neither binding wins.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('thing'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('keeps two distinct bindings of one leaf apart', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-same-leaf-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './midA.js'",
+					"export * from './midB.js'"
+				].join('\n'),
+				'midA.d.ts': "export { thing as shared } from './leaf.js'\n",
+				'midB.d.ts': "export * from './leaf.js'\n",
+				'leaf.d.ts': 'export declare const thing: string;\nexport declare const shared: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// The two shared bindings share one origin file but are distinct
+			// declarations, so shared stays out while thing (one binding) stays in.
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.includes('shared'), false)
+			assert.equal(missing.includes('thing'), true)
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
 		}
