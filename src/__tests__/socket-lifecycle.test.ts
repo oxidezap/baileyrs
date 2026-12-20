@@ -525,14 +525,14 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('requestDisconnect() from a connection end handler does not deadlock teardown', async () => {
+	it('disconnect() from a connection end handler does not deadlock teardown', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
 		let reentered = false
-		sock.registerConnectionEndHandler(async (_error, controls) => {
+		sock.registerConnectionEndHandler(async () => {
 			if (reentered) return
 			reentered = true
-			controls.requestDisconnect()
+			await sock.disconnect()
 		})
 		try {
 			await connectAndOpen(sock, h, 0)
@@ -666,6 +666,68 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		} finally {
 			await sock.end(undefined).catch(() => {})
 		}
+	})
+
+	it('destroy() awaited from a connection end handler does not deadlock and still ends terminally', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		let reentered = false
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			if (reentered) return
+			reentered = true
+			await sock.destroy()
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await Promise.race([
+				sock.disconnect(),
+				new Promise((_, reject) => setTimeout(() => reject(new Error('destroy in handler deadlocked')), 4_000))
+			])
+			await tick()
+			assert.equal(sock.getStatus(), 'destroyed')
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			await assert.rejects(sock.connect(), /destroyed/)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	// Limitation pin: distinguishing a lifecycle call made after an await inside a
+	// handler from an external call needs async context the socket does not track.
+	// The handler below joins the teardown instead of returning, so the race
+	// observes the deadlock rather than letting it hang the suite. Handlers that
+	// call lifecycle after awaits must use the intent-only controls instead.
+	it('awaiting destroy() after an await inside a handler still joins (documented limitation)', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		let releaseWork!: () => void
+		const workGate = new Promise<void>(resolve => {
+			releaseWork = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await workGate
+			await sock.destroy()
+		})
+		await connectAndOpen(sock, h, 0)
+		const disconnecting = sock.disconnect()
+		await waitFor(() => handlerEntered, 'connection end handler to start')
+		releaseWork()
+		const outcome = await Promise.race([
+			disconnecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			),
+			new Promise<string>(resolve => setTimeout(() => resolve('<deadlocked>'), 500))
+		])
+		assert.equal(outcome, '<deadlocked>')
+		// No end() cleanup here: the teardown is genuinely stuck behind the handler.
 	})
 
 	it('two joined disconnect() callers both receive the flush failure', async () => {

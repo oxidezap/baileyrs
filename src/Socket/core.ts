@@ -223,6 +223,14 @@ const createWASocketFactoryInner = (
 	let initialized = false
 	/** True while the socket's end handlers run — see `end`. */
 	let runningEndHandlers = false
+	/**
+	 * Synchronous handler execution depth. A lifecycle call made in a handler's
+	 * synchronous prefix (before its first await) is re-entrant and must not
+	 * join the teardown waiting for that handler; calls after an in-handler
+	 * await are indistinguishable from external calls without async context
+	 * and join like them — handlers use `endControls` for those.
+	 */
+	let handlerSyncDepth = 0
 
 	/**
 	 * Consumer teardown hooks, plus the socket's own. Declared here rather than
@@ -276,8 +284,18 @@ const createWASocketFactoryInner = (
 
 	const runConnectionEndHandlers = async (error: Error | undefined) => {
 		for (const handler of connectionEndHandlers) {
+			let outcome: void | Promise<void>
+			handlerSyncDepth++
 			try {
-				await handler(error, endControls)
+				outcome = handler(error, endControls)
+			} catch (handlerError) {
+				handlerSyncDepth--
+				logger.error({ err: handlerError }, 'error in socket end handler')
+				continue
+			}
+			handlerSyncDepth--
+			try {
+				await outcome
 			} catch (handlerError) {
 				logger.error({ err: handlerError }, 'error in socket end handler')
 			}
@@ -381,8 +399,18 @@ const createWASocketFactoryInner = (
 				// resources) untouched for the next connection.
 				if (terminal) {
 					for (const handler of socketEndHandlers) {
+						let outcome: void | Promise<void>
+						handlerSyncDepth++
 						try {
-							await handler(error, endControls)
+							outcome = handler(error, endControls)
+						} catch (handlerError) {
+							handlerSyncDepth--
+							logger.error({ err: handlerError }, 'error in socket end handler')
+							continue
+						}
+						handlerSyncDepth--
+						try {
+							await outcome
 						} catch (handlerError) {
 							logger.error({ err: handlerError }, 'error in socket end handler')
 						}
@@ -1206,12 +1234,16 @@ const createWASocketFactoryInner = (
 		// handlers run must not lose the terminal shutdown. The owner promise
 		// returned below joins the in-flight teardown (escalating a cycle to
 		// terminal when needed), so external callers await the real cleanup.
-		// Inside a handler, awaiting this would stall that teardown — handlers
-		// use `endControls.requestDestroy()` instead, which only records intent.
+		// A call from a handler's synchronous prefix instead resolves right
+		// after recording intent (the pre-existing re-entry contract): joining
+		// here would hand the handler the promise waiting for it to return.
+		// After an in-handler await the call is indistinguishable from an
+		// external one and joins — handlers use `endControls` for those.
 		destroying = true
 		stopReconnecting = true
 		cancelReconnectTimer()
 		if (status !== 'destroyed') status = 'closing'
+		if (handlerSyncDepth > 0) return Promise.resolve()
 		return owner
 			.close(error)
 			.finally(() => initPromise)
@@ -1466,6 +1498,11 @@ const createWASocketFactoryInner = (
 		if (destroying || terminalLogout) return
 		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
 		if (runningEndHandlers) {
+			// A handler's synchronous prefix keeps the legacy re-entry contract:
+			// intent is already recorded above, so resolve without joining the
+			// teardown waiting for that handler. External callers (and calls
+			// after an in-handler await) join the in-flight cycle teardown.
+			if (handlerSyncDepth > 0) return
 			// Intent is recorded above. An external caller joins the in-flight
 			// cycle teardown instead of resolving while it is still pending;
 			// a handler must use `controls.requestDisconnect()` instead of
@@ -1539,7 +1576,15 @@ const createWASocketFactoryInner = (
 			pendingInitiator = undefined
 			initialized = false
 			generationInFlight = false
-			if (destroying || terminalLogout || generationSeq !== seq) {
+			if (generationSeq !== seq || terminalLogout) {
+				if (hasCycleError) throw cycleError
+				return
+			}
+			if (destroying) {
+				// Terminal intent landed while this cycle ran: escalate through
+				// destroy() (as the managed-generation path does) so the socket
+				// handlers and terminal publish still happen exactly once.
+				await destroy(reason).catch(() => {})
 				if (hasCycleError) throw cycleError
 				return
 			}
@@ -1573,14 +1618,16 @@ const createWASocketFactoryInner = (
 		// Intent lands synchronously, before any join: a call arriving while
 		// end handlers run must not lose the terminal shutdown. `end()` below
 		// joins the in-flight teardown (escalating a cycle when needed); a
-		// handler must use `controls.requestDestroy()` instead of awaiting
-		// this, which would stall the teardown it is part of.
+		// handler's synchronous prefix instead resolves right after recording
+		// intent (the pre-existing re-entry contract), and a handler after an
+		// await must use `controls.requestDestroy()` rather than awaiting this.
 		destroying = true
 		stopReconnecting = true
 		cancelReconnectTimer()
 		const hadConnection =
 			status === 'connecting' || status === 'open' || status === 'closing' || status === 'reconnecting'
 		if (status !== 'destroyed') status = 'closing'
+		if (handlerSyncDepth > 0) return Promise.resolve()
 		destroyPromise = (async () => {
 			try {
 				await end(reason)
@@ -1891,7 +1938,7 @@ const createWASocketFactoryInner = (
 		...makeStanzaResponseMethods(ctx),
 		...makePresenceMethods(ctx),
 		...makeBlockingMethods(ctx),
-		...makeBusinessDirectoryMethods(ctx),
+		...makeBusinessDirectoryMethods(ctx, signalRepository),
 		...makeNewsletterMethods(ctx),
 		...makeBusinessMethods(ctx),
 		...makeServerQueryMethods(ctx),

@@ -250,8 +250,10 @@ export type ReconnectPolicy = (context: ReconnectContext) => number | false
 /**
  * Intent controls handed to end handlers. They only record shutdown intent
  * for the teardown already in progress; they never join it, so calling them
- * from a handler cannot deadlock. Awaiting `destroy()` or `disconnect()`
- * from inside a handler instead joins that teardown and stalls it.
+ * from a handler cannot deadlock. Public lifecycle calls made in a handler's
+ * synchronous prefix resolve right after recording intent, as before; calls
+ * after an in-handler `await` join the teardown instead, so handlers use
+ * these controls for that case.
  */
 export type SocketEndControls = {
 	/** Record terminal intent: after handlers settle, the socket ends for good. */

@@ -8,13 +8,17 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
 import { makeBusinessDirectoryMethods } from '../Socket/business.ts'
+import { makeChatActionMethods } from '../Socket/chat-actions.ts'
 import type { SocketContext } from '../Socket/types.ts'
 import { isBoom } from '../Utils/boom.ts'
 
 const primary = { id: 'agent-primary', name: 'Stored Primary', deviceId: 0, deleted: false, isMe: false }
 const desk = { id: 'agent-desk', name: 'Desk', deleted: true, isMe: true }
 
-const setup = (client: Record<string, unknown>) => {
+const setup = (
+	client: Record<string, unknown>,
+	signalRepository?: { lidMapping: { getLIDForPN(pn: string): Promise<string | null> } }
+) => {
 	const ev = new EventEmitter()
 	const logger = {
 		level: 'silent',
@@ -36,12 +40,12 @@ const setup = (client: Record<string, unknown>) => {
 		reportUnexpectedError: () => {},
 		withClient: async <T>(operation: (client: unknown) => T | Promise<T>) => operation(client)
 	} as unknown as SocketContext
-	return makeBusinessDirectoryMethods(ctx)
+	return { methods: makeBusinessDirectoryMethods(ctx, signalRepository as never), ctx }
 }
 
 describe('business directory reads', () => {
 	it('lists agents with the upstream read-time description', async () => {
-		const methods = setup({
+		const { methods } = setup({
 			getBusinessAgents: async () => [primary, desk],
 			getAssignedAgent: async () => primary,
 			getAssignedChats: async () => ['15550000001@s.whatsapp.net']
@@ -62,7 +66,7 @@ describe('business directory reads', () => {
 	})
 
 	it('returns undefined for an unassigned chat', async () => {
-		const methods = setup({
+		const { methods } = setup({
 			getBusinessAgents: async () => [],
 			getAssignedAgent: async () => undefined,
 			getAssignedChats: async () => []
@@ -77,7 +81,7 @@ describe('business directory reads', () => {
 			reads++
 			return []
 		}
-		const methods = setup({
+		const { methods } = setup({
 			getBusinessAgents: counting,
 			getAssignedAgent: counting,
 			getAssignedChats: counting
@@ -98,8 +102,143 @@ describe('business directory reads', () => {
 		assert.equal(reads, 0)
 	})
 
+	it('assigns through the canonical LID and validates the agent first', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async pn => (pn === '15550000001@s.whatsapp.net' ? '15550000099@lid' : null)
+				}
+			}
+		)
+
+		await methods.assignChat('15550000001@s.whatsapp.net', { id: 'agent-1' } as never)
+		assert.deepEqual(calls, [{ method: 'assignChat', args: ['15550000099@lid', 'agent-1'] }])
+
+		await methods.unassignChat('15550000001@s.whatsapp.net')
+		assert.deepEqual(calls[1], { method: 'unassignChat', args: ['15550000099@lid'] })
+
+		// The agent check runs before the chat check, as upstream does.
+		await assert.rejects(methods.assignChat('not-a-jid', '  '), error => {
+			assert.ok(isBoom(error))
+			assert.match(error.message, /Missing business agent ID/)
+			return true
+		})
+		assert.equal(calls.length, 2)
+	})
+
+	it('chatModify assignment passes the chat through without conversion', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const { ctx } = setup({
+			assignChat: async (...args: unknown[]) => {
+				calls.push({ method: 'assignChat', args })
+			},
+			unassignChat: async (...args: unknown[]) => {
+				calls.push({ method: 'unassignChat', args })
+			}
+		})
+		const actions = makeChatActionMethods(ctx)
+
+		await actions.chatModify({ chatAssignment: { agentId: 'agent-9' } }, '15550000001@s.whatsapp.net')
+		assert.deepEqual(calls, [{ method: 'assignChat', args: ['15550000001@s.whatsapp.net', 'agent-9'] }])
+
+		await actions.chatModify({ chatAssignment: { agentId: '' } }, '15550000001@s.whatsapp.net')
+		assert.deepEqual(calls[1], { method: 'unassignChat', args: ['15550000001@s.whatsapp.net'] })
+	})
+
+	it('writes refuse with a 501 on a reads-only bridge while reads still work', async () => {
+		const { methods } = setup({
+			getBusinessAgents: async () => [],
+			getAssignedAgent: async () => undefined,
+			getAssignedChats: async () => []
+		})
+		assert.deepEqual(await methods.getAgents(), [])
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 501)
+			return true
+		})
+	})
+
+	it('refuses writes on a reads-only bridge before any LID lookup', async () => {
+		let lookups = 0
+		const { methods } = setup(
+			{},
+			{
+				lidMapping: {
+					getLIDForPN: async () => {
+						lookups += 1
+						throw new Error('lookup exploded')
+					}
+				}
+			}
+		)
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 501)
+			return true
+		})
+		assert.equal(lookups, 0)
+	})
+
+	it('propagates a LID lookup failure without writing when the bridge can write', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const failure = new Error('lookup exploded')
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async () => {
+						throw failure
+					}
+				}
+			}
+		)
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.equal(error, failure)
+			return true
+		})
+		assert.deepEqual(calls, [])
+	})
+
+	it('writes against the normalized chat when the mapping store knows no LID', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async () => null
+				}
+			}
+		)
+		await methods.assignChat('15550000001@s.whatsapp.net', 'agent-1')
+		assert.deepEqual(calls, [{ method: 'assignChat', args: ['15550000001@s.whatsapp.net', 'agent-1'] }])
+	})
+
 	it('refuses with a 501 when the installed bridge has no directory reads', async () => {
-		const methods = setup({})
+		const { methods } = setup({})
 		await assert.rejects(methods.getAgents(), error => {
 			assert.ok(isBoom(error))
 			assert.equal(error.output.statusCode, 501)
