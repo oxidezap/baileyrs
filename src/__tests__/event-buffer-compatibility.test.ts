@@ -389,7 +389,14 @@ describe('event buffer — assignment re-entrancy during flush (7.2 semantics)',
 			if (!reentered) {
 				reentered = true
 				ev.buffer()
-				ev.emit('agent.update', { id: 'agent-2', name: 'Second', deviceId: -1, deleted: false, isMe: false, removed: false })
+				ev.emit('agent.update', {
+					id: 'agent-2',
+					name: 'Second',
+					deviceId: -1,
+					deleted: false,
+					isMe: false,
+					removed: false
+				})
 			}
 		})
 		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
@@ -405,5 +412,30 @@ describe('event buffer — assignment re-entrancy during flush (7.2 semantics)',
 		expect(order).toEqual(['groups.update', 'agent:agent-1'])
 		ev.flush()
 		expect(order).toEqual(['groups.update', 'agent:agent-1', 'agent:agent-2'])
+	})
+})
+
+describe('event buffer — re-entrant events during flush (7.2 data swap)', () => {
+	it('does not lose bufferable events re-entered during the consolidated emit', () => {
+		const ev = makeEventBuffer(logger)
+		const subjects: string[] = []
+		let reentered = false
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			for (const update of updates) subjects.push(update.subject ?? 'unknown')
+			if (!reentered) {
+				reentered = true
+				ev.buffer()
+				ev.emit('groups.update', [{ id: '120@g.us', subject: 'Reentrant' }])
+			}
+		})
+
+		ev.buffer()
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.flush()
+		// The re-entered update landed in the fresh buffer swapped in before
+		// the synchronous emits, so the next flush must still deliver it.
+		expect(subjects).toEqual(['First'])
+		ev.flush()
+		expect(subjects).toEqual(['First', 'Reentrant'])
 	})
 })

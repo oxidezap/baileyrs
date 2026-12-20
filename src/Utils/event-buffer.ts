@@ -506,10 +506,15 @@ export const makeEventBuffer = (
 		const consolidated = consolidateEvents(data)
 		const pendingAssignments = assignmentEvents
 		assignmentEvents = []
-		if (Object.keys(consolidated).length) ev.emit('event', consolidated)
-		for (const update of pendingAssignments) ev.emit('event', update)
+		// Swap the buffer data and upsert state BEFORE the synchronous
+		// emits, like upstream: listeners run inside `emit`, and a
+		// re-entrant `buffer()` + emit must land in the fresh buffer
+		// instead of the object about to be overwritten here.
 		data = next
 		hasPendingUpserts = false
+		pendingUpsertType = undefined
+		if (Object.keys(consolidated).length) ev.emit('event', consolidated)
+		for (const update of pendingAssignments) ev.emit('event', update)
 		logger.trace({ conditionalChatUpdatesLeft: conditionalUpdates }, 'released buffered events')
 		return true
 	}
