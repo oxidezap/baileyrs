@@ -658,6 +658,86 @@ describe('event buffer — delivery queue ordering and failure recovery (7.2 div
 		expect(delivered).toEqual(['messages.upsert:1:append', 'agent:agent-1'])
 		expect(ev.flush()).toBe(false)
 	})
+
+	it('queues a type-change upsert release behind units retained after a throw', () => {
+		const ev = makeEventBuffer(logger)
+		const delivered: string[] = []
+		let throwing = true
+		ev.on('groups.update', () => {
+			if (throwing) throw new Error('listener failed')
+			delivered.push('groups')
+		})
+		ev.on('messages.upsert', event => {
+			delivered.push(`messages:${event.type}:${event.messages.map(message => message.key.id).join(',')}`)
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			delivered.push(`agent:${agent.id}`)
+		})
+		const upsert = (id: string, type: 'append' | 'notify') => ({
+			messages: [{ key: { remoteJid: '123@s.whatsapp.net', id, fromMe: false } } as never],
+			type
+		})
+
+		ev.buffer()
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		let thrown: unknown
+		try {
+			ev.flush()
+		} catch (err) {
+			thrown = err
+		}
+		expect(thrown).toBeInstanceOf(Error)
+		expect(delivered).toEqual([])
+
+		// The next window's append batch must not overtake the retained agent unit.
+		throwing = false
+		ev.buffer()
+		ev.emit('messages.upsert', upsert('a1', 'append'))
+		ev.emit('messages.upsert', upsert('n1', 'notify'))
+		expect(delivered).toEqual([])
+
+		expect(ev.flush()).toBe(true)
+		expect(delivered).toEqual(['agent:agent-1', 'messages:append:a1', 'messages:notify:n1'])
+		expect(ev.flush()).toBe(false)
+	})
+
+	it('queues a reentrant type-change release behind the active delivery', () => {
+		const ev = makeEventBuffer(logger)
+		const delivered: string[] = []
+		let reentered = false
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			delivered.push(`groups:${updates[0]?.subject}`)
+			if (!reentered) {
+				reentered = true
+				ev.buffer()
+				ev.emit('messages.upsert', {
+					messages: [{ key: { remoteJid: '123@s.whatsapp.net', id: 'a1', fromMe: false } } as never],
+					type: 'append'
+				})
+				ev.emit('messages.upsert', {
+					messages: [{ key: { remoteJid: '123@s.whatsapp.net', id: 'n1', fromMe: false } } as never],
+					type: 'notify'
+				})
+			}
+		})
+		ev.on('messages.upsert', event => {
+			delivered.push(`messages:${event.type}:${event.messages.map(message => message.key.id).join(',')}`)
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			delivered.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.flush()
+
+		expect(delivered).toEqual(['groups:First', 'agent:agent-1', 'messages:append:a1'])
+
+		ev.flush()
+		expect(delivered).toEqual(['groups:First', 'agent:agent-1', 'messages:append:a1', 'messages:notify:n1'])
+	})
 })
 
 describe('event buffer — nested flush without a new buffer (7.2 divergence)', () => {

@@ -471,6 +471,10 @@ export const makeEventBuffer = (
 	let delivering = false
 	let deliveryQueue: BaileysEventData[] = []
 	let deliveryCursor = 0
+	// The one ordering rule for already-cut deliveries: while an owner is
+	// delivering or units are retained after a throw, every producer queues
+	// behind them instead of emitting directly.
+	const hasQueuedDeliveries = () => delivering || deliveryCursor < deliveryQueue.length
 	// Whether a `messages.upsert` was buffered since the last release, and its
 	// type. Lets `emit` skip scanning the pending upserts on every message.
 	let hasPendingUpserts = false
@@ -616,9 +620,11 @@ export const makeEventBuffer = (
 			if (isUpsert && hasPendingUpserts && pendingUpsertType !== upsertType) {
 				const pending = Object.values(data.messageUpserts)
 				if (pending.length && pending[0]!.type !== upsertType) {
-					ev.emit('event', {
+					const release: BaileysEventData = {
 						'messages.upsert': { messages: pending.map(item => item.message), type: pending[0]!.type }
-					})
+					}
+					if (hasQueuedDeliveries()) deliveryQueue.push(release)
+					else ev.emit('event', release)
 					data.messageUpserts = {}
 				}
 				hasPendingUpserts = false
@@ -628,15 +634,11 @@ export const makeEventBuffer = (
 					assignmentEvents.push({ [event]: eventData } as BaileysEventData)
 					return true
 				}
-				if (delivering || deliveryCursor < deliveryQueue.length) {
+				if (hasQueuedDeliveries()) {
 					deliveryQueue.push({ [event]: eventData } as BaileysEventData)
 					return true
 				}
-			} else if (
-				!buffering &&
-				(delivering || deliveryCursor < deliveryQueue.length) &&
-				BUFFERABLE_EVENT_SET.has(event)
-			) {
+			} else if (!buffering && hasQueuedDeliveries() && BUFFERABLE_EVENT_SET.has(event)) {
 				// A bufferable event emitted mid-delivery without an open
 				// buffer queues behind every unit already cut instead of
 				// overtaking them; with a buffer open it stays in that
