@@ -80,6 +80,8 @@ const TAG_EXCEPTIONS: Readonly<Record<string, string>> = {
 	call_ended_elsewhere: 'incomingCall',
 	// A pairing code is shown to the user exactly as a QR is.
 	pairing_code: 'qr',
+	// The device roster event surfaces as the public agent update.
+	device_agent_update: 'businessAgentUpdate',
 	// Past tense on the wire, present tense in the canonical event.
 	contact_updated: 'contactUpdate',
 	// The `_update` suffix is dropped on the two label events.
@@ -161,15 +163,7 @@ const UNCONDITIONALLY_INERT: ReadonlySet<string> = new Set([
 	'full_history_sync_on_demand_response',
 	'scheduled_message_posted',
 	'scheduled_message_revealed',
-	// Bridge 0.28.3: rc14 has no consumer channel for these either. The
-	// username lookup key is deleted by the bridge before dispatch and the
-	// noop adapters read no payload field.
-	'username_set',
-	'username_delete',
-	'own_username_update',
 	'chat_theme_update',
-	'device_agent_update',
-	'chat_assignment_update',
 	'note_edit_update'
 ])
 
@@ -190,6 +184,12 @@ const UNCONDITIONALLY_INERT: ReadonlySet<string> = new Set([
  * runs it — the same cursor over the type list, the same 16 rounds.
  */
 const NOT_YET_REACHABLE: ReadonlySet<string> = new Set([
+	// These surface since 7.2, but the generator does not reliably build
+	// payloads that clear their guards (a lid jid, an agent record).
+	'username_set',
+	'username_delete',
+	'device_agent_update',
+	'chat_assignment_update',
 	'clear_chat_update',
 	'contact_number_changed',
 	'delete_chat_update',

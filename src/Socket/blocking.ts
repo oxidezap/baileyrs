@@ -14,7 +14,11 @@ export const makeBlockingMethods = (ctx: SocketContext) => {
 		},
 
 		fetchBlocklist: async (): Promise<Array<string | undefined>> => {
-			return bridgeBlocklistToBaileys(await ctx.withClient(client => client.fetchBlocklist()))
+			const blocklist = bridgeBlocklistToBaileys(await ctx.withClient(client => client.fetchBlocklist()))
+			// The IQ returns the whole list, so upstream replaces its stored
+			// blocklist with it and says so on `blocklist.set`.
+			ctx.ev.emit('blocklist.set', { blocklist: blocklist.filter((jid): jid is string => !!jid) })
+			return blocklist
 		}
 	}
 }

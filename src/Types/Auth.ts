@@ -91,6 +91,24 @@ export type AuthenticationCreds = SignalCreds & {
 	additionalData?: any
 }
 
+/**
+ * The `messageContextInfo.messageSecret` of one message. Records are kept
+ * per message so edits, reactions, and poll votes addressed at that
+ * message can be decrypted later. The shape matches upstream 7.2 for
+ * interop types. Baileyrs stores do not accept this type yet, because the
+ * native projection has no route for the bridge's raw `msg_secret` rows,
+ * so it stays out of {@link SignalDataTypeMap} instead of throwing at
+ * runtime behind a type that promises support.
+ */
+export type MessageSecretRecord = {
+	/** the 32-byte secret */
+	secret: Uint8Array
+	/** when the message was sent, in seconds */
+	timestampS?: number
+	/** when the message expires, in seconds */
+	expiresAtS?: number
+}
+
 /** @deprecated Signal keys are managed by the Rust bridge. */
 export type SignalDataTypeMap = {
 	'pre-key': KeyPair

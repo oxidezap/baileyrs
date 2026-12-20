@@ -159,7 +159,14 @@ type JoinRequestEventExact = Assert<Exact<LocalEventMap['group.join-request'], U
 //
 // Upstream's map is not copied verbatim: `app-state-sync.failed` (bridge 0.10.0, #55)
 // and the stub fields pinned below are deliberate, so a new addition still fails.
-const INTENDED_EVENT_ADDITIONS = ['app-state-sync.failed', 'labels.sublist'] as const
+const INTENDED_EVENT_ADDITIONS = [
+	'app-state-sync.failed',
+	'labels.sublist',
+	// Upstream 7.2 business events. They have no counterpart in the pinned
+	// rc14 map, so they are local additions against this pin.
+	'agent.update',
+	'chat-assignment.update'
+] as const
 // Bridge main adds a distinct sublist event; keep its extension contract exact.
 type LabelSublistEventExact = Assert<
 	Exact<

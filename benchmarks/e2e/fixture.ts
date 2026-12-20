@@ -149,10 +149,16 @@ export async function roundtrip(
 		if (sentId && (receipts.get(sentId)?.size ?? 0) >= targets.length) receiptsDone!()
 	}
 	const onReceipt = (
-		updates: { key: { id?: string | null; participant?: string | null }; receipt: { receiptTimestamp?: unknown } }[]
+		updates: {
+			key: { id?: string | null; participant?: string | null }
+			receipt: { receiptTimestamp?: unknown; readTimestamp?: unknown }
+		}[]
 	) => {
 		for (const { key, receipt } of updates) {
-			if (!key.id || receipt.receiptTimestamp == null) continue
+			// A group delivery ack for a feature-incapable LID participant is
+			// downgraded upstream, which surfaces it on readTimestamp rather
+			// than receiptTimestamp. Either slot proves that member acked.
+			if (!key.id || (receipt.receiptTimestamp == null && receipt.readTimestamp == null)) continue
 			let from = receipts.get(key.id)
 			if (!from) receipts.set(key.id, (from = new Set()))
 			from.add(key.participant ?? '')

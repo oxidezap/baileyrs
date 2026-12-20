@@ -38,6 +38,25 @@ export type PossiblyExtendedCacheStore = CacheStore & {
 
 export type PatchedMessageWithRecipientJID = proto.IMessage & { recipientJid?: string }
 
+/**
+ * Sizing for the in-memory cache of sent messages that answers retry
+ * receipts. See `SocketConfig.recentMessageCache`.
+ */
+export type RecentMessageCacheOptions = {
+	/**
+	 * Most messages to keep. When full, the least recently used message is
+	 * dropped. Defaults to 256 upstream.
+	 */
+	maxMessages?: number
+	/**
+	 * How long a message stays in the cache, in milliseconds. `0`, `Infinity`
+	 * or leaving it unset means no time limit. Positive finite values must
+	 * be a whole number of seconds; anything else is refused at socket
+	 * creation instead of being silently truncated downstream.
+	 */
+	ttlMs?: number
+}
+
 export type SocketConfig = {
 	/** the WS url to connect to WA */
 	waWebSocketUrl: string | URL
@@ -83,6 +102,12 @@ export type SocketConfig = {
 	 * Omitted fields keep defaults. See CacheConfig type for details.
 	 */
 	cache?: CacheConfig
+	/**
+	 * Sizing for the in-memory cache of sent messages that answers retry
+	 * receipts. Maps onto `cache.recentMessages` unless that is set
+	 * explicitly, in which case the explicit entry wins.
+	 */
+	recentMessageCache?: RecentMessageCacheOptions
 	/**
 	 * Override the `DeviceProps` advertised in the pairing registration node
 	 * (display name in "Linked Devices" + server-side feature gating, e.g.

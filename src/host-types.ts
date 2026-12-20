@@ -134,6 +134,7 @@ export type HostSocketConfig = {
 	shouldIgnoreJid?: (jid: string) => boolean | undefined
 	options?: RequestInit
 	cache?: HostSocketCacheConfig
+	recentMessageCache?: { maxMessages?: number; ttlMs?: number }
 	deviceProps?: Record<string, unknown>
 	wantedPreKeyCount?: number
 	dangerSkipCertChainVerify?: boolean

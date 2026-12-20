@@ -98,6 +98,7 @@ export const READ_CONFIG_KEYS = [
 	'pushName',
 	'auth',
 	'cache',
+	'recentMessageCache',
 	'additionalStaticMediaHosts',
 	'deviceProps',
 	'wantedPreKeyCount',

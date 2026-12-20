@@ -15,6 +15,7 @@
  */
 
 import type { proto } from '@oxidezap/whatsapp-rust-bridge/proto-types'
+import type { BusinessAgentUpdate, ChatAssignmentUpdate } from '../Types/BusinessAgent.ts'
 import type { ReachoutTimelockState } from '../Types/Reachout.ts'
 import type { BaileysEventMap } from '../Types/Events.ts'
 import type { Chat, Contact, LIDMapping, WAMessage } from '../Types/index.ts'
@@ -239,6 +240,45 @@ export interface CanonicalContactUpdate {
 	pnJid?: string
 	/** ContactAction.username — meta username if the contact has set one. */
 	username?: string
+	/** The action cleared the username. Consumers emit an explicit `undefined`. */
+	usernameCleared?: boolean
+}
+
+export interface CanonicalBusinessAgentUpdate {
+	type: 'businessAgentUpdate'
+	update: BusinessAgentUpdate
+}
+
+export interface CanonicalChatAssignmentUpdate {
+	type: 'chatAssignmentUpdate'
+	update: ChatAssignmentUpdate
+}
+
+export interface CanonicalUsernameSet {
+	type: 'usernameSet'
+	/** JID of the account whose username changed. */
+	lid: string
+	username: string
+}
+
+export interface CanonicalUsernameDelete {
+	type: 'usernameDelete'
+	/** JID of the account that removed its username. */
+	lid: string
+}
+
+/**
+ * The account username changed on another device. Carries only the
+ * username state. The bridge deletes the lookup key from the serialized
+ * payload before dispatch, and no adapter field reads it, so the key
+ * cannot cross this boundary.
+ */
+export interface CanonicalOwnUsernameUpdate {
+	type: 'ownUsernameUpdate'
+	/** New username, or `null` when the account has none. */
+	username: string | null
+	/** Account LID the update applies to, when the payload carried one. */
+	lid?: string
 }
 
 export interface CanonicalPictureUpdate {
@@ -816,4 +856,9 @@ export type CanonicalEvent =
 	| CanonicalNotification
 	| CanonicalMexNotification
 	| CanonicalServerAck
+	| CanonicalBusinessAgentUpdate
+	| CanonicalChatAssignmentUpdate
+	| CanonicalUsernameSet
+	| CanonicalUsernameDelete
+	| CanonicalOwnUsernameUpdate
 	| CanonicalNoop
