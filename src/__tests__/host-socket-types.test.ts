@@ -15,6 +15,8 @@ import type {
 } from '../host-types.ts'
 import type { WAMessage } from '../host-shared.ts'
 import { makeMediaCryptoRuntime } from '../host-surface.ts'
+import type { MediaType } from '../Defaults/index.ts'
+import type { MediaGenerationOptions } from '../Types/Message.ts'
 
 const bridgeSurface: HostBridgeRuntime = hostBridge
 const longSurface: HostLongConstructor = Long
@@ -40,15 +42,47 @@ const rejectsMalformedHostConfig = (auth: HostAuthenticationState): void => {
 	void misspelledOption
 }
 
+// The legacy main-entrypoint upload stays MediaType-only, so a callback
+// written against MediaType (the waUploadToServer pattern) still assigns
+// under strictFunctionTypes. Sticker packs use stickerPackUpload instead.
+const acceptsLegacyMainUpload = (): void => {
+	const legacyUpload: NonNullable<MediaGenerationOptions['upload']> = async (_media, opts) => {
+		const mediaType: MediaType = opts.mediaType
+		void mediaType
+		return {
+			url: 'https://example.test/media',
+			directPath: '/media',
+			mediaKey: new Uint8Array(32),
+			fileEncSha256: new Uint8Array(32),
+			fileSha256: new Uint8Array(32),
+			fileLength: 0
+		}
+	}
+	const stickerUpload: NonNullable<MediaGenerationOptions['stickerPackUpload']> = async (_media, opts) => {
+		const mediaType: 'sticker-pack' = opts.mediaType
+		void mediaType
+		return {
+			url: 'https://example.test/pack.zip',
+			directPath: '/pack.zip',
+			mediaKey: new Uint8Array(32),
+			fileEncSha256: new Uint8Array(32),
+			fileSha256: new Uint8Array(32),
+			fileLength: 0
+		}
+	}
+	void legacyUpload
+	void stickerUpload
+}
+
 const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WAMessage): void => {
 	const sentMessage: Promise<WAMessage> = socket.sendMessage('120@g.us', { text: 'hello' })
 	void sentMessage.then(message => void message.key.id)
 	const content: HostAnyMessageContent = { text: 'hello' }
 	const options: HostMessageGenerationOptions = { messageId: 'MSG1', quoted: priorMessage, broadcast: true }
-	// Sticker packs route only through a custom upload and arrive as
+	// Sticker packs route only through stickerPackUpload and arrive as
 	// 'sticker-pack', which the callback type must admit without a cast.
-	const stickerUpload: NonNullable<HostMessageGenerationOptions['upload']> = async (media, opts) => {
-		const mediaType: string = opts.mediaType === 'sticker-pack' ? 'sticker-pack' : opts.mediaType
+	const stickerUpload: NonNullable<HostMessageGenerationOptions['stickerPackUpload']> = async (media, opts) => {
+		const mediaType: 'sticker-pack' = opts.mediaType
 		void mediaType
 		return {
 			url: 'https://example.test/pack.zip',
@@ -59,7 +93,7 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 			fileLength: media.length
 		}
 	}
-	void socket.sendMessage('120@g.us', { text: 'pack' }, { upload: stickerUpload })
+	void socket.sendMessage('120@g.us', { text: 'pack' }, { stickerPackUpload: stickerUpload })
 	void socket.sendMessage('120@g.us', { text: 'reply' }, { quoted: priorMessage })
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content
@@ -95,6 +129,7 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 describe('host socket declarations', () => {
 	it('include the complete callable operation surface', () => {
 		assert.equal(typeof acceptsCompleteHostSocketSurface, 'function')
+		assert.equal(typeof acceptsLegacyMainUpload, 'function')
 		assert.equal(typeof acceptsCustomRuntimeCrypto, 'function')
 		assert.equal(typeof rejectsMalformedHostConfig, 'function')
 		assert.deepEqual(incompleteBridge, {})

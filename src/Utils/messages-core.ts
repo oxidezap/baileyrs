@@ -493,7 +493,8 @@ export const generateWAMessageContent = async (
 			logger: options.logger,
 			jid: options.jid,
 			options: options.options,
-			upload: options.upload
+			upload: options.upload,
+			stickerPackUpload: options.stickerPackUpload
 		})
 	} else if (hasNonNullishProperty(message, 'text')) {
 		const extContent = { text: message.text } as WATextMessage

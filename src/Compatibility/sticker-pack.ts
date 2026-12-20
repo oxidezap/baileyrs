@@ -253,7 +253,8 @@ export interface StickerPackPrepareOptions {
 	logger?: ILogger
 	jid?: string
 	options?: RequestInit
-	upload?: (media: Buffer, opts: { mediaType: MediaType | 'sticker-pack' }) => Promise<UploadMediaResult>
+	upload?: (media: Buffer, opts: { mediaType: MediaType }) => Promise<UploadMediaResult>
+	stickerPackUpload?: (media: Buffer, opts: { mediaType: 'sticker-pack' }) => Promise<UploadMediaResult>
 }
 
 /**
@@ -268,7 +269,15 @@ export const prepareStickerPackMessage = async (
 	options: StickerPackPrepareOptions
 ): Promise<proto.Message.IStickerPackMessage> => {
 	validatePack(pack, options.jid)
-	if (!options.upload) {
+	// The legacy upload is typed MediaType-only, so a sticker pack reaches
+	// it through this one internal adapter; callers needing a typed
+	// 'sticker-pack' token use stickerPackUpload and cast nothing.
+	const stickerUpload =
+		options.stickerPackUpload ??
+		(options.upload
+			? async (media: Buffer) => options.upload!(media, { mediaType: 'sticker-pack' as MediaType })
+			: undefined)
+	if (!stickerUpload) {
 		throw new Boom(
 			'sticker pack upload needs a custom upload function (options.upload): the bridge codec does not support the sticker-pack media type yet',
 			{ statusCode: 501 }
@@ -324,7 +333,7 @@ export const prepareStickerPackMessage = async (
 		...stickers.map((sticker, index) => ({ name: sticker.fileName, data: webps[index]! })),
 		{ name: trayIconFileName, data: trayIcon }
 	])
-	const packResult = await options.upload(zip, { mediaType: 'sticker-pack' })
+	const packResult = await stickerUpload(zip, { mediaType: 'sticker-pack' })
 	options.logger?.debug({ stickerPackId, stickers: stickers.length }, 'uploaded sticker pack')
 	if (!packResult.directPath) {
 		throw new Boom('the sticker pack upload returned no directPath', { statusCode: 500 })
