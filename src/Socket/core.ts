@@ -60,7 +60,7 @@ import type { MediaDownloadOptions } from '../Utils/messages-media-core.ts'
 import { assertNodeErrorFree } from '../WABinary/generic-utils.ts'
 import type { proto } from '../WAProto/runtime.ts'
 import { makeBlockingMethods } from './blocking.ts'
-import { makeBusinessMethods } from './business.ts'
+import { makeBusinessDirectoryMethods, makeBusinessMethods } from './business.ts'
 import { makeChatActionMethods } from './chat-actions.ts'
 import { makeContactMethods } from './contacts.ts'
 import { makeCommunityMethods } from './communities.ts'
@@ -1855,6 +1855,7 @@ const createWASocketFactoryInner = (
 		...makeStanzaResponseMethods(ctx),
 		...makePresenceMethods(ctx),
 		...makeBlockingMethods(ctx),
+		...makeBusinessDirectoryMethods(ctx),
 		...makeNewsletterMethods(ctx),
 		...makeBusinessMethods(ctx),
 		...makeServerQueryMethods(ctx),

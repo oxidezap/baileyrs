@@ -78,8 +78,8 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	void sentMessage.then(message => void message.key.id)
 	const content: HostAnyMessageContent = { text: 'hello' }
 	const options: HostMessageGenerationOptions = { messageId: 'MSG1', quoted: priorMessage, broadcast: true }
-	// Sticker packs route only through stickerPackUpload with the literal
-	// 'sticker-pack' token, so the callback receives it without a cast.
+	// Sticker packs arrive as 'sticker-pack', which MediaType includes per
+	// upstream 7.2.4, so the callback discriminates it without a cast.
 	const stickerUpload: NonNullable<HostMessageGenerationOptions['stickerPackUpload']> = async (media, opts) => {
 		const mediaType: 'sticker-pack' = opts.mediaType
 		void mediaType

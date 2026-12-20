@@ -2,8 +2,10 @@ import type { OrderResult, BusinessProfileUpdateInput } from '@oxidezap/whatsapp
 import type { CatalogPage, CollectionsPage, GetCatalogOptions, ProductCreate, ProductUpdate } from '../Types/Product.ts'
 import type { UpdateBussinesProfileProps } from '../Types/Bussines.ts'
 import type { WAMediaUpload } from '../Types/Message.ts'
+import { bridgeBusinessAgentToBaileys, type BridgeBusinessAgentResult } from '../Compatibility/socket-results.ts'
+import type { BusinessAgent } from '../Types/index.ts'
 import { Boom } from '../Utils/boom.ts'
-import { jidNormalizedUser } from '../WABinary/jid-utils.ts'
+import { jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import type { SocketContext } from './types.ts'
 
 /**
@@ -133,5 +135,66 @@ export const makeBusinessMethods = (ctx: SocketContext) => {
 			noProductWriteRoute('productUpdate', productId, update),
 
 		productDelete: async (productIds: string[]): Promise<never> => noProductWriteRoute('productDelete', productIds)
+	}
+}
+
+/**
+ * The directory reads this adapter needs from the bridge client. Declared
+ * locally until a released bridge carries them in its own types, so this
+ * compiles against older bridge builds and refuses cleanly on them.
+ */
+export interface BusinessDirectoryBridge {
+	getBusinessAgents(): Promise<BridgeBusinessAgentResult[]>
+	getAssignedAgent(jid: string): Promise<BridgeBusinessAgentResult | undefined>
+	getAssignedChats(agentId: string): Promise<string[]>
+}
+
+const businessDirectoryBridge = (client: unknown): BusinessDirectoryBridge => {
+	const candidate = client as Partial<BusinessDirectoryBridge>
+	if (
+		typeof candidate.getBusinessAgents !== 'function' ||
+		typeof candidate.getAssignedAgent !== 'function' ||
+		typeof candidate.getAssignedChats !== 'function'
+	) {
+		throw new Boom('business directory reads are not available yet: the installed bridge does not expose them', {
+			statusCode: 501
+		})
+	}
+	return candidate as BusinessDirectoryBridge
+}
+
+// Mirrors upstream requireChat: the JID must look like user@server with a
+// decodable user part, and reads use the normalized form.
+const requireChatJid = (jid: string): string => {
+	const chat = /^[^@\s]+@[^@\s]+$/.test(jid) && jidDecode(jid)?.user ? jidNormalizedUser(jid) : undefined
+	if (!chat) throw new Boom('Invalid chat JID', { statusCode: 400 })
+	return chat
+}
+
+// Mirrors upstream agentIdOf: a string passes through untrimmed, an agent
+// object contributes its id, and a blank result is a 400 before any read.
+const businessAgentIdOf = (agent: string | BusinessAgent): string => {
+	const id = typeof agent === 'string' ? agent : agent?.id
+	if (!id?.trim()) throw new Boom('Missing business agent ID', { statusCode: 400 })
+	return id
+}
+
+export const makeBusinessDirectoryMethods = (ctx: SocketContext) => {
+	return {
+		getAgents: async (): Promise<BusinessAgent[]> => {
+			const agents = await ctx.withClient(client => businessDirectoryBridge(client).getBusinessAgents())
+			return agents.map(agent => bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined))
+		},
+
+		getChatAssignment: async (jid: string): Promise<BusinessAgent | undefined> => {
+			const chat = requireChatJid(jid)
+			const agent = await ctx.withClient(client => businessDirectoryBridge(client).getAssignedAgent(chat))
+			return agent ? bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined) : undefined
+		},
+
+		getAssignedChats: async (agent: string | BusinessAgent): Promise<string[]> => {
+			const agentId = businessAgentIdOf(agent)
+			return ctx.withClient(client => businessDirectoryBridge(client).getAssignedChats(agentId))
+		}
 	}
 }
