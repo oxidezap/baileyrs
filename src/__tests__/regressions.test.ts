@@ -761,6 +761,52 @@ describe('dispatch: receipt fan-out', () => {
 		expect(run('delivered', ['A'])[0]?.receipt.receiptTimestamp).toBe(1730000000)
 	})
 
+	it('routes group played receipts into receipt.playedTimestamp', () => {
+		const updates =
+			collect(
+				{
+					type: 'receipt',
+					data: {
+						source: {
+							chat: jid('120363', 'g.us'),
+							sender: jid('5511'),
+							is_group: true,
+							is_from_me: false
+						},
+						message_ids: ['G1'],
+						type: 'played',
+						timestamp: 1730000002
+					}
+				},
+				'message-receipt.update'
+			)[0] ?? []
+		expect(updates[0]?.receipt.playedTimestamp).toBe(1730000002)
+		expect(updates[0]?.receipt.readTimestamp).toBeUndefined()
+	})
+
+	it('routes group sender receipts to receiptTimestamp, not readTimestamp', () => {
+		const updates =
+			collect(
+				{
+					type: 'receipt',
+					data: {
+						source: {
+							chat: jid('120363', 'g.us'),
+							sender: jid('5511'),
+							is_group: true,
+							is_from_me: false
+						},
+						message_ids: ['G2'],
+						type: 'sender',
+						timestamp: 1730000003
+					}
+				},
+				'message-receipt.update'
+			)[0] ?? []
+		expect(updates[0]?.receipt.receiptTimestamp).toBe(1730000003)
+		expect(updates[0]?.receipt.readTimestamp).toBeUndefined()
+	})
+
 	it('attributes a group receipt to its acknowledging participant when is_group is false', () => {
 		const updates =
 			collect(
@@ -961,6 +1007,107 @@ describe('dispatch: business agents, assignments and usernames', () => {
 			[{ id: '1000@lid', username: undefined }],
 			[{ id: '1000@lid', username: 'alice' }]
 		])
+	})
+
+	it('a history snapshot username change re-arms username learning', () => {
+		const { ctx, ev } = makeCtx()
+		const updates: BaileysEventMap['contacts.update'][] = []
+		ev.on('contacts.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+		const lid = jid('1000', 'lid')
+
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+		handler({
+			type: 'history_sync',
+			data: {
+				syncType: HSType.RECENT,
+				conversations: [{ id: '1000@lid', username: 'bob', messages: [] }]
+			}
+		} as never)
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+
+		expect(updates).toEqual([[{ id: '1000@lid', username: 'alice' }], [{ id: '1000@lid', username: 'alice' }]])
+	})
+
+	it('a buffered history chunk without username does not hide a later removal', () => {
+		const { ctx } = makeCtx()
+		const buffered = makeEventBuffer(noopLogger as never)
+		;(ctx as { ev: typeof buffered }).ev = buffered
+		const ev = buffered
+		const historyPayloads: BaileysEventMap['messaging-history.set'][] = []
+		const updates: BaileysEventMap['contacts.update'][] = []
+		ev.on('messaging-history.set', payload => historyPayloads.push(payload))
+		ev.on('contacts.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+		const lid = jid('1000', 'lid')
+
+		ev.buffer()
+		handler({
+			type: 'history_sync',
+			data: { syncType: HSType.RECENT, conversations: [{ id: '1000@lid', username: 'alice', messages: [] }] }
+		} as never)
+		handler({
+			type: 'history_sync',
+			data: { syncType: HSType.RECENT, conversations: [{ id: '1000@lid', messages: [] }] }
+		} as never)
+		ev.flush()
+
+		// The buffer keeps the earlier username in the emitted payload.
+		expect(historyPayloads.at(-1)?.contacts[0]?.username).toBe('alice')
+
+		handler({ type: 'username_delete', data: { lid } } as never)
+		expect(updates).toEqual([[{ id: '1000@lid', username: undefined }]])
+		expect('username' in (updates[0]?.[0] ?? {})).toBe(true)
+	})
+
+	it('a live username learned while buffering is not suppressed by a later history snapshot', () => {
+		const { ctx } = makeCtx()
+		const buffered = makeEventBuffer(noopLogger as never)
+		;(ctx as { ev: typeof buffered }).ev = buffered
+		const ev = buffered
+		const seen: Array<readonly [string, string | undefined]> = []
+		ev.on('messaging-history.set', payload => seen.push(['history', payload.contacts[0]?.username]))
+		ev.on('contacts.update', payload => seen.push(['update', payload[0]?.username]))
+		const handler = makeEventHandler(ctx)
+		const lid = jid('1000', 'lid')
+
+		ev.buffer()
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+		handler({
+			type: 'history_sync',
+			data: { syncType: HSType.RECENT, conversations: [{ id: '1000@lid', username: 'bob', messages: [] }] }
+		} as never)
+		ev.flush()
+
+		// Consumers see history bob first, then the earlier live alice
+		// wins as the final emitted state.
+		expect(seen).toEqual([
+			['history', 'bob'],
+			['update', 'alice']
+		])
+
+		// A later live set for bob must still emit, not be deduped away
+		// against a cache value consumers never ended up with.
+		handler({ type: 'username_set', data: { lid, username: 'bob' } } as never)
+		expect(seen.at(-1)).toEqual(['update', 'bob'])
+	})
+
+	it('history usernames key canonically by bare user, so a replayed live set stays silent', () => {
+		const { ctx, ev } = makeCtx()
+		const updates: BaileysEventMap['contacts.update'][] = []
+		ev.on('contacts.update', payload => updates.push(payload))
+		const handler = makeEventHandler(ctx)
+		const lid = jid('1000', 'lid')
+
+		handler({
+			type: 'history_sync',
+			data: { syncType: HSType.RECENT, conversations: [{ id: '1000:5@lid', username: 'alice', messages: [] }] }
+		} as never)
+		handler({ type: 'username_set', data: { lid, username: 'alice' } } as never)
+		expect(updates).toEqual([])
+
+		handler({ type: 'username_set', data: { lid, username: 'bob' } } as never)
+		expect(updates).toEqual([[{ id: '1000@lid', username: 'bob' }]])
 	})
 
 	it('fetchBlocklist emits blocklist.set with the fetched list', async () => {
