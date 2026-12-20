@@ -3,6 +3,7 @@ import type { QuickReplyAction } from '../Types/Bussines.ts'
 import type { LabelActionBody } from '../Types/Label.ts'
 import type { ChatModification } from '../Types/index.ts'
 import { Boom } from '../Utils/boom.ts'
+import { requireBusinessDirectoryBridge } from './business.ts'
 import type { SocketContext } from './types.ts'
 
 /**
@@ -125,6 +126,16 @@ export const makeChatActionMethods = (ctx: SocketContext) => {
 					await client.addMessageLabel(mod.addMessageLabel.labelId, jid, mod.addMessageLabel.messageId)
 				} else if ('removeMessageLabel' in mod) {
 					await client.removeMessageLabel(mod.removeMessageLabel.labelId, jid, mod.removeMessageLabel.messageId)
+				} else if ('chatAssignment' in mod) {
+					// Direct chatModify assignment, as upstream: no agent or chat
+					// validation and no PN to LID conversion on this path. The
+					// assignChat sugar owns those. An empty agent id clears.
+					const bridge = requireBusinessDirectoryBridge(client, ['assignChat', 'unassignChat'])
+					if (mod.chatAssignment.agentId) {
+						await bridge.assignChat(jid, mod.chatAssignment.agentId)
+					} else {
+						await bridge.unassignChat(jid)
+					}
 				} else if ('quickReply' in mod) {
 					// Upstream's `timestamp` is the app-state index key, the same slot
 					// the core calls `id`. Deleting is the same upsert with `deleted`.
