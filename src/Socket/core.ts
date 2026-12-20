@@ -492,6 +492,8 @@ const createWASocketFactoryInner = (
 	let destroyPromise: Promise<void> | undefined
 	/** Bumped per generation; stale async completions compare against it before acting. */
 	let generationSeq = 0
+	/** Bumped on every `disconnect()` intent; a queued `connect()` compares its entry value after joining teardown. */
+	let disconnectSeq = 0
 	/** True while a generation's `init()` (including its failure handling) has not settled. */
 	let generationInFlight = false
 	/**
@@ -658,7 +660,21 @@ const createWASocketFactoryInner = (
 		const done = (async () => {
 			try {
 				if (mode === 'cycle') await owner.cycle(error)
-				else await owner.discard()
+				else {
+					// A failed attempt that already adopted a client still owes
+					// its connection cleanups: discard frees the client without
+					// teardown, which is the only other place handlers run.
+					if (owner.peek()) {
+						runningEndHandlers = true
+						try {
+							runConnectionCleanups()
+							await runConnectionEndHandlers(error)
+						} finally {
+							runningEndHandlers = false
+						}
+					}
+					await owner.discard()
+				}
 			} catch (err) {
 				logger.error({ err }, 'failed to tear down the socket generation')
 			}
@@ -1269,6 +1285,9 @@ const createWASocketFactoryInner = (
 
 	const logout = async (msg?: string) => {
 		terminalLogout = true
+		// Recorded before the bridge call so its loggedOut dispatch (and
+		// our fallback below) publish as locally initiated, not server.
+		pendingInitiator = 'local'
 		user = undefined
 		const logoutError = new Boom(msg || 'Logged out', { statusCode: DisconnectReason.loggedOut })
 
@@ -1313,15 +1332,17 @@ const createWASocketFactoryInner = (
 			// arriving while `end()` ran would otherwise be followed by this
 			// stale decision, giving consumers two closes for one logout.
 			if (mayNeedFallback && !terminalClose.hasReported()) {
-				terminalClose.reportNow(() =>
+				terminalClose.reportNow(() => {
+					pendingInitiator = undefined
 					ev.emit('connection.update', {
 						connection: 'close',
 						lastDisconnect: {
 							error: logoutError,
-							date: new Date()
+							date: new Date(),
+							initiatedBy: 'local'
 						}
 					} as Partial<ConnectionState>)
-				)
+				})
 			}
 		}
 
@@ -1362,6 +1383,7 @@ const createWASocketFactoryInner = (
 		if (destroying || terminalLogout) {
 			throw new Boom('The socket was destroyed', { statusCode: DisconnectReason.connectionClosed })
 		}
+		const disconnectSeqAtEntry = disconnectSeq
 		stopReconnecting = false
 		if (status === 'open') return
 		if (status === 'connecting') return ensurePendingConnect()
@@ -1373,6 +1395,12 @@ const createWASocketFactoryInner = (
 		// A failed previous teardown (flush) was already delivered to its
 		// own callers; this new attempt proceeds regardless.
 		if (closingPromise) await closingPromise.catch(() => {})
+		// A disconnect issued after this attempt queued wins over it: the
+		// consumer awaited a shutdown, so starting a generation now would
+		// reopen the socket behind their back.
+		if (disconnectSeq !== disconnectSeqAtEntry) {
+			throw new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
+		}
 		if (destroying || terminalLogout) {
 			throw new Boom('The socket was destroyed', { statusCode: DisconnectReason.connectionClosed })
 		}
@@ -1399,6 +1427,7 @@ const createWASocketFactoryInner = (
 		// still stop the reconnect policy from firing after it returns.
 		cancelReconnectTimer()
 		stopReconnecting = true
+		disconnectSeq++
 		// From inside a connection end handler the teardown is already
 		// running and waiting for that handler: joining it here would
 		// deadlock. Same re-entry protection `end()` already applies.

@@ -47,6 +47,7 @@ interface Harness {
 	creationAttempts: () => number
 	holdCreation: () => void
 	releaseCreation: () => void
+	setFailDeviceProps: (fail: boolean) => void
 	fireConnected: () => void
 	fireLoggedOut: () => void
 	fireDisconnected: () => void
@@ -59,6 +60,7 @@ const makeHarness = (): Harness => {
 	let attempts = 0
 	let gate: Promise<void> | undefined
 	let releaseGate: (() => void) | undefined
+	let failDeviceProps = false
 
 	const factory = createWASocketFactory({
 		...nodeRuntime,
@@ -88,7 +90,12 @@ const makeHarness = (): Harness => {
 						state.autoReconnectCalls.push(enabled)
 					},
 					setInitialPushName: async () => {},
-					setDeviceProps: async () => {},
+					setDeviceProps: async () => {
+						if (failDeviceProps) throw new Error('device props failed')
+					},
+					logout: async () => {
+						handlers?.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } })
+					},
 					getJid: async () => undefined,
 					getLid: async () => undefined,
 					getAccount: async () => undefined,
@@ -130,6 +137,9 @@ const makeHarness = (): Harness => {
 		clients,
 		stores,
 		creationAttempts: () => attempts,
+		setFailDeviceProps: fail => {
+			failDeviceProps = fail
+		},
 		holdCreation: () => {
 			gate = new Promise<void>(resolve => {
 				releaseGate = resolve
@@ -714,6 +724,93 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			assert.ok(cancelled.elapsed < 3_000, `cancelled probe exited promptly (${cancelled.elapsed}ms)`)
 		}
 	)
+
+	it('a post-adopt startup failure still runs connection end handlers', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		let handlerRuns = 0
+		sock.registerConnectionEndHandler(() => {
+			handlerRuns++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const connecting = sock.connect()
+			const outcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			assert.match(await outcome, /Bridge client failed to initialize/)
+			assert.equal(handlerRuns, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(sock.getStatus(), 'closed')
+
+			h.setFailDeviceProps(false)
+			await connectAndOpen(sock, h, 1)
+			assert.equal(await sock.sendNode({ tag: 'iq', attrs: {} }), 'sent:client-2')
+		} finally {
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('app-initiated logout publishes a locally initiated close', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		try {
+			await connectAndOpen(sock, h, 0)
+			await sock.logout()
+			const closes = updates.filter(update => update.connection === 'close')
+			assert.equal(closes.length, 1)
+			assert.equal(closes[0]?.lastDisconnect?.initiatedBy, 'local')
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a queued connect is superseded by a later disconnect', async () => {
+		const h = makeHarness()
+		let releaseFlush!: () => void
+		const flushGate = new Promise<void>(resolve => {
+			releaseFlush = resolve
+		})
+		let flushEntered = false
+		const gatedStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushEntered = true
+				await flushGate
+			}
+		}
+		const auth = { ...(await createAuthenticationState(gatedStore)), store: gatedStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false
+		} as never)
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = sock.disconnect()
+			await waitFor(() => flushEntered, 'teardown flush to start')
+			const queued = sock.connect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			const second = sock.disconnect()
+			releaseFlush()
+			await first
+			await second
+			assert.match(await queued, /Connection Closed/)
+			assert.equal(h.clients.length, 1)
+			assert.equal(sock.getStatus(), 'closed')
+		} finally {
+			releaseFlush()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
 
 	it('a default socket still connects on creation without connect() being called', async () => {
 		const h = makeHarness()
