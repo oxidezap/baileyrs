@@ -5,7 +5,14 @@ import type {
 	MembershipRequestResult,
 	ParticipantChangeResult
 } from '@oxidezap/whatsapp-rust-bridge/host'
-import type { BinaryNode, RecentMessageCacheOptions, WABusinessHoursConfig, WABusinessProfile } from '../Types/index.ts'
+import type {
+	BinaryNode,
+	BusinessAgent,
+	RecentMessageCacheOptions,
+	WABusinessHoursConfig,
+	WABusinessProfile
+} from '../Types/index.ts'
+import { jidDecode } from '../WABinary/jid-utils.ts'
 
 export type ParticipantUpdateResult = {
 	status: string
@@ -33,13 +40,59 @@ export const resolveRecentMessageCacheConfig = (
 	const recentMessages: CacheConfig['recentMessages'] = {}
 	if (recentMessageCache.maxMessages !== undefined) recentMessages.capacity = recentMessageCache.maxMessages
 	const ttlMs = recentMessageCache.ttlMs
-	if (ttlMs !== undefined && ttlMs > 0 && Number.isFinite(ttlMs)) recentMessages.ttlSecs = ttlMs / 1000
+	if (ttlMs !== undefined && ttlMs !== 0 && ttlMs !== Infinity) {
+		// Zero and positive infinity mean no time limit. Everything else
+		// must be a positive whole number of seconds: the bridge cache
+		// config carries whole seconds and its core truncates any
+		// fraction, so a sub-second or fractional-second value would
+		// silently become a different lifetime than the caller
+		// configured. Refuse invalid and fractional values instead of
+		// rounding or ignoring them.
+		if (!Number.isFinite(ttlMs) || ttlMs < 0 || ttlMs % 1000 !== 0) {
+			throw new TypeError(`recentMessageCache.ttlMs must be a whole number of seconds, got ${ttlMs}`)
+		}
+		recentMessages.ttlSecs = ttlMs / 1000
+	}
 	return { ...cache, recentMessages }
 }
 
 /** Translate the neutral blocklist result without exposing transport metadata. */
 export const bridgeBlocklistToBaileys = (entries: readonly BlocklistEntryResult[]): Array<string | undefined> =>
 	entries.map(entry => entry.jid)
+
+/**
+ * The business agent shape the bridge directory reads return. Declared here
+ * structurally so the adapter compiles against released bridge types that
+ * predate the directory operations.
+ */
+export interface BridgeBusinessAgentResult {
+	id: string
+	name: string
+	deviceId?: number
+	deleted: boolean
+	isMe: boolean
+}
+
+/**
+ * Map one directory agent to the public shape, deriving the two fields
+ * upstream derives at read time in describeAgent: the primary device takes
+ * the account name (or verified name), and isMe follows the own device id.
+ * An absent deviceId is unknown, upstream's -1.
+ */
+export const bridgeBusinessAgentToBaileys = (
+	agent: BridgeBusinessAgentResult,
+	me?: { id?: string; name?: string; verifiedName?: string }
+): BusinessAgent => {
+	const deviceId = agent.deviceId ?? -1
+	const ownDevice = me?.id ? (jidDecode(me.id)?.device ?? 0) : undefined
+	return {
+		id: agent.id,
+		name: deviceId === 0 ? me?.name || me?.verifiedName || agent.name : agent.name,
+		deviceId,
+		deleted: agent.deleted,
+		isMe: ownDevice !== undefined && ownDevice === deviceId
+	}
+}
 
 /** Rebuild the public participant node from the bridge's typed response. */
 export const bridgeParticipantChangeToBaileys = (result: ParticipantChangeResult): ParticipantUpdateResult => {
