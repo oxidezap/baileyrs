@@ -17,9 +17,20 @@ describe('socket result compatibility', () => {
 			recentMessages: { capacity: 512, ttlSecs: 300 }
 		})
 		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { ttlMs: 0 }), { recentMessages: {} })
+		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { ttlMs: Infinity }), { recentMessages: {} })
+		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { ttlMs: 2000 }), { recentMessages: { ttlSecs: 2 } })
+		for (const ttlMs of [1500, 500, -1000, NaN, -Infinity]) {
+			assert.throws(
+				() => resolveRecentMessageCacheConfig(undefined, { ttlMs }),
+				/whole number of seconds/,
+				`ttlMs ${ttlMs}`
+			)
+		}
 		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, undefined), undefined)
 		const explicit = { recentMessages: { capacity: 64 } }
 		assert.equal(resolveRecentMessageCacheConfig(explicit, { maxMessages: 512 }), explicit)
+		// Explicit cache configuration wins, so an unused ttlMs is not validated.
+		assert.equal(resolveRecentMessageCacheConfig(explicit, { ttlMs: -1000 }), explicit)
 	})
 
 	it('projects blocklist entries to the public jid list', () => {
