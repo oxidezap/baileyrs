@@ -804,6 +804,138 @@ describe('static export inventory', () => {
 		}
 	})
 
+	it('does not count a local export of a missing imported binding', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-import-missing-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"import { missing, present } from './present.js';",
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					'export { missing as x };'
+				].join('\n'),
+				'present.d.ts': 'export declare const present: string;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// Neither the unproven re-export nor the unused import is a
+			// proven export of the entry.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('x'), false)
+			assert.equal(missing.includes('present'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not count a local export of an ambiguous imported binding', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-import-ambiguous-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"import { x } from './ambiguous-barrel.js';",
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					'export { x as y };'
+				].join('\n'),
+				'ambiguous-barrel.d.ts': "export * from './leafL.js'\nexport * from './leafR.js'\n",
+				'leafL.d.ts': 'export declare const x: string;\n',
+				'leafR.d.ts': 'export declare const x: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('y'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('counts local exports of imported bindings resolved through one binding', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-import-valid-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"import { thing } from './leaf.js';",
+					"import * as ns from './leaf.js';",
+					"import leafDefault from './leafdef.js';",
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					'export { thing as renamed, ns as leafNs, leafDefault as defX };'
+				].join('\n'),
+				'leaf.d.ts': 'export declare const thing: string;\n',
+				'leafdef.d.ts': 'export declare const foo: string;\nexport default foo;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 4)
+			assert.equal(missing.get('renamed'), 'Types/leaf.d.ts')
+			assert.equal(missing.get('leafNs'), 'Types/leaf.d.ts')
+			assert.equal(missing.get('defX'), 'Types/leafdef.d.ts')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('counts one alias-default binding reached through two paths once', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-alias-default-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './barrelA.js'",
+					"export * from './barrelB.js'"
+				].join('\n'),
+				'barrelA.d.ts': "export { default as x } from './leaf.js'\n",
+				'barrelB.d.ts': "export { foo as x } from './leaf.js'\n",
+				'leaf.d.ts': 'export declare const foo: string;\nexport { foo as default };\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			// `export { foo as default }` aliases the foo binding itself, so
+			// both paths reach one binding.
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.get('x'), 'Types/leaf.d.ts')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('keeps both origins of a merged ambient module', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-ambient-merged-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(
+				join(pkg, 'lib/index.d.ts'),
+				[
+					'/// <reference path="./ambient1.d.ts" />',
+					'/// <reference path="./ambient2.d.ts" />',
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export { firstThing, secondThing } from 'ambient-pkg';"
+				].join('\n')
+			)
+			writeFileSync(
+				join(pkg, 'lib/ambient1.d.ts'),
+				"declare module 'ambient-pkg' {\n  export const firstThing: number;\n}\n"
+			)
+			writeFileSync(
+				join(pkg, 'lib/ambient2.d.ts'),
+				"declare module 'ambient-pkg' {\n  export const secondThing: number;\n}\n"
+			)
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 3)
+			assert.equal(missing.get('firstThing'), 'ambient1.d.ts')
+			assert.equal(missing.get('secondThing'), 'ambient2.d.ts')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('keeps two distinct bindings of one leaf apart', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-same-leaf-'))
 		try {

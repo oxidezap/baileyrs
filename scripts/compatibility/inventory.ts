@@ -166,23 +166,29 @@ const collectExports = (
 		unresolved.push(`${specifier.getText()} imported by ${relative(root, fromPath)}`)
 	}
 	const visitModule = (moduleSymbol: ts.Symbol): void => {
-		const declaration = moduleSymbol.declarations?.[0]
-		const sourceFile =
-			sourceBySymbol.get(moduleSymbol) ??
-			(declaration && ts.isModuleDeclaration(declaration) ? declaration.getSourceFile() : undefined)
+		const declarations = moduleSymbol.declarations ?? []
+		const ambientDeclarations = declarations.filter(
+			(declaration): declaration is ts.ModuleDeclaration =>
+				ts.isModuleDeclaration(declaration) && ts.isStringLiteral(declaration.name)
+		)
+		const sourceFile = sourceBySymbol.get(moduleSymbol) ?? ambientDeclarations[0]?.getSourceFile()
 		if (!sourceFile) return
 		const modulePath = resolve(sourceFile.fileName)
-		const ambientName =
-			declaration && ts.isModuleDeclaration(declaration) && ts.isStringLiteral(declaration.name)
-				? declaration.name.text
-				: undefined
+		const ambientName = ambientDeclarations[0]?.name.text
 		const nodeKey = ambientName !== undefined ? `${modulePath}\u0000ambient:${ambientName}` : modulePath
 		if (graph.has(nodeKey)) return
 		const node: ModuleNode = { explicit: new Map(), pending: new Map(), stars: [] }
 		graph.set(nodeKey, node)
+		// A merged ambient module spreads its declarations over several
+		// files; every one of them introduces this module's exports.
+		const acceptableFiles = new Set(
+			ambientDeclarations.length
+				? ambientDeclarations.map(declaration => resolve(declaration.getSourceFile().fileName))
+				: [modulePath]
+		)
 		for (const exported of checker.getExportsOfModule(moduleSymbol)) {
 			const introducing = exported.declarations?.[0]
-			if (!introducing || resolve(introducing.getSourceFile().fileName) !== modulePath) continue
+			if (!introducing || !acceptableFiles.has(resolve(introducing.getSourceFile().fileName))) continue
 			// A named re-export is proven only through the same tri-state
 			// resolution as stars: the target module and name must resolve
 			// to one binding. Namespace re-exports bind the module itself.
@@ -210,12 +216,53 @@ const collectExports = (
 				noteUnresolved(ancestor.moduleSpecifier, modulePath)
 				continue
 			}
-			node.explicit.set(exported.name, bindingOf(exported, modulePath))
+			// A local export list over an imported binding is proven only
+			// through the same tri-state resolution as a direct re-export:
+			// the import's target module and name must resolve to one
+			// binding. A namespace import binds the target module itself.
+			// Imports no export uses are never inspected.
+			if (ts.isExportSpecifier(introducing) && ts.isExportDeclaration(ancestor) && !ancestor.moduleSpecifier) {
+				const localTarget = checker.getExportSpecifierLocalTargetSymbol(introducing)
+				const localDeclaration = localTarget?.declarations?.[0]
+				if (!localTarget || !localDeclaration) continue
+				if (
+					ts.isImportSpecifier(localDeclaration) ||
+					ts.isNamespaceImport(localDeclaration) ||
+					ts.isImportClause(localDeclaration)
+				) {
+					let importNode: ts.Node = localDeclaration
+					while (importNode.parent && !ts.isImportDeclaration(importNode)) importNode = importNode.parent
+					if (!ts.isImportDeclaration(importNode)) continue
+					const target = resolveSpecifierTarget(importNode.moduleSpecifier, modulePath)
+					if (!target) {
+						noteUnresolved(importNode.moduleSpecifier, modulePath)
+						continue
+					}
+					if (ts.isNamespaceImport(localDeclaration)) {
+						const targetPath = resolve(target.source.fileName)
+						node.explicit.set(exported.name, {
+							key: `namespace:${target.key}`,
+							origin: relative(root, isWithin(root, targetPath) ? targetPath : modulePath).replaceAll('\\', '/')
+						})
+					} else {
+						node.pending.set(exported.name, {
+							childPath: target.key,
+							targetName: ts.isImportSpecifier(localDeclaration)
+								? (localDeclaration.propertyName ?? localDeclaration.name).text
+								: 'default'
+						})
+					}
+					visitModule(target.symbol)
+					continue
+				}
+			}
+			node.explicit.set(exported.name, bindingOf(exported, resolve(introducing.getSourceFile().fileName)))
 		}
-		const statements =
-			declaration && ts.isModuleDeclaration(declaration) && declaration.body && ts.isModuleBlock(declaration.body)
-				? declaration.body.statements
-				: sourceFile.statements
+		const statements = ambientDeclarations.length
+			? ambientDeclarations.flatMap(declaration =>
+					declaration.body && ts.isModuleBlock(declaration.body) ? [...declaration.body.statements] : []
+				)
+			: sourceFile.statements
 		for (const statement of statements) {
 			if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue
 			const target = resolveSpecifierTarget(statement.moduleSpecifier, modulePath)
