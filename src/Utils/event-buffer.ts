@@ -453,7 +453,12 @@ export const makeEventBuffer = (
 	//   emitting each unit, so a throwing listener consumes its unit
 	//   exactly once and leaves every unstarted unit queued behind the
 	//   cursor for the next flush, which drains them by becoming owner
-	//   again -- no fictitious buffer cycle needed.
+	//   again -- no fictitious buffer cycle needed. Within a unit, the
+	//   dispatcher delivers one type at a time; when a listener throws,
+	//   the types it had not reached yet are re-queued as one remainder
+	//   unit right behind the cursor (built only on that error path), so
+	//   the retry delivers exactly the unstarted types. The throwing
+	//   type counts as started and is never replayed.
 	// - A nested flush never splices or drains: with a buffer open it
 	//   cuts and enqueues behind the owner's units and returns true;
 	//   without one it cuts nothing and returns false.
@@ -472,7 +477,9 @@ export const makeEventBuffer = (
 	let pendingUpsertType: BaileysEventMap['messages.upsert']['type'] | undefined
 
 	ev.on('event', (events: BaileysEventData) => {
-		for (const event of Object.keys(events) as BaileysEvent[]) {
+		const keys = Object.keys(events) as BaileysEvent[]
+		for (let index = 0; index < keys.length; index++) {
+			const event = keys[index]!
 			if (event === 'connection.update') {
 				// Delivered listener by listener, unlike every other event.
 				// `EventEmitter.emit()` stops at the first listener that throws,
@@ -502,7 +509,17 @@ export const makeEventBuffer = (
 				}
 				continue
 			}
-			ev.emit(event, events[event])
+			try {
+				ev.emit(event, events[event])
+			} catch (err) {
+				if (index + 1 < keys.length) {
+					const remaining = Object.fromEntries(
+						keys.slice(index + 1).map(restEvent => [restEvent, events[restEvent]])
+					) as BaileysEventData
+					deliveryQueue.splice(deliveryCursor, 0, remaining)
+				}
+				throw err
+			}
 		}
 	})
 

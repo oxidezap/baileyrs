@@ -613,6 +613,51 @@ describe('event buffer — delivery queue ordering and failure recovery (7.2 div
 		expect(attempts).toEqual(['agent-1', 'agent-2', 'agent-3'])
 		expect(delivered).toEqual(['groups:First', 'agent:agent-2', 'groups:After', 'agent:agent-3'])
 	})
+
+	it('keeps unstarted types of a consolidated batch queued after a listener throws', () => {
+		const ev = makeEventBuffer(logger)
+		const attempts: string[] = []
+		const delivered: string[] = []
+		let throwing = true
+		ev.on('chats.upsert', () => {
+			attempts.push('chats.upsert')
+			if (throwing) throw new Error('listener failed')
+			delivered.push('chats.upsert')
+		})
+		ev.on('messages.upsert', event => {
+			delivered.push(`messages.upsert:${event.messages.length}:${event.type}`)
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			delivered.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('chats.upsert', [{ id: '123@s.whatsapp.net' }])
+		ev.emit('messages.upsert', {
+			messages: [{ key: { remoteJid: '123@s.whatsapp.net', id: 'm1', fromMe: false } } as never],
+			type: 'append'
+		})
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+
+		let thrown: unknown
+		try {
+			ev.flush()
+		} catch (err) {
+			thrown = err
+		}
+		expect(thrown).toBeInstanceOf(Error)
+		expect((thrown as Error).message).toBe('listener failed')
+		expect(attempts).toEqual(['chats.upsert'])
+		expect(delivered).toEqual([])
+
+		// No new buffer cycle: the retry flush resumes only what was never started,
+		// ahead of the held assignment, without replaying chats.upsert.
+		throwing = false
+		expect(ev.flush()).toBe(true)
+		expect(attempts).toEqual(['chats.upsert'])
+		expect(delivered).toEqual(['messages.upsert:1:append', 'agent:agent-1'])
+		expect(ev.flush()).toBe(false)
+	})
 })
 
 describe('event buffer — nested flush without a new buffer (7.2 divergence)', () => {
