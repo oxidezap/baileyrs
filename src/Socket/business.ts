@@ -3,8 +3,16 @@ import type { CatalogPage, CollectionsPage, GetCatalogOptions, ProductCreate, Pr
 import type { UpdateBussinesProfileProps } from '../Types/Bussines.ts'
 import type { WAMediaUpload } from '../Types/Message.ts'
 import { bridgeBusinessAgentToBaileys, type BridgeBusinessAgentResult } from '../Compatibility/socket-results.ts'
+import {
+	deadlineExpired,
+	directoryAcquireTimeoutError,
+	directoryReadTimeoutError,
+	directorySyncTimeoutError,
+	type DirectoryDeadline,
+	invokeChecked,
+	withDirectoryDeadline
+} from '../Compatibility/internal/directory-deadline.ts'
 import type { BusinessAgent, SignalRepositoryWithLIDStore } from '../Types/index.ts'
-import { unrefTimer } from '../Runtime/bytes.ts'
 import { Boom } from '../Utils/boom.ts'
 import { isPnUser, jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
 import type { SocketContext } from './types.ts'
@@ -197,111 +205,6 @@ const gatedBusinessDirectoryBridge = (client: unknown): BusinessDirectoryBridge 
 }
 
 /**
- * End-to-end deadline for one directory read, spanning the wait for
- * the shared client to initialize, every gated or legacy bridge read,
- * and the on-demand sync. One monotonic clock (`performance.now()`)
- * and one timer govern the whole call, sensitive to the phase at
- * expiry: acquiring or reading rejects with 408, while syncing wakes
- * the sync await so it can refuse with 409 — but only after a real
- * incomplete evaluation and a sync that was actually started. Every
- * bridge step is invoked through a thunk that checks expiry first, so
- * an already-expired deadline never starts another read or sync, and
- * a step that settles before the deadline keeps its own result or
- * rejection untouched. The deadline only abandons this call's awaits:
- * it never cancels or restarts the shared client or the coalesced
- * core sync, and the timer is cleared on settle.
- */
-type DirectoryDeadline = {
-	startedAt: number
-	timeoutMs: number
-	phase: 'acquiring' | 'reading' | 'syncing'
-	expired: boolean
-	timeoutPromise: Promise<never>
-	syncWakeupPromise: Promise<void>
-	wakeSync: () => void
-	timer: unknown
-}
-
-const directoryAcquireTimeoutError = (): Error =>
-	new Boom('Timed out waiting for the client to initialize for a business directory read', { statusCode: 408 })
-const directoryReadTimeoutError = (): Error =>
-	new Boom('Timed out waiting for a business directory read', { statusCode: 408 })
-const directorySyncTimeoutError = (): Error =>
-	new Boom('Timed out waiting for chat assignment sync', { statusCode: 408 })
-
-const createDirectoryDeadline = (timeoutMs: number): DirectoryDeadline => {
-	let rejectTimeout: (error: unknown) => void = () => {}
-	let wakeSync: () => void = () => {}
-	const timeoutPromise = new Promise<never>((_resolve, reject) => {
-		rejectTimeout = reject
-	})
-	const syncWakeupPromise = new Promise<void>(resolve => {
-		wakeSync = resolve
-	})
-	const deadline: DirectoryDeadline = {
-		startedAt: performance.now(),
-		timeoutMs,
-		phase: 'acquiring',
-		expired: false,
-		timeoutPromise,
-		syncWakeupPromise,
-		wakeSync,
-		timer: undefined
-	}
-	deadline.timer = unrefTimer(
-		setTimeout(() => {
-			deadline.expired = true
-			if (deadline.phase === 'syncing') {
-				// The sync await converts this wakeup into the 409 shaped
-				// by the incomplete evaluation that preceded it.
-				deadline.wakeSync()
-			} else if (deadline.phase === 'acquiring') {
-				rejectTimeout(directoryAcquireTimeoutError())
-			} else {
-				rejectTimeout(directoryReadTimeoutError())
-			}
-		}, timeoutMs)
-	)
-	return deadline
-}
-
-const deadlineExpired = (deadline: DirectoryDeadline): boolean => {
-	if (!deadline.expired && performance.now() - deadline.startedAt >= deadline.timeoutMs) {
-		deadline.expired = true
-	}
-	return deadline.expired
-}
-
-const withDirectoryDeadline = async <T>(
-	ctx: SocketContext,
-	operation: (deadline: DirectoryDeadline | undefined) => Promise<T>
-): Promise<T> => {
-	const timeoutMs = ctx.fullConfig.defaultQueryTimeoutMs
-	if (!timeoutMs || timeoutMs <= 0) return operation(undefined)
-	const deadline = createDirectoryDeadline(timeoutMs)
-	try {
-		return await Promise.race([operation(deadline), deadline.timeoutPromise])
-	} finally {
-		if (deadline.timer !== undefined) clearTimeout(deadline.timer as ReturnType<typeof setTimeout>)
-	}
-}
-
-/**
- * Invoke one bridge step only if the deadline has not already expired.
- * Checking before invocation means an expired deadline starts no read
- * and no sync at all; a step invoked in time returns or rejects with
- * its own outcome, raced at the top level against the single timer.
- */
-const invokeChecked = async <T>(
-	deadline: DirectoryDeadline | undefined,
-	invoke: () => Promise<T>,
-	makeError: () => Error
-): Promise<T> => {
-	if (deadline && deadlineExpired(deadline)) throw makeError()
-	return invoke()
-}
-
-/**
  * Serve a gated read, syncing on demand once when the collection is
  * incomplete. A sync failure does not mask the outcome: when the sync
  * settles before the deadline, the recheck decides, and a
@@ -415,7 +318,7 @@ export const makeBusinessDirectoryMethods = (
 
 	return {
 		getAgents: async (): Promise<BusinessAgent[]> => {
-			const agents = await withDirectoryDeadline(ctx, deadline =>
+			const agents = await withDirectoryDeadline(ctx.fullConfig.defaultQueryTimeoutMs, deadline =>
 				ctx.withClient(async client => {
 					// The deadline may already have refused this call while
 					// the shared client was initializing; when that client
@@ -440,7 +343,7 @@ export const makeBusinessDirectoryMethods = (
 
 		getChatAssignment: async (jid: string): Promise<BusinessAgent | undefined> => {
 			const chat = requireChatJid(jid)
-			const agent = await withDirectoryDeadline(ctx, deadline =>
+			const agent = await withDirectoryDeadline(ctx.fullConfig.defaultQueryTimeoutMs, deadline =>
 				ctx.withClient(async client => {
 					if (deadline && deadlineExpired(deadline)) throw directoryAcquireTimeoutError()
 					if (deadline) deadline.phase = 'reading'
@@ -461,7 +364,7 @@ export const makeBusinessDirectoryMethods = (
 
 		getAssignedChats: async (agent: string | BusinessAgent): Promise<string[]> => {
 			const agentId = businessAgentIdOf(agent)
-			return withDirectoryDeadline(ctx, deadline =>
+			return withDirectoryDeadline(ctx.fullConfig.defaultQueryTimeoutMs, deadline =>
 				ctx.withClient(async client => {
 					if (deadline && deadlineExpired(deadline)) throw directoryAcquireTimeoutError()
 					if (deadline) deadline.phase = 'reading'
