@@ -1,7 +1,8 @@
-import { chmod, lstat, open, rm } from 'node:fs/promises'
+import { lstat, open } from 'node:fs/promises'
 import type { JsStoreCallbacks } from '@oxidezap/whatsapp-rust-bridge'
 import type { AuthenticationCreds, AuthenticationState } from '../Types/index.ts'
 import { atomicCallbacks, type AtomicRowView } from './atomic-store.ts'
+import { restrictCreatedFile } from './sqlite-created-file.ts'
 import { createDeviceProjection, hasInlineDeviceAccount } from '../Compatibility/legacy-store/device.ts'
 import { projectNativeStore } from '../Compatibility/legacy-store/native-projection.ts'
 import { initAuthCreds } from './generics.ts'
@@ -60,8 +61,12 @@ export type SqliteAuthStateOptions = {
 	 * with owner-only permissions before SQLite writes anything; an
 	 * existing file must already be a regular, non-symlink file with
 	 * no group/other permission bits, and is refused unchanged
-	 * otherwise (never chmodded here). Use `':memory:'` for an
-	 * in-process ephemeral store (useful in tests).
+	 * otherwise (never chmodded here). `dbPath` and its parent
+	 * directories must be trusted, private locations: SQLite opens the
+	 * path by name, so this cannot shield against a third party
+	 * retargeting the database or sidecar names in a shared writable
+	 * directory. Use `':memory:'` for an in-process ephemeral store
+	 * (useful in tests).
 	 *
 	 * A database in the upstream Baileys `useSqliteAuthState` format
 	 * (tables `creds` and `signal_keys`) is rejected explicitly; this
@@ -298,9 +303,19 @@ const validateExistingSidecar = async (sidecarPath: string): Promise<void> => {
  * enforcement there would refuse every real database while proving
  * nothing about ACLs. Missing files are created exclusively at
  * `0600` (a racing creator that wins gets the existing-file
- * validation instead); existing files are validated, never chmodded,
- * except a file this call just created whose filesystem ignored the
- * requested mode, which is tightened or removed before refusing.
+ * validation instead); existing files are validated, never chmodded.
+ * A file this call just created is only ever inspected or tightened
+ * through its own open `FileHandle` while it is still open, never by
+ * pathname after closing; if the filesystem cannot sustain `0600`
+ * even then, opening fails and the caller removes the empty file
+ * this call created. Nothing is deleted here.
+ *
+ * Residual limit: `DatabaseSync(dbPath)` below reopens by pathname,
+ * so the path and its parent directories must be trusted, private
+ * locations. This hardening governs permissions at creation and
+ * validation of pre-existing files; it does not promise protection
+ * against concurrent pathname tampering by third parties in a
+ * shared writable directory.
  */
 const ensureRestrictedDbFile = async (dbPath: string): Promise<void> => {
 	if (dbPath === ':memory:' || process.platform === 'win32') return
@@ -324,17 +339,9 @@ const ensureRestrictedDbFile = async (dbPath: string): Promise<void> => {
 		validateExistingDbFile(await lstat(dbPath), dbPath)
 		return
 	}
-	await handle.close()
-	const created = await lstat(dbPath)
-	if ((Number(created.mode) & 0o077) !== 0) {
-		try {
-			await chmod(dbPath, 0o600)
-			validateExistingDbFile(await lstat(dbPath), dbPath)
-		} catch (err) {
-			await rm(dbPath, { force: true }).catch(() => {})
-			throw err
-		}
-	}
+	// Only the open handle this call created is inspected or tightened,
+	// never by pathname after closing, and nothing is deleted here.
+	await restrictCreatedFile(handle, dbPath)
 }
 
 const openSqlite = async (dbPath: string): Promise<SqliteHandle> => {
