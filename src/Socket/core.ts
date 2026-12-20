@@ -17,7 +17,7 @@ import { bindSignalRepositoryContext, makeDefaultSignalRepository } from '../Com
 import { bridgeBusinessProfileToBaileys } from '../Compatibility/socket-results.ts'
 import { makeStanzaResponseMethods } from '../Compatibility/stanza-responses.ts'
 import { makeParticipatingRefreshHandler } from '../Compatibility/participating-refresh.ts'
-import { makeTaggedMessageWaiter } from '../Compatibility/tagged-message-waiter.ts'
+import { makeQueryFunction, makeTaggedMessageWaiter } from '../Compatibility/tagged-message-waiter.ts'
 import { isRawNodeForwardingEnabled, WebSocketClient } from '../Compatibility/websocket-client.ts'
 import { DEFAULT_CONNECTION_CONFIG, MEDIA_TYPES, type MediaType } from '../Defaults/index.ts'
 import type {
@@ -1003,12 +1003,11 @@ const createWASocketFactoryInner = (
 		ev.emit('connection.update', { reachoutTimeLock: state } as Partial<ConnectionState>)
 		return state
 	}
-	const query = async (node: BinaryNode, timeoutMs?: number): Promise<BinaryNode> => {
-		if (!node.attrs.id) node.attrs.id = generateMessageTag()
+	const query = makeQueryFunction(async (node, timeoutMs) => {
 		const result = (await ctx.withClient(client => client.queryNode(node, timeoutMs))) as BinaryNode
 		assertNodeErrorFree(result)
 		return result
-	}
+	}, generateMessageTag)
 	const waitForMessage = makeTaggedMessageWaiter(ws, logger, fullConfig.defaultQueryTimeoutMs, {
 		setTimeout: runtime.setTimeout,
 		clearTimeout: runtime.clearTimeout

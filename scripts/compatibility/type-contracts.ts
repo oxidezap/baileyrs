@@ -390,9 +390,16 @@ type SocketBoundaryCompatibilityMethods =
 	| 'sendRetryRequest'
 	| 'updateMemberLabel'
 	| 'updateProfilePicture'
-	| 'waitForMessage'
 type SocketBoundaryCompatibilityMethodsExact = Assert<
 	Exact<Pick<LocalSocket, SocketBoundaryCompatibilityMethods>, Pick<UpstreamSocket, SocketBoundaryCompatibilityMethods>>
+>
+
+// Since 7.1 `waitForMessage` throws a 408 Boom on timeout instead of
+// resolving `undefined`, so the local return type is narrower than the
+// pinned rc14 shape. The narrower signature stays assignable to the
+// rc14 one, which keeps existing callers source compatible.
+type WaitForMessageLocalToUpstream = Assert<
+	Assignable<Pick<LocalSocket, 'waitForMessage'>, Pick<UpstreamSocket, 'waitForMessage'>>
 >
 
 // Keep the aliases referenced so no-unused type analysis can prove every
@@ -448,5 +455,6 @@ export type CompatibilityTypeAssertions = [
 	CommunityCompatibilityMethodsExact,
 	CommunityCompatibilityMethodsDropIn,
 	USyncCompatibilityMethodsExact,
-	SocketBoundaryCompatibilityMethodsExact
+	SocketBoundaryCompatibilityMethodsExact,
+	WaitForMessageLocalToUpstream
 ]
