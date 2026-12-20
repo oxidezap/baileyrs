@@ -532,3 +532,54 @@ test('an existing owner-only empty file opens as a fresh store', async () => {
 		}
 	})
 })
+
+test('look-alike Baileyrs objects with wrong schema or type refuse before any write', async () => {
+	const buildRaw = async (dbPath: string, ddl: string[]): Promise<void> => {
+		const raw = new DatabaseSync(dbPath)
+		try {
+			for (const sql of ddl) raw.exec(sql)
+		} finally {
+			raw.close()
+		}
+		await chmod(dbPath, 0o600)
+	}
+	const metaDdl =
+		'CREATE TABLE baileyrs_auth_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); ' +
+		"INSERT INTO baileyrs_auth_meta (key, value) VALUES ('format', 'baileyrs-kv-v1')"
+	const scenarios: string[][] = [
+		// Right names and format marker, wrong kv schema.
+		[metaDdl, 'CREATE TABLE baileyrs_auth_kv (id TEXT PRIMARY KEY)'],
+		// Right kv columns, wrong primary key.
+		[
+			metaDdl,
+			'CREATE TABLE baileyrs_auth_kv (store TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (value))'
+		],
+		// Meta is a view over the correct kv table, not a table.
+		[
+			'CREATE TABLE baileyrs_auth_kv (store TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (store, key))',
+			"CREATE VIEW baileyrs_auth_meta AS SELECT 'format' AS key, 'baileyrs-kv-v1' AS value"
+		]
+	]
+	for (const ddl of scenarios) {
+		await withDbPath(async dbPath => {
+			await buildRaw(dbPath, ddl)
+			const before = tablesOf(dbPath)
+			await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
+			assert.deepEqual(tablesOf(dbPath), before)
+			// Refusal happens before PRAGMA journal_mode=WAL: no sidecars.
+			assert.equal(existsSync(`${dbPath}-wal`), false)
+			assert.equal(existsSync(`${dbPath}-shm`), false)
+		})
+	}
+})
+
+test('flush rejects after close while saveCreds stays a no-op', async () => {
+	await withDbPath(async dbPath => {
+		const auth = await useSqliteAuthState({ dbPath })
+		const store = auth.state.store!
+		await store.flush!()
+		auth.close()
+		await assert.rejects(store.flush!(), /sqlite auth store is closed/)
+		await auth.saveCreds()
+	})
+})

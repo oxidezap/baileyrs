@@ -23,6 +23,10 @@ const permissive = (mode: number | bigint): boolean => (Number(mode) & 0o077) !=
  * itself is left untouched.
  */
 export const restrictCreatedFile = async (handle: CreatedFileHandle, dbPath: string): Promise<void> => {
+	// Capture the primary failure first: a close failure must never mask
+	// it. The close error surfaces only when it is the sole failure.
+	let failure: unknown
+	let failed = false
 	try {
 		let created = await handle.stat()
 		if (permissive(created.mode)) {
@@ -44,7 +48,17 @@ export const restrictCreatedFile = async (handle: CreatedFileHandle, dbPath: str
 				)
 			}
 		}
-	} finally {
-		await handle.close()
+	} catch (err) {
+		failure = err
+		failed = true
 	}
+	try {
+		await handle.close()
+	} catch (err) {
+		if (!failed) {
+			failure = err
+			failed = true
+		}
+	}
+	if (failed) throw failure
 }

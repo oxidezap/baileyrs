@@ -261,7 +261,7 @@ const validateExistingDbFile = (stats: Awaited<ReturnType<typeof lstat>>, dbPath
 	if ((Number(stats.mode) & 0o077) !== 0) {
 		throw new Error(
 			`refusing to open SQLite auth database with permissive mode ${(Number(stats.mode) & 0o777).toString(8)}: ${dbPath}; ` +
-				'chmod 0600 it first (this helper never changes permissions on an existing file)'
+				'stop all writers and confirm this is your own file, then chmod 0600 it yourself (this helper never changes permissions on an existing file)'
 		)
 	}
 }
@@ -292,7 +292,7 @@ const validateExistingSidecar = async (sidecarPath: string): Promise<void> => {
 	if ((Number(stats.mode) & 0o077) !== 0) {
 		throw new Error(
 			`refusing to open SQLite auth database with permissive sidecar mode ${(Number(stats.mode) & 0o777).toString(8)}: ${sidecarPath}; ` +
-				'chmod 0600 it first (this helper never changes permissions on an existing file)'
+				'stop all writers and confirm this is your own file, then chmod 0600 it yourself (this helper never changes permissions on an existing file)'
 		)
 	}
 }
@@ -433,6 +433,15 @@ const rowKeyString = (row: unknown): string => {
 	return key
 }
 
+const rowFieldNumber = (row: unknown, field: string): number => {
+	if (typeof row !== 'object' || row === null || !(field in row))
+		throw new TypeError('sqlite auth store returned a malformed row')
+	const value = (row as Record<string, unknown>)[field]
+	if (typeof value !== 'number' || !Number.isInteger(value))
+		throw new TypeError('sqlite auth store returned a non-integer field')
+	return value
+}
+
 const rowText = (row: unknown, field: string): string | undefined => {
 	if (row === null || row === undefined) return undefined
 	if (typeof row !== 'object' || !(field in row)) throw new TypeError('sqlite auth store returned a malformed row')
@@ -544,9 +553,62 @@ export const useSqliteAuthState = async (
 		}
 		const tables = new Set(tableRows)
 		if (tables.has('creds') || tables.has('signal_keys')) throw upstreamFormatError()
+		// The Baileyrs objects must be real tables carrying exactly the
+		// minimal schema this store creates, primary keys included. A
+		// view or a look-alike table with the right names is another
+		// tool's object and is never adopted. Reads only: refusing
+		// here leaves the file untouched, before `PRAGMA journal_mode`.
+		const ownSchemaValid = (): boolean => {
+			try {
+				const types = new Map<string, string>()
+				for (const row of db
+					.prepare('SELECT name, type FROM sqlite_master WHERE name IN (?, ?)')
+					.iterate(META_TABLE, KV_TABLE)) {
+					const name = rowText(row, 'name')
+					const type = rowText(row, 'type')
+					if (name !== undefined && type !== undefined) types.set(name, type)
+				}
+				if (types.get(META_TABLE) !== 'table' || types.get(KV_TABLE) !== 'table') return false
+				const expected = new Map<string, ReadonlyArray<readonly [string, string, number | null, number]>>([
+					[
+						META_TABLE,
+						[
+							['key', 'TEXT', null, 1],
+							['value', 'TEXT', 1, 0]
+						]
+					],
+					[
+						KV_TABLE,
+						[
+							['store', 'TEXT', 1, 1],
+							['key', 'TEXT', 1, 2],
+							['value', 'BLOB', 1, 0]
+						]
+					]
+				])
+				for (const [table, columns] of expected) {
+					const rows = [...db.prepare(`PRAGMA table_info(${table})`).iterate()]
+					if (rows.length !== columns.length) return false
+					for (let i = 0; i < rows.length; i++) {
+						const column = columns[i]
+						if (!column) return false
+						const [name, type, notnull, pk] = column
+						if (rowText(rows[i], 'name') !== name || rowText(rows[i], 'type') !== type) return false
+						if (rowFieldNumber(rows[i], 'pk') !== pk) return false
+						if (notnull !== null && rowFieldNumber(rows[i], 'notnull') !== notnull) return false
+					}
+				}
+				return true
+			} catch {
+				return false
+			}
+		}
 		if (tables.has(META_TABLE)) {
+			if (tables.size !== 2 || !tables.has(KV_TABLE) || !ownSchemaValid()) {
+				throw unknownFormatError(tableRows)
+			}
 			const format = rowText(db.prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(FORMAT_KEY), 'value')
-			if (format !== FORMAT_VALUE || tables.size !== 2 || !tables.has(KV_TABLE)) {
+			if (format !== FORMAT_VALUE) {
 				throw unknownFormatError(tableRows)
 			}
 		} else if (tables.size > 0) {
@@ -706,6 +768,7 @@ export const useSqliteAuthState = async (
 			},
 			capabilities: { batch: true, enumerate: true, prefixDelete: true },
 			async flush() {
+				assertOpen()
 				// Every write commits before it resolves; nothing is pending.
 			}
 		}
