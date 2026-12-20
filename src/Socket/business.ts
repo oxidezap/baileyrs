@@ -300,18 +300,20 @@ export const makeBusinessDirectoryMethods = (
 	ctx: SocketContext,
 	signalRepository?: Pick<SignalRepositoryWithLIDStore, 'lidMapping'>
 ) => {
-	// Mirrors upstream setChatAssignment: validate the chat, then write
-	// against its LID when the mapping store knows one without a network
-	// lookup, else against the normalized chat as given.
+	// Mirrors upstream setChatAssignment: validate the chat, refuse bridges
+	// without writes before any lookup, then write against its LID when the
+	// mapping store knows one without a network lookup, else against the
+	// normalized chat as given. The lookup runs inside the same withClient
+	// call as the write, on the same client the guard just resolved.
 	const setChatAssignment = async (jid: string, agentId: string): Promise<void> => {
 		const chat = requireChatJid(jid)
-		let target = chat
-		if (isPnUser(chat)) {
-			const lid = await signalRepository?.lidMapping.getLIDForPN(chat)
-			if (lid) target = jidNormalizedUser(lid) ?? chat
-		}
-		await ctx.withClient(client => {
+		await ctx.withClient(async client => {
 			const bridge = requireBusinessDirectoryBridge(client, WRITE_METHODS)
+			let target = chat
+			if (isPnUser(chat)) {
+				const lid = await signalRepository?.lidMapping.getLIDForPN(chat)
+				if (lid) target = jidNormalizedUser(lid) ?? chat
+			}
 			return agentId ? bridge.assignChat(target, agentId) : bridge.unassignChat(target)
 		})
 	}

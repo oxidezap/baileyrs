@@ -276,6 +276,75 @@ describe('business directory reads', () => {
 		})
 	})
 
+	it('refuses writes on a reads-only bridge before any LID lookup', async () => {
+		let lookups = 0
+		const { methods } = setup(
+			{},
+			{
+				lidMapping: {
+					getLIDForPN: async () => {
+						lookups += 1
+						throw new Error('lookup exploded')
+					}
+				}
+			}
+		)
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 501)
+			return true
+		})
+		assert.equal(lookups, 0)
+	})
+
+	it('propagates a LID lookup failure without writing when the bridge can write', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const failure = new Error('lookup exploded')
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async () => {
+						throw failure
+					}
+				}
+			}
+		)
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.equal(error, failure)
+			return true
+		})
+		assert.deepEqual(calls, [])
+	})
+
+	it('writes against the normalized chat when the mapping store knows no LID', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async () => null
+				}
+			}
+		)
+		await methods.assignChat('15550000001@s.whatsapp.net', 'agent-1')
+		assert.deepEqual(calls, [{ method: 'assignChat', args: ['15550000001@s.whatsapp.net', 'agent-1'] }])
+	})
+
 	it('refuses with a 501 when the installed bridge has no directory reads', async () => {
 		const { methods } = setup({})
 		await assert.rejects(methods.getAgents(), error => {
