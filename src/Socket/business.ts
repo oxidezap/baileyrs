@@ -3,6 +3,15 @@ import type { CatalogPage, CollectionsPage, GetCatalogOptions, ProductCreate, Pr
 import type { UpdateBussinesProfileProps } from '../Types/Bussines.ts'
 import type { WAMediaUpload } from '../Types/Message.ts'
 import { bridgeBusinessAgentToBaileys, type BridgeBusinessAgentResult } from '../Compatibility/socket-results.ts'
+import {
+	deadlineExpired,
+	directoryAcquireTimeoutError,
+	directoryReadTimeoutError,
+	directorySyncTimeoutError,
+	type DirectoryDeadline,
+	invokeChecked,
+	withDirectoryDeadline
+} from '../Compatibility/internal/directory-deadline.ts'
 import type { BusinessAgent, SignalRepositoryWithLIDStore } from '../Types/index.ts'
 import { Boom } from '../Utils/boom.ts'
 import { isPnUser, jidDecode, jidNormalizedUser } from '../WABinary/jid-utils.ts'
@@ -149,6 +158,105 @@ export interface BusinessDirectoryBridge {
 	getAssignedChats(agentId: string): Promise<string[]>
 	assignChat(jid: string, agentId: string): Promise<void>
 	unassignChat(jid: string): Promise<void>
+	/**
+	 * Completeness-gated reads. `complete: false` means the synced regular
+	 * collection has not finished a snapshot and the carried value must not
+	 * be read as the directory. A complete empty value is a finished
+	 * snapshot, distinct from incomplete.
+	 */
+	getBusinessAgentsIfComplete?(): Promise<BusinessAgentsIfCompleteResult>
+	getAssignedAgentIfComplete?(jid: string): Promise<AssignedAgentIfCompleteResult>
+	getAssignedChatsIfComplete?(agentId: string): Promise<AssignedChatsIfCompleteResult>
+	/** Replay the regular collection so gated reads can complete. */
+	syncChatAssignments?(): Promise<void>
+}
+
+/** Discriminated gated-read results: incomplete carries no payload. */
+export type BusinessAgentsIfCompleteResult =
+	| { state: 'complete'; agents: BridgeBusinessAgentResult[] }
+	| { state: 'incomplete' }
+export type AssignedAgentIfCompleteResult =
+	| { state: 'complete'; agent: BridgeBusinessAgentResult | undefined }
+	| { state: 'incomplete' }
+export type AssignedChatsIfCompleteResult = { state: 'complete'; chats: string[] } | { state: 'incomplete' }
+
+const GATED_READ_METHODS = [
+	'getBusinessAgentsIfComplete',
+	'getAssignedAgentIfComplete',
+	'getAssignedChatsIfComplete',
+	'syncChatAssignments'
+] as const
+
+/**
+ * The gated bridge surface when this client carries it, `undefined` when
+ * it carries none of it (the legacy reads then apply unchanged) and a
+ * 501 when it carries only part of it, sync included. A partial surface
+ * must never degrade into a misleading 409 without any sync attempt.
+ */
+const gatedBusinessDirectoryBridge = (client: unknown): BusinessDirectoryBridge | undefined => {
+	const candidate = client as Partial<BusinessDirectoryBridge>
+	if (!GATED_READ_METHODS.some(method => typeof candidate[method] === 'function')) return undefined
+	if (GATED_READ_METHODS.some(method => typeof candidate[method] !== 'function')) {
+		throw new Boom('business directory operations are not available yet: the installed bridge does not expose them', {
+			statusCode: 501
+		})
+	}
+	return candidate as BusinessDirectoryBridge
+}
+
+/**
+ * Serve a gated read, syncing on demand once when the collection is
+ * incomplete. A sync failure does not mask the outcome: when the sync
+ * settles before the deadline, the recheck decides, and a
+ * still-incomplete directory refuses with 409 carrying the sync
+ * failure as its cause when there was one. When the deadline itself
+ * forecloses a started sync, the refusal is immediate 409 with the
+ * 408 sync timeout as cause and no recheck is awaited. A deadline
+ * that expires before any sync starts never fabricates a 409: the
+ * caller sees the 408 of the phase that was actually in flight.
+ */
+const readWhenComplete = async <T extends { state: string }>(
+	bridge: BusinessDirectoryBridge,
+	read: () => Promise<T>,
+	deadline?: DirectoryDeadline
+): Promise<Extract<T, { state: 'complete' }>> => {
+	let result = await invokeChecked(deadline, read, directoryReadTimeoutError)
+	if (result.state === 'complete') return result as Extract<T, { state: 'complete' }>
+	if (deadline && deadlineExpired(deadline)) throw directoryReadTimeoutError()
+	let syncError: unknown
+	let syncDeadlineHit = false
+	if (deadline) deadline.phase = 'syncing'
+	try {
+		const syncing = bridge.syncChatAssignments?.()
+		if (syncing) {
+			if (deadline) {
+				const winner = await Promise.race([
+					syncing.then(() => 'sync' as const),
+					deadline.syncWakeupPromise.then(() => 'deadline' as const)
+				])
+				syncDeadlineHit = winner === 'deadline'
+			} else {
+				await syncing
+			}
+		}
+	} catch (error) {
+		syncError = error
+	}
+	if (syncDeadlineHit) {
+		throw new Boom('Chat assignment directory is not synced yet', {
+			statusCode: 409,
+			decorate: { cause: directorySyncTimeoutError() }
+		})
+	}
+	if (deadline) deadline.phase = 'reading'
+	result = await invokeChecked(deadline, read, directoryReadTimeoutError)
+	if (result.state !== 'complete') {
+		throw new Boom('Chat assignment directory is not synced yet', {
+			statusCode: 409,
+			...(syncError ? { decorate: { cause: syncError } } : {})
+		})
+	}
+	return result as Extract<T, { state: 'complete' }>
 }
 
 /**
@@ -212,23 +320,68 @@ export const makeBusinessDirectoryMethods = (
 
 	return {
 		getAgents: async (): Promise<BusinessAgent[]> => {
-			const agents = await ctx.withClient(client =>
-				requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents()
+			const agents = await withDirectoryDeadline(ctx.fullConfig.defaultQueryTimeoutMs, deadline =>
+				ctx.withClient(async client => {
+					// The deadline may already have refused this call while
+					// the shared client was initializing; when that client
+					// later arrives, skip every bridge operation instead of
+					// firing a delayed read or sync nobody is waiting for.
+					if (deadline && deadlineExpired(deadline)) throw directoryAcquireTimeoutError()
+					if (deadline) deadline.phase = 'reading'
+					const gated = gatedBusinessDirectoryBridge(client)
+					if (!gated) {
+						return invokeChecked(
+							deadline,
+							() => requireBusinessDirectoryBridge(client, READ_METHODS).getBusinessAgents(),
+							directoryReadTimeoutError
+						)
+					}
+					const result = await readWhenComplete(gated, () => gated.getBusinessAgentsIfComplete!(), deadline)
+					return result.agents
+				})
 			)
 			return agents.map(agent => bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined))
 		},
 
 		getChatAssignment: async (jid: string): Promise<BusinessAgent | undefined> => {
 			const chat = requireChatJid(jid)
-			const agent = await ctx.withClient(client =>
-				requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat)
+			const agent = await withDirectoryDeadline(ctx.fullConfig.defaultQueryTimeoutMs, deadline =>
+				ctx.withClient(async client => {
+					if (deadline && deadlineExpired(deadline)) throw directoryAcquireTimeoutError()
+					if (deadline) deadline.phase = 'reading'
+					const gated = gatedBusinessDirectoryBridge(client)
+					if (!gated) {
+						return invokeChecked(
+							deadline,
+							() => requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedAgent(chat),
+							directoryReadTimeoutError
+						)
+					}
+					const result = await readWhenComplete(gated, () => gated.getAssignedAgentIfComplete!(chat), deadline)
+					return result.agent
+				})
 			)
 			return agent ? bridgeBusinessAgentToBaileys(agent, ctx.getMe() ?? undefined) : undefined
 		},
 
 		getAssignedChats: async (agent: string | BusinessAgent): Promise<string[]> => {
 			const agentId = businessAgentIdOf(agent)
-			return ctx.withClient(client => requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId))
+			return withDirectoryDeadline(ctx.fullConfig.defaultQueryTimeoutMs, deadline =>
+				ctx.withClient(async client => {
+					if (deadline && deadlineExpired(deadline)) throw directoryAcquireTimeoutError()
+					if (deadline) deadline.phase = 'reading'
+					const gated = gatedBusinessDirectoryBridge(client)
+					if (!gated) {
+						return invokeChecked(
+							deadline,
+							() => requireBusinessDirectoryBridge(client, READ_METHODS).getAssignedChats(agentId),
+							directoryReadTimeoutError
+						)
+					}
+					const result = await readWhenComplete(gated, () => gated.getAssignedChatsIfComplete!(agentId), deadline)
+					return result.chats
+				})
+			)
 		},
 
 		assignChat: async (jid: string, agent: string | BusinessAgent): Promise<void> => {
