@@ -617,6 +617,32 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('connect() from a connection end handler rejects instead of deadlocking teardown', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		let connectOutcome = '<not called>'
+		sock.registerConnectionEndHandler(async () => {
+			try {
+				await sock.connect()
+				connectOutcome = '<resolved>'
+			} catch (error) {
+				connectOutcome = (error as Error).message
+			}
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await Promise.race([
+				sock.disconnect(),
+				new Promise((_, reject) => setTimeout(() => reject(new Error('connect in handler deadlocked')), 4_000))
+			])
+			assert.match(connectOutcome, /Connection Closed/)
+			assert.equal(sock.getStatus(), 'closed')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('a default socket still connects on creation without connect() being called', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h)

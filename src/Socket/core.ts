@@ -1350,6 +1350,13 @@ const createWASocketFactoryInner = (
 	 * the socket, its listeners, and its handlers stay the same objects.
 	 */
 	const connect = async (): Promise<void> => {
+		// From inside a connection end handler, joining the closing
+		// generation would await the very teardown that is waiting for
+		// this handler to return. Reject explicitly instead; a close
+		// listener (published after teardown) can still reconnect.
+		if (runningEndHandlers) {
+			throw new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
+		}
 		if (destroying || terminalLogout) {
 			throw new Boom('The socket was destroyed', { statusCode: DisconnectReason.connectionClosed })
 		}
