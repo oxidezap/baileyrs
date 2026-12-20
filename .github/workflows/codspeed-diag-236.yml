@@ -72,7 +72,6 @@ jobs:
           run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
           disable-memory-capture-stack: 'false'
           disable-memory-track-physical: 'false' 
-          find diag-results/A -type f | sort
 
       - name: Leg B setup (2094fc7 + common fixture)
         run: |
@@ -91,7 +90,6 @@ jobs:
           run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
           disable-memory-capture-stack: 'false'
           disable-memory-track-physical: 'false' 
-          find diag-results/B -type f | sort
 
       - name: Leg A2 setup (327d989 + common fixture)
         run: |
@@ -110,7 +108,6 @@ jobs:
           run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
           disable-memory-capture-stack: 'false'
           disable-memory-track-physical: 'false' 
-          find diag-results/A2 -type f | sort
 
       - name: Upload diagnostic results
         if: always()
