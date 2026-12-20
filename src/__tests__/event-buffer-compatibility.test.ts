@@ -349,3 +349,32 @@ describe('event buffer — upstream process() contract', () => {
 		expect(releasesOf(makeEventBuffer)).toEqual(upstream)
 	})
 })
+
+describe('event buffer — assignment events under buffering (7.2 semantics)', () => {
+	it('holds assignment events while buffering and releases them after the consolidated flush', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		ev.on('groups.update', () => {
+			order.push('groups.update')
+		})
+		ev.on('agent.update', () => {
+			order.push('agent.update')
+		})
+		ev.on('chat-assignment.update', () => {
+			order.push('chat-assignment.update')
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'Desk', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'Synthetic' }])
+		ev.emit('chat-assignment.update', { jid: '15550000001@s.whatsapp.net', agentId: 'agent-1' })
+		expect(order).toEqual([])
+
+		ev.flush()
+		expect(order).toEqual(['groups.update', 'agent.update', 'chat-assignment.update'])
+
+		// Unbuffered assignment events stay immediate.
+		ev.emit('chat-assignment.update', { jid: '15550000001@s.whatsapp.net', agentId: '' })
+		expect(order).toEqual(['groups.update', 'agent.update', 'chat-assignment.update', 'chat-assignment.update'])
+	})
+})

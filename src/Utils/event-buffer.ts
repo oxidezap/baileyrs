@@ -439,6 +439,11 @@ export const makeEventBuffer = (
 	let bufferCount = 0
 	let bufferTimeout: unknown
 	let flushPendingTimeout: unknown
+	// Assignment events are single updates held in arrival order while
+	// buffering, released after the consolidated flush like upstream:
+	// directory changes must not overtake the buffered messages they
+	// belong with.
+	let assignmentEvents: BaileysEventData[] = []
 	// Whether a `messages.upsert` was buffered since the last release, and its
 	// type. Lets `emit` skip scanning the pending upserts on every message.
 	let hasPendingUpserts = false
@@ -499,7 +504,10 @@ export const makeEventBuffer = (
 			}
 		}
 		const consolidated = consolidateEvents(data)
+		const pendingAssignments = assignmentEvents
+		assignmentEvents = []
 		if (Object.keys(consolidated).length) ev.emit('event', consolidated)
+		for (const update of pendingAssignments) ev.emit('event', update)
 		data = next
 		hasPendingUpserts = false
 		logger.trace({ conditionalChatUpdatesLeft: conditionalUpdates }, 'released buffered events')
@@ -547,6 +555,10 @@ export const makeEventBuffer = (
 				}
 				hasPendingUpserts = false
 			}
+			if (buffering && (event === 'agent.update' || event === 'chat-assignment.update')) {
+				assignmentEvents.push({ [event]: eventData } as BaileysEventData)
+				return true
+			}
 			if (buffering && BUFFERABLE_EVENT_SET.has(event)) {
 				append(data, historyCache, event as BufferableEvent, eventData as never, logger)
 				// Every upsert buffered since the last release shares this type: a
@@ -589,6 +601,7 @@ export const makeEventBuffer = (
 			if (bufferTimeout !== undefined) timers.clearTimeout(bufferTimeout)
 			if (flushPendingTimeout !== undefined) timers.clearTimeout(flushPendingTimeout)
 			historyCache.clear()
+			assignmentEvents = []
 			data = makeBufferData()
 			hasPendingUpserts = false
 			buffering = false
