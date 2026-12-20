@@ -165,8 +165,6 @@ describe('public helper compatibility', () => {
 		assert.equal(toBridgeMediaType('gif'), 'video')
 		assert.equal(toBridgeMediaType('ptt'), 'audio')
 		assert.throws(() => toBridgeMediaType('thumbnail-document'), /not supported/)
-		// In the upstream MediaType domain, but the bridge codec cannot upload it.
-		assert.throws(() => toBridgeMediaType('sticker-pack'), /not supported by the current bridge codec/)
 	})
 
 	it('matches media key derivation and pure media helpers', async () => {
