@@ -669,6 +669,59 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('destroy() during a gated handler with a failing flush rejects on confirmation after the window', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			// Documented exception: resolves on recorded intent, not completion.
+			await sock.destroy()
+			releaseHandler()
+
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler release')
+			// Confirmation outside the window surfaces the original flush failure.
+			await assert.rejects(sock.destroy(), /flush failed/)
+			await assert.rejects(sock.end(undefined), /flush failed/)
+			assert.equal(socketEnds, 1)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('destroy() after an await inside a handler records intent and escalates the cycle', async () => {
 		const h = makeHarness()
 		let policyCalls = 0
