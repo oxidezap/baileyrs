@@ -12,7 +12,7 @@ import {
 	buildTemplateMessage,
 	replyButtonsToInteractive
 } from '../Compatibility/interactive-messages.ts'
-import { toBridgeMediaType } from '../Compatibility/media-type.ts'
+import { toBridgeMediaType, type BridgeUploadMediaWithKey } from '../Compatibility/media-type.ts'
 import { prepareStickerPackMessage } from '../Compatibility/sticker-pack.ts'
 import {
 	CALL_AUDIO_PREFIX,
@@ -489,11 +489,22 @@ export const generateWAMessageContent = async (
 	} else if (hasNonNullishProperty(message, 'nativeFlowResponse')) {
 		m.interactiveResponseMessage = buildNativeFlowResponse(message.nativeFlowResponse)
 	} else if (hasNonNullishProperty(message, 'stickerPack')) {
+		// The socket path supplies the bridge upload as the default, the same
+		// way upstream injects waUploadToServer. A caller upload still wins.
+		// The widened cast carries the optional media key the sticker pack
+		// preview thumbnail needs; released bridge builds without the third
+		// parameter ignore it and reject the media type instead.
+		const waClient = options.waClient
+		const uploadMedia = waClient?.uploadMedia as BridgeUploadMediaWithKey | undefined
 		m.stickerPackMessage = await prepareStickerPackMessage(message.stickerPack, {
 			logger: options.logger,
 			jid: options.jid,
 			options: options.options,
-			upload: options.upload
+			upload:
+				options.upload ??
+				(uploadMedia && waClient
+					? async (media, opts) => uploadMedia.call(waClient, media, toBridgeMediaType(opts.mediaType), opts.mediaKey)
+					: undefined)
 		})
 	} else if (hasNonNullishProperty(message, 'text')) {
 		const extContent = { text: message.text } as WATextMessage

@@ -348,6 +348,87 @@ describe('sticker packs', () => {
 		assert.ok((uploaded as Buffer).includes(webp))
 	})
 
+	it('uploads through the bridge client by default, thumbnail under the pack key', async () => {
+		const validPng = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+			'base64'
+		)
+		const packMediaKey = new Uint8Array(32).fill(7)
+		const waClient = {
+			calls: [] as Array<{ mediaType: string; mediaKey?: Uint8Array }>,
+			async uploadMedia(data: Uint8Array, mediaType: string, mediaKey?: Uint8Array) {
+				this.calls.push({ mediaType, mediaKey })
+				if (mediaType === 'sticker-pack') {
+					return {
+						url: 'https://example.test/pack.zip',
+						directPath: '/pack.zip',
+						mediaKey: packMediaKey,
+						fileSha256: new Uint8Array(32).fill(1),
+						fileEncSha256: new Uint8Array(32).fill(2),
+						fileLength: data.length
+					}
+				}
+				return {
+					url: 'https://example.test/thumb.png',
+					directPath: '/thumb.png',
+					mediaKey: mediaKey ?? new Uint8Array(32),
+					fileSha256: new Uint8Array(32).fill(3),
+					fileEncSha256: new Uint8Array(32).fill(4),
+					fileLength: data.length
+				}
+			}
+		}
+		const full = await generateWAMessage(
+			'15550000001@s.whatsapp.net',
+			{ stickerPack: { name: 'Cats', publisher: 'Me', cover: validPng, stickers: [{ data: validPng }] } },
+			{ userJid: '15550000000@s.whatsapp.net', waClient: waClient as never }
+		)
+
+		assert.deepEqual(
+			waClient.calls.map(call => call.mediaType),
+			['sticker-pack', 'thumbnail-sticker-pack']
+		)
+		assert.equal(waClient.calls[0]?.mediaKey, undefined)
+		assert.deepEqual(waClient.calls[1]?.mediaKey, packMediaKey)
+		const message = full.message?.stickerPackMessage
+		assert.equal(message?.directPath, '/pack.zip')
+		assert.equal(message?.thumbnailDirectPath, '/thumb.png')
+		assert.deepEqual([...(message?.thumbnailSha256 ?? [])], [...new Uint8Array(32).fill(3)])
+		assert.deepEqual([...(message?.thumbnailEncSha256 ?? [])], [...new Uint8Array(32).fill(4)])
+	})
+
+	it('aborts the send when the preview thumbnail upload fails', async () => {
+		const validPng = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+			'base64'
+		)
+		const calls: string[] = []
+		const waClient = {
+			uploadMedia: async (data: Uint8Array, mediaType: string) => {
+				calls.push(mediaType)
+				if (mediaType === 'thumbnail-sticker-pack') throw new Error('thumbnail upload exploded')
+				return {
+					url: 'https://example.test/pack.zip',
+					directPath: '/pack.zip',
+					mediaKey: new Uint8Array(32).fill(7),
+					fileSha256: new Uint8Array(32).fill(1),
+					fileEncSha256: new Uint8Array(32).fill(2),
+					fileLength: data.length
+				}
+			}
+		}
+
+		await assert.rejects(
+			generateWAMessage(
+				'15550000001@s.whatsapp.net',
+				{ stickerPack: { name: 'Cats', publisher: 'Me', cover: validPng, stickers: [{ data: validPng }] } },
+				{ userJid: '15550000000@s.whatsapp.net', waClient: waClient as never }
+			),
+			/thumbnail upload exploded/
+		)
+		assert.deepEqual(calls, ['sticker-pack', 'thumbnail-sticker-pack'])
+	})
+
 	it('refuses without an upload function instead of using a wrong media type', async () => {
 		await assert.rejects(
 			prepareStickerPackMessage({ name: 'Cats', publisher: 'Me', cover: png, stickers: [{ data: webp }] }, {}),
