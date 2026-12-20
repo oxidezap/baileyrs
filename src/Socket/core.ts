@@ -695,14 +695,16 @@ const createWASocketFactoryInner = (
 			reconnectAttempt += 1
 			status = 'reconnecting'
 			logger.info({ attempt: reconnectAttempt, delayMs: delay, statusCode }, 'reconnecting')
-			reconnectTimer = unrefTimer(
-				runtime.setTimeout(() => {
-					reconnectTimer = undefined
-					if (!stopReconnecting && !destroying && status === 'reconnecting') {
-						startGeneration()
-					}
-				}, delay)
-			)
+			// Referenced on purpose, unlike auxiliary timers: a managed bot
+			// whose only pending work is this reconnect must not let the
+			// process exit before the attempt fires. It is cleared on
+			// fire, cancel, disconnect and destroy, so it cannot leak.
+			reconnectTimer = runtime.setTimeout(() => {
+				reconnectTimer = undefined
+				if (!stopReconnecting && !destroying && status === 'reconnecting') {
+					startGeneration()
+				}
+			}, delay)
 		})()
 		closingPromise = done
 		// `.then(clear, clear)`, not `.finally`: the derived branch handles a

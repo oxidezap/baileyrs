@@ -11,7 +11,12 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve as resolvePath } from 'node:path'
 import { describe, it } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import P from 'pino'
 import { createAuthenticationState } from '../Compatibility/auth-state.ts'
 import { nodeRuntime } from '../Runtime/node.ts'
@@ -642,6 +647,73 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			await sock.end(undefined).catch(() => {})
 		}
 	})
+
+	// Subprocess proof: with nothing else pending, only a referenced
+	// reconnect timer keeps a Node process alive until the attempt fires.
+	// The script's main flow ends right after the drop, so an unref'd
+	// timer would let the process exit before CREATED:2 is ever printed.
+	it(
+		'the reconnect timer keeps a bare Node process alive until it fires, and cancellation releases it',
+		{ timeout: 30_000 },
+		async () => {
+			const repoRoot = resolvePath(import.meta.dirname, '../..')
+			const fileUrl = (rel: string) => pathToFileURL(join(repoRoot, rel)).href
+			const script = [
+				`import { createWASocketFactory } from '${fileUrl('src/Socket/core.ts')}'`,
+				`import { nodeRuntime } from '${fileUrl('src/Runtime/node.ts')}'`,
+				`import { createAuthenticationState } from '${fileUrl('src/Compatibility/auth-state.ts')}'`,
+				`import { useMemoryStore } from '${fileUrl('src/Utils/use-memory-store.ts')}'`,
+				`const mode = process.argv[2]`,
+				`const logger = { debug() {}, info() {}, warn() {}, error() {}, trace() {}, child() { return this } }`,
+				`let created = 0`,
+				`let started = 0`,
+				`let handlers`,
+				`const bridge = { ...nodeRuntime.bridge, initWasmEngine() {}, async createWhatsAppClient(...args) {`,
+				`  created++; console.log('CREATED:' + created); handlers = args[2]`,
+				`  const fake = {`,
+				`    sendNode: async () => 'sent', setAutoReconnect() {}, setInitialPushName: async () => {},`,
+				`    setDeviceProps: async () => {}, getJid: async () => undefined, getLid: async () => undefined,`,
+				`    getAccount: async () => undefined, setClientProfile: async () => {}, setRawNodeForwarding() {},`,
+				`    run() { started++; console.log('RUN:' + started) },`,
+				`    waitForRunCompletion: () => new Promise(() => {}), disconnect: async () => {}, connect: async () => {},`,
+				`    free() {}, isConnected: () => true, isLoggedIn: () => true, sendPresence: async () => {} }`,
+				`  return fake } }`,
+				`const factory = createWASocketFactory({ ...nodeRuntime, bridge })`,
+				`const auth = await createAuthenticationState(useMemoryStore())`,
+				`const sock = factory({ auth, logger, waWebSocketUrl: 'ws://127.0.0.1:1', autoConnect: false, reconnect: () => mode === 'cancel' ? 5000 : 250 })`,
+				`const connecting = sock.connect()`,
+				`while (started < 1) await new Promise(r => setImmediate(r))`,
+				`handlers.onEvent({ type: 'connected', data: {} })`,
+				`await connecting`,
+				`handlers.onEvent({ type: 'disconnected', data: {} })`,
+				`console.log('ARMED')`,
+				`if (mode === 'cancel') { await sock.disconnect(); console.log('DISCONNECTED') }`
+			].join('\n')
+			const runProbe = async (mode: 'fire' | 'cancel') => {
+				const dir = mkdtempSync(join(tmpdir(), 'baileyrs-reconnect-probe-'))
+				const scriptPath = join(dir, 'probe.mjs')
+				writeFileSync(scriptPath, script)
+				const startedAt = Date.now()
+				const stdout = await new Promise<string>((resolvePromise, rejectPromise) => {
+					execFile(process.execPath, [scriptPath, mode], { timeout: 15_000 }, (error, out, err) => {
+						if (error) rejectPromise(new Error(`probe ${mode} failed: ${String(err || out || error.message)}`))
+						else resolvePromise(out)
+					})
+				})
+				return { stdout, elapsed: Date.now() - startedAt }
+			}
+
+			const fired = await runProbe('fire')
+			assert.match(fired.stdout, /ARMED/)
+			assert.match(fired.stdout, /CREATED:2/)
+
+			const cancelled = await runProbe('cancel')
+			assert.match(cancelled.stdout, /ARMED/)
+			assert.match(cancelled.stdout, /DISCONNECTED/)
+			assert.doesNotMatch(cancelled.stdout, /CREATED:2/)
+			assert.ok(cancelled.elapsed < 3_000, `cancelled probe exited promptly (${cancelled.elapsed}ms)`)
+		}
+	)
 
 	it('a default socket still connects on creation without connect() being called', async () => {
 		const h = makeHarness()
