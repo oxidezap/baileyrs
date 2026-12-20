@@ -2,10 +2,10 @@
 	"target": "baileys@7.2.4",
 	"localEntry": "src/index.ts",
 	"counts": {
-		"upstreamExports": 618,
-		"localExports": 446,
-		"missing": 221,
-		"extra": 49
+		"upstreamExports": 619,
+		"localExports": 453,
+		"missing": 222,
+		"extra": 56
 	},
 	"classification": {
 		"missingPublicContract": {
@@ -1097,6 +1097,11 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
+					"name": "WAMessageAssociationType",
+					"origin": "Types/Message.d.ts",
+					"owner": "baileyrs-types"
+				},
+				{
 					"name": "wasmMessageSecretCrypto",
 					"origin": "Utils/message-secret-crypto.d.ts",
 					"owner": "baileyrs-runtime"
@@ -1187,6 +1192,26 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
+					"name": "DeviceAppVersion",
+					"origin": "Types/Socket.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "DeviceHistorySyncConfig",
+					"origin": "Types/Socket.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "DevicePlatformType",
+					"origin": "Types/Socket.ts",
+					"owner": "baileyrs-types"
+				},
+				{
+					"name": "DevicePropsInput",
+					"origin": "Types/Socket.ts",
+					"owner": "baileyrs-types"
+				},
+				{
 					"name": "DownloadMediaMessageContext",
 					"origin": "Utils/messages-core.ts",
 					"owner": "baileyrs-runtime"
@@ -1194,6 +1219,11 @@
 				{
 					"name": "EventBufferTimers",
 					"origin": "Utils/event-buffer.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "HkdfInfo",
+					"origin": "Utils/crypto.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1269,6 +1299,11 @@
 				{
 					"name": "prepareNativeAuthRollback",
 					"origin": "Utils/index.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "ProcessedHistorySync",
+					"origin": "Utils/process-history-message.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1363,6 +1398,11 @@
 				},
 				{
 					"name": "wrapLegacyStore",
+					"origin": "Utils/wrap-legacy-store.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
+					"name": "WrappedLegacyStore",
 					"origin": "Utils/wrap-legacy-store.ts",
 					"owner": "baileyrs-runtime"
 				}

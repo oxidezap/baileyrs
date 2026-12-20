@@ -102,6 +102,46 @@ describe('static export inventory', () => {
 		}
 	})
 
+	it('collects export type { ... } re-exports, and only exported names', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-type-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(join(pkg, 'lib/index.d.ts'), "export * from './Types/index.js'\n")
+			writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
+			writeFileSync(
+				join(pkg, 'lib/Types/Map.d.ts'),
+				['export type EventMapAlias = { count: number }', 'type PrivateThing = { secret: string }', 'export type HostMutex = { lock: boolean }'].join(
+					'\n'
+				)
+			)
+			writeFileSync(
+				join(pkg, 'lib/Types/index.d.ts'),
+				[
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export type { EventMapAlias } from './Map.js'",
+					'export { type BaileysEventMap as InlineAlias }',
+					"export type { HostMutex } from './Map.js'"
+				].join('\n')
+			)
+			writeFileSync(join(pkg, 'lib/Types/index.js'), 'export const runtimeOnlyThing = 1\n')
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// Both type-only spellings are collected on the upstream side.
+			// HostMutex exists locally only as a never-exported type, so it
+			// stays missing: collecting it would be a false positive.
+			assert.equal(output.counts.upstreamExports, 4)
+			assert.equal(missing.includes('BaileysEventMap'), false)
+			assert.equal(missing.includes('EventMapAlias'), true)
+			assert.equal(missing.includes('InlineAlias'), true)
+			assert.equal(missing.includes('HostMutex'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('fails on a wrong upstream version before writing the fixture', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-version-'))
 		try {
