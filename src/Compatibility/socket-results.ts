@@ -40,7 +40,19 @@ export const resolveRecentMessageCacheConfig = (
 	const recentMessages: CacheConfig['recentMessages'] = {}
 	if (recentMessageCache.maxMessages !== undefined) recentMessages.capacity = recentMessageCache.maxMessages
 	const ttlMs = recentMessageCache.ttlMs
-	if (ttlMs !== undefined && ttlMs > 0 && Number.isFinite(ttlMs)) recentMessages.ttlSecs = ttlMs / 1000
+	if (ttlMs !== undefined && ttlMs !== 0 && ttlMs !== Infinity) {
+		// Zero and positive infinity mean no time limit. Everything else
+		// must be a positive whole number of seconds: the bridge cache
+		// config carries whole seconds and its core truncates any
+		// fraction, so a sub-second or fractional-second value would
+		// silently become a different lifetime than the caller
+		// configured. Refuse invalid and fractional values instead of
+		// rounding or ignoring them.
+		if (!Number.isFinite(ttlMs) || ttlMs < 0 || ttlMs % 1000 !== 0) {
+			throw new TypeError(`recentMessageCache.ttlMs must be a whole number of seconds, got ${ttlMs}`)
+		}
+		recentMessages.ttlSecs = ttlMs / 1000
+	}
 	return { ...cache, recentMessages }
 }
 

@@ -277,6 +277,12 @@ export type HostMessageGenerationOptions = {
 	broadcast?: boolean
 	backgroundColor?: string
 	font?: number
+	scheduledTimestamp?: Date | number
+	// Uint8Array keeps the host boundary web-safe (no Node Buffer global);
+	// the runtime media buffer is a Uint8Array either way. Sticker packs
+	// route only through this callback with the literal 'sticker-pack'
+	// token, because the bridge codec cannot upload that type yet.
+	stickerPackUpload?: (media: Uint8Array, opts: { mediaType: 'sticker-pack' }) => Promise<HostBridge.UploadMediaResult>
 }
 
 type HostWASocketBase = {
@@ -326,6 +332,7 @@ type HostWASocketBase = {
 	fetchReachoutTimelock: (...args: unknown[]) => Promise<unknown>
 	setAutoReconnect: (...args: unknown[]) => unknown
 	waitForMessage: (...args: unknown[]) => Promise<unknown>
+	unscheduleMessage: (...args: unknown[]) => Promise<unknown>
 	assertSessions: (...args: unknown[]) => Promise<unknown>
 	getUSyncDevices: (...args: unknown[]) => Promise<unknown>
 }

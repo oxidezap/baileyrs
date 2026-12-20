@@ -146,6 +146,7 @@ export type HostSocketOperationName =
 	| 'star'
 	| 'starMessage'
 	| 'subscribeNewsletterUpdates'
+	| 'unscheduleMessage'
 	| 'updateBlockStatus'
 	| 'updateBussinesProfile'
 	| 'updateCallPrivacy'
