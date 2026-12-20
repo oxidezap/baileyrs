@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import {
 	bridgeSha256,
 	compareMessages,
 	parseBridge,
+	parseLaneArgs,
 	parseProto,
 	runLane,
 	validateMetadata
 } from '../waproto-724-lane.ts'
+
+const execFileAsync = promisify(execFile)
 import type { WaprotoMetadata } from '../waproto-724-lane.ts'
 
 const fixtureDir = resolve(fileURLToPath(new URL('.', import.meta.url)), '../fixtures/waproto-7.2.4')
@@ -181,6 +187,69 @@ flag?:(boolean|null);}
 		const field = fields.find(entry => entry.number === 142)
 		assert.equal(field?.name, 'audioStickerPackMessage')
 		assert.equal(field?.type, 'FutureProofMessage')
+	})
+
+	it('parses lane CLI args exactly', () => {
+		assert.deepEqual(parseLaneArgs(['--bridge-types', 'b.d.ts']), { bridgeTypes: 'b.d.ts' })
+		assert.deepEqual(parseLaneArgs(['--bridge-types', 'b.d.ts', '--expect-sha256', 'abc123']), {
+			bridgeTypes: 'b.d.ts',
+			expectedBridgeSha256: 'abc123'
+		})
+		assert.throws(
+			() => parseLaneArgs(['--expect-sha256', '--bridge-types', 'b.d.ts']),
+			/--expect-sha256 requires a value/
+		)
+	})
+
+	it('rejects --expect-sha256 present without a value as a usage error, never as unpinned', () => {
+		for (const args of [
+			['--bridge-types', 'b.d.ts', '--expect-sha256'],
+			['--bridge-types', 'b.d.ts', '--expect-sha256', ''],
+			['--bridge-types', 'b.d.ts', '--expect-sha256', '--other']
+		]) {
+			assert.throws(() => parseLaneArgs(args), /--expect-sha256 requires a value/, args.join(' '))
+		}
+	})
+
+	it('CLI exits nonzero on a valueless --expect-sha256 and passes on the correct digest', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'waproto-lane-'))
+		const fixturePath = join(dir, 'bridge.d.ts')
+		writeFileSync(fixturePath, bridgeFixture)
+		const script = resolve(fileURLToPath(new URL('.', import.meta.url)), '../waproto-724-lane.ts')
+		const runCli = async (args: string[]) => {
+			try {
+				const { stdout, stderr } = await execFileAsync(process.execPath, [script, ...args])
+				return { code: 0, stdout, stderr }
+			} catch (err) {
+				const failure = err as { code?: number; stdout?: string; stderr?: string }
+				return { code: failure.code ?? 1, stdout: failure.stdout ?? '', stderr: failure.stderr ?? '' }
+			}
+		}
+		try {
+			const missing = await runCli(['--bridge-types', fixturePath, '--expect-sha256'])
+			assert.notEqual(missing.code, 0)
+			assert.match(missing.stderr, /--expect-sha256 requires a value/)
+
+			const followed = await runCli(['--expect-sha256', '--bridge-types', fixturePath])
+			assert.notEqual(followed.code, 0)
+			assert.match(followed.stderr, /--expect-sha256 requires a value/)
+
+			const unpinned = await runCli(['--bridge-types', fixturePath])
+			assert.equal(unpinned.code, 0)
+			assert.match(unpinned.stderr, /exploratory/)
+			assert.equal((JSON.parse(unpinned.stdout) as { bridgeSource: { pinned: boolean } }).bridgeSource.pinned, false)
+
+			const digest = bridgeSha256(bridgeFixture)
+			const pinned = await runCli(['--bridge-types', fixturePath, '--expect-sha256', digest])
+			assert.equal(pinned.code, 0)
+			assert.equal((JSON.parse(pinned.stdout) as { bridgeSource: { pinned: boolean } }).bridgeSource.pinned, true)
+
+			const wrong = await runCli(['--bridge-types', fixturePath, '--expect-sha256', '0'.repeat(64)])
+			assert.notEqual(wrong.code, 0)
+			assert.match(wrong.stderr, /digest mismatch/)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
 	})
 
 	it('refuses misaligned metadata instead of comparing against the wrong schema', () => {

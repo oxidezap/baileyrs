@@ -386,19 +386,33 @@ const runLane = (input: {
 	}
 }
 
-const main = (): void => {
-	const args = process.argv.slice(2)
+const parseLaneArgs = (args: string[]): { bridgeTypes: string; expectedBridgeSha256?: string } => {
+	const usage = 'usage: waproto-724-lane.ts --bridge-types <proto-types.d.ts> [--expect-sha256 <hex digest>]'
 	const bridgeIndex = args.indexOf('--bridge-types')
-	if (bridgeIndex < 0 || !args[bridgeIndex + 1]) {
-		throw new Error('usage: waproto-724-lane.ts --bridge-types <proto-types.d.ts>')
+	const bridgeValue = bridgeIndex >= 0 ? args[bridgeIndex + 1] : undefined
+	if (bridgeIndex < 0 || !bridgeValue || bridgeValue.startsWith('--')) {
+		throw new Error(usage)
 	}
-	const dir = fixtureDir()
 	const shaIndex = args.indexOf('--expect-sha256')
+	if (shaIndex < 0) return { bridgeTypes: bridgeValue }
+	const expected = args[shaIndex + 1]
+	if (!expected || expected.startsWith('--')) {
+		throw new Error(`usage: --expect-sha256 requires a value (${usage})`)
+	}
+	return { bridgeTypes: bridgeValue, expectedBridgeSha256: expected }
+}
+
+const main = (): void => {
+	const { bridgeTypes, expectedBridgeSha256 } = parseLaneArgs(process.argv.slice(2))
+	const dir = fixtureDir()
+	if (expectedBridgeSha256 === undefined) {
+		process.stderr.write('exploratory: bridge types unpinned (no --expect-sha256); report pinned=false\n')
+	}
 	const report = runLane({
 		protoText: readFileSync(join(dir, 'WAProto.proto'), 'utf8'),
-		bridgeText: readFileSync(resolve(args[bridgeIndex + 1]!), 'utf8'),
+		bridgeText: readFileSync(resolve(bridgeTypes), 'utf8'),
 		metadata: JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8')) as WaprotoMetadata,
-		...(shaIndex >= 0 && args[shaIndex + 1] ? { expectedBridgeSha256: args[shaIndex + 1] } : {})
+		...(expectedBridgeSha256 !== undefined ? { expectedBridgeSha256 } : {})
 	})
 	process.stdout.write(`${JSON.stringify(report, null, '\t')}\n`)
 }
@@ -407,5 +421,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	main()
 }
 
-export { bridgeSha256, compareEnums, compareMessages, parseBridge, parseProto, runLane, validateMetadata }
+export {
+	bridgeSha256,
+	compareEnums,
+	compareMessages,
+	parseBridge,
+	parseLaneArgs,
+	parseProto,
+	runLane,
+	validateMetadata
+}
 export type { WaprotoMetadata }
