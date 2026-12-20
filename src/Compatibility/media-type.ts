@@ -10,7 +10,9 @@ const DIRECT_BRIDGE_MEDIA_TYPES = new Set<MediaType>([
 	'thumbnail-link',
 	'md-msg-hist',
 	'md-app-state',
-	'product-catalog-image'
+	'product-catalog-image',
+	'sticker-pack',
+	'thumbnail-sticker-pack'
 ])
 
 const BRIDGE_MEDIA_ALIASES: Partial<Record<MediaType, BridgeMediaType>> = {

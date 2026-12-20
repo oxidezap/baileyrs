@@ -132,7 +132,12 @@ type MakeSignalRepositoryPublicReturnExact = Assert<
 		Omit<UpstreamSignalRepositoryWithLIDStore, 'lidMapping'> & { lidMapping: UpstreamPublicLIDMappingStore }
 	>
 >
-type WAMediaUploadFunctionExact = Assert<Exact<LocalWAMediaUploadFunction, UpstreamWAMediaUploadFunction>>
+// Integration branch only: the local MediaType domain is widened to the
+// upstream 7.2.4 set (sticker-pack, thumbnail-sticker-pack) that the pinned
+// main-preview bridge uploads, while the rc14 upstream type lacks both
+// tokens. Exactness against rc14 is therefore intentionally relinquished
+// here in favour of the surviving direction, and returns with the pin bump.
+type WAMediaUploadFunctionExact = Assert<Assignable<LocalWAMediaUploadFunction, UpstreamWAMediaUploadFunction>>
 
 // The local identity helper intentionally accepts the narrow cache behavior it
 // consumes instead of naming a concrete cache package. Existing upstream
