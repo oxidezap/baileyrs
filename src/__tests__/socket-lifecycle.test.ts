@@ -532,6 +532,91 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('disconnect() during a gated end handler still stops the reconnect policy', async () => {
+		const h = makeHarness()
+		let policyCalls = 0
+		const sock = await makeSocket(h, {
+			autoConnect: false,
+			reconnect: () => {
+				policyCalls++
+				return 20
+			}
+		})
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireLoggedOut()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			// External disconnect while the handler (and teardown) is gated:
+			// joining is impossible, but cancelling reconnect must land.
+			await sock.disconnect()
+			releaseHandler()
+			await waitFor(() => sock.getStatus() === 'closed', 'socket to close')
+			await new Promise(resolve => setTimeout(resolve, 100))
+			assert.equal(policyCalls, 0)
+			assert.equal(h.clients.length, 1)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('two joined disconnect() callers both receive the flush failure', async () => {
+		const h = makeHarness()
+		let releaseFlush!: () => void
+		const flushGate = new Promise<void>(resolve => {
+			releaseFlush = resolve
+		})
+		let flushEntered = false
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushEntered = true
+				await flushGate
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false
+		} as never)
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = sock.disconnect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => flushEntered, 'teardown flush to start')
+			const second = sock.disconnect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			releaseFlush()
+			assert.match(await first, /flush failed/)
+			assert.match(await second, /flush failed/)
+			assert.equal(sock.getStatus(), 'closed')
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseFlush()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('a default socket still connects on creation without connect() being called', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h)

@@ -705,9 +705,12 @@ const createWASocketFactoryInner = (
 			)
 		})()
 		closingPromise = done
-		void done.finally(() => {
+		// `.then(clear, clear)`, not `.finally`: the derived branch handles a
+		// rejection instead of leaving an unobserved rejected promise behind.
+		const clearClosing = () => {
 			if (closingPromise === done) closingPromise = undefined
-		})
+		}
+		void done.then(clearClosing, clearClosing)
 		return done
 	}
 	/**
@@ -1358,7 +1361,9 @@ const createWASocketFactoryInner = (
 		// generation's pending promise: that path settles it with the old
 		// close error when no reconnect follows, which would fail this new
 		// attempt even though its own connection later opens.
-		if (closingPromise) await closingPromise
+		// A failed previous teardown (flush) was already delivered to its
+		// own callers; this new attempt proceeds regardless.
+		if (closingPromise) await closingPromise.catch(() => {})
 		if (destroying || terminalLogout) {
 			throw new Boom('The socket was destroyed', { statusCode: DisconnectReason.connectionClosed })
 		}
@@ -1380,12 +1385,15 @@ const createWASocketFactoryInner = (
 	 * initiated, and no reconnect happens until `connect()` is called again.
 	 */
 	const disconnect = async (error?: Error): Promise<void> => {
+		// Cancellation lands first, even when this call cannot join the
+		// teardown: an external disconnect during an end handler must
+		// still stop the reconnect policy from firing after it returns.
+		cancelReconnectTimer()
+		stopReconnecting = true
 		// From inside a connection end handler the teardown is already
 		// running and waiting for that handler: joining it here would
 		// deadlock. Same re-entry protection `end()` already applies.
 		if (runningEndHandlers) return
-		cancelReconnectTimer()
-		stopReconnecting = true
 		if (destroying || terminalLogout) return
 		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
 
@@ -1401,7 +1409,17 @@ const createWASocketFactoryInner = (
 			return
 		}
 		if (status === 'closing') {
-			if (closingPromise) await closingPromise
+			if (closingPromise) {
+				try {
+					await closingPromise
+				} catch (err) {
+					// The in-flight teardown failed (flush): this caller
+					// joined it, so it must see the same failure instead
+					// of a false success.
+					settleConnect(reason)
+					throw err
+				}
+			}
 			settleConnect(reason)
 			return
 		}
@@ -1422,9 +1440,10 @@ const createWASocketFactoryInner = (
 				await owner.cycle(reason)
 			} catch (err) {
 				// Cleanup and publication still complete below; the failure
-				// is rethrown to this caller afterwards, like `end()`, so a
-				// durable disconnect is distinguishable from one whose
-				// auth writes were never persisted.
+				// is then thrown from this shared promise itself, so every
+				// joined caller sees it — like `end()`, a durable disconnect
+				// stays distinguishable from one whose auth writes were
+				// never persisted.
 				cycleError = err
 				hasCycleError = true
 				logger.error({ err }, 'failed to tear down the socket generation')
@@ -1435,19 +1454,25 @@ const createWASocketFactoryInner = (
 			pendingInitiator = undefined
 			initialized = false
 			generationInFlight = false
-			if (destroying || terminalLogout || generationSeq !== seq) return
+			if (destroying || terminalLogout || generationSeq !== seq) {
+				if (hasCycleError) throw cycleError
+				return
+			}
 			status = 'closed'
 			publishSafely(makeClosePublish(reason, 'local'))
 			if (generationSeq === seq && !destroying && !terminalLogout) {
 				settleConnect(reason)
 			}
+			if (hasCycleError) throw cycleError
 		})()
 		closingPromise = done
-		void done.finally(() => {
+		const clearClosing = () => {
 			if (closingPromise === done) closingPromise = undefined
-		})
+		}
+		// `.then(clear, clear)`, not `.finally`: a rejected shared teardown
+		// must not leave an unobserved rejected branch behind.
+		void done.then(clearClosing, clearClosing)
 		await done
-		if (hasCycleError) throw cycleError
 	}
 
 	/**
