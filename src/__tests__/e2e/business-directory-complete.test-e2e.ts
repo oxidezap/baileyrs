@@ -68,23 +68,25 @@ const untilComplete = async <T>(read: () => Promise<T>): Promise<T> => {
 }
 
 /**
- * Count gated calls on the serving client by shadowing its methods with
- * delegating wrappers. Installed before any directory read, so the
- * socket's own client wrapper captures the shadowing functions.
+ * Count gated calls on the serving client by wrapping the client
+ * prototype's methods with delegating counters. Prototype, not
+ * instance: the socket wraps the client in a memoizing proxy whose
+ * first access per method wins, so wrapping must be in place before
+ * any directory read (startup never touches the gated methods).
  */
 const observeGatedCalls = (rawClient: unknown) => {
-	const client = rawClient as Record<string, unknown>
+	const proto = Object.getPrototypeOf(rawClient) as Record<string, unknown>
 	const counts = Object.fromEntries(GATED_METHODS.map(method => [method, 0])) as GatedCounts
 	const restoreFns: Array<() => void> = []
 	for (const method of GATED_METHODS) {
-		const original = client[method]
+		const original = proto[method]
 		if (typeof original !== 'function') continue
-		client[method] = async (...args: unknown[]) => {
+		proto[method] = async function (this: unknown, ...args: unknown[]) {
 			counts[method]++
-			return (original as (...args: unknown[]) => unknown).apply(client, args)
+			return (original as (...args: unknown[]) => unknown).apply(this, args)
 		}
 		restoreFns.push(() => {
-			delete client[method]
+			proto[method] = original
 		})
 	}
 	return {
