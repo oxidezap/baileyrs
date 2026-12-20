@@ -525,14 +525,14 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('disconnect() from a connection end handler does not deadlock teardown', async () => {
+	it('requestDisconnect() from a connection end handler does not deadlock teardown', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
 		let reentered = false
-		sock.registerConnectionEndHandler(async () => {
+		sock.registerConnectionEndHandler(async (_error, controls) => {
 			if (reentered) return
 			reentered = true
-			await sock.disconnect()
+			controls.requestDisconnect()
 		})
 		try {
 			await connectAndOpen(sock, h, 0)
@@ -571,16 +571,99 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			h.fireLoggedOut()
 			await waitFor(() => handlerEntered, 'connection end handler to start')
 
-			// External disconnect while the handler (and teardown) is gated:
-			// joining is impossible, but cancelling reconnect must land.
-			await sock.disconnect()
+			// External disconnect while the handler (and teardown) is gated joins the
+			// real teardown instead of resolving while it is still pending.
+			let settled = false
+			const disconnecting = sock.disconnect().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			assert.equal(settled, false)
 			releaseHandler()
+			await disconnecting
 			await waitFor(() => sock.getStatus() === 'closed', 'socket to close')
 			await new Promise(resolve => setTimeout(resolve, 100))
 			assert.equal(policyCalls, 0)
 			assert.equal(h.clients.length, 1)
 		} finally {
 			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('destroy() during a gated end handler joins the teardown instead of resolving early', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireLoggedOut()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			let settled = false
+			const destroying = sock.destroy().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+
+			releaseHandler()
+			await destroying
+			assert.equal(sock.getStatus(), 'destroyed')
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients.length, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			await assert.rejects(sock.connect(), /destroyed/)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('requestDestroy() from a connection end handler escalates the cycle to terminal teardown', async () => {
+		const h = makeHarness()
+		let policyCalls = 0
+		const sock = await makeSocket(h, {
+			autoConnect: false,
+			reconnect: () => {
+				policyCalls++
+				return 20
+			}
+		})
+		let requested = false
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async (_error, controls) => {
+			if (requested) return
+			requested = true
+			controls.requestDestroy()
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler-requested destroy')
+			assert.equal(policyCalls, 0)
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients.length, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			await assert.rejects(sock.connect(), /destroyed/)
+		} finally {
 			await sock.end(undefined).catch(() => {})
 		}
 	})

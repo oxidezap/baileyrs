@@ -246,3 +246,16 @@ export type ReconnectContext = {
 
 /** Returns the delay in ms before reconnecting, or `false` to stay disconnected. */
 export type ReconnectPolicy = (context: ReconnectContext) => number | false
+
+/**
+ * Intent controls handed to end handlers. They only record shutdown intent
+ * for the teardown already in progress; they never join it, so calling them
+ * from a handler cannot deadlock. Awaiting `destroy()` or `disconnect()`
+ * from inside a handler instead joins that teardown and stalls it.
+ */
+export type SocketEndControls = {
+	/** Record terminal intent: after handlers settle, the socket ends for good. */
+	requestDestroy: () => void
+	/** Record disconnect intent: finish this generation, then stay closed until `connect()`. */
+	requestDisconnect: () => void
+}
