@@ -31,8 +31,11 @@ describe('binary node codec exports', () => {
 		assert.equal(back.tag, 'message')
 		assert.deepEqual(back.attrs, node.attrs)
 		const children = back.content as Array<{ tag: string; content: unknown }>
-		assert.equal(children[0]?.content, 'hello')
-		assert.deepEqual([...(children[1]?.content as Uint8Array)], [1, 2, 3])
+		const first = children[0]
+		const second = children[1]
+		assert.ok(first && second)
+		assert.equal(first.content, 'hello')
+		assert.deepEqual([...(second.content as Uint8Array)], [1, 2, 3])
 	})
 
 	it('decodes a compressed frame built independently of the codec', async () => {
