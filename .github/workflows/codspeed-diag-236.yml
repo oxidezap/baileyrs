@@ -62,7 +62,7 @@ jobs:
         uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
         with:
           mode: memory
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery (16 roundtrips)"
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery"
           disable-memory-capture-stack: 'false'
           disable-memory-track-physical: 'false'
 
@@ -88,7 +88,7 @@ jobs:
         uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
         with:
           mode: memory
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery (16 roundtrips)"
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery"
           disable-memory-capture-stack: 'false'
           disable-memory-track-physical: 'false'
 
@@ -114,7 +114,7 @@ jobs:
         uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
         with:
           mode: memory
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery (16 roundtrips)"
+          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts -t "warmed sender-key send through delivery"
           disable-memory-capture-stack: 'false'
           disable-memory-track-physical: 'false'
 
