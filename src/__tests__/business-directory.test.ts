@@ -230,8 +230,12 @@ describe('business directory reads', () => {
 	})
 
 	it('bounds a hanging sync by the query timeout and then refuses with 409', async () => {
+		let reads = 0
 		const { methods, ctx } = setup({
-			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' }),
+			getBusinessAgentsIfComplete: async () => {
+				reads++
+				return { state: 'incomplete' }
+			},
 			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' }),
 			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' }),
 			syncChatAssignments: () => new Promise<void>(() => {})
@@ -255,6 +259,8 @@ describe('business directory reads', () => {
 			clearInterval(keepAlive)
 		}
 		assert.ok(Date.now() - startedAt < 5000, 'the read must not wait on a dead gateway sync')
+		// The deadline foreclosed the sync, so no recheck read is awaited.
+		assert.equal(reads, 1)
 	})
 
 	it('refuses with a 501 when the gated surface lacks the sync operation', async () => {
@@ -395,6 +401,23 @@ describe('business directory reads', () => {
 		} finally {
 			clearInterval(keepAlive)
 		}
+	})
+
+	it('preserves a bridge read rejection that arrives before the deadline', async () => {
+		const readError = new Error('bridge read exploded')
+		const { methods, ctx } = setup({
+			getBusinessAgentsIfComplete: async () => {
+				throw readError
+			},
+			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' as const }),
+			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' as const }),
+			syncChatAssignments: async () => {}
+		})
+		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
+		await assert.rejects(methods.getAgents(), error => {
+			assert.equal(error, readError)
+			return true
+		})
 	})
 
 	it('refuses with 408 when the legacy fallback read does not conclude', async () => {
