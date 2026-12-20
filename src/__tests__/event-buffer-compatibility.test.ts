@@ -408,8 +408,9 @@ describe('event buffer — assignment re-entrancy during flush (7.2 semantics)',
 		ev.emit('groups.update', [{ id: '120@g.us', subject: 'Synthetic' }])
 		ev.flush()
 		// The re-entered agent-2 was held in the reset-after-snapshot array,
-		// so the held batch still delivers first and agent-2 survives.
-		expect(order).toEqual(['groups.update', 'agent:agent-1'])
+		// so the held batch still delivers first and agent-2 survives in
+		// the same flush drain, preserving arrival order.
+		expect(order).toEqual(['groups.update', 'agent:agent-1', 'agent:agent-2'])
 		ev.flush()
 		expect(order).toEqual(['groups.update', 'agent:agent-1', 'agent:agent-2'])
 	})
@@ -437,5 +438,36 @@ describe('event buffer — re-entrant events during flush (7.2 data swap)', () =
 		expect(subjects).toEqual(['First'])
 		ev.flush()
 		expect(subjects).toEqual(['First', 'Reentrant'])
+	})
+})
+
+describe('event buffer — assignment order during flush (7.2 divergence)', () => {
+	it('does not let a synchronous assignment during flush overtake held assignments', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		let reentered = false
+		ev.on('groups.update', () => {
+			order.push('groups.update')
+			if (!reentered) {
+				reentered = true
+				// No buffer() call: without the flushing guard this would
+				// deliver immediately, ahead of the held agent.update, and
+				// the older held assignment would win last.
+				ev.emit('chat-assignment.update', { jid: '15550000001@s.whatsapp.net', agentId: 'agent-2' })
+			}
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			order.push(`agent:${agent.id}`)
+		})
+		ev.on('chat-assignment.update', (update: BaileysEventMap['chat-assignment.update']) => {
+			order.push(`assignment:${update.agentId}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'Synthetic' }])
+		ev.flush()
+
+		expect(order).toEqual(['groups.update', 'agent:agent-1', 'assignment:agent-2'])
 	})
 })

@@ -444,6 +444,14 @@ export const makeEventBuffer = (
 	// directory changes must not overtake the buffered messages they
 	// belong with.
 	let assignmentEvents: BaileysEventData[] = []
+	// True while `flush` is emitting. Assignment events arriving in
+	// that window are held behind the batch being released instead of
+	// overtaking it: upstream lets a synchronous assignment emitted by
+	// a flush listener jump ahead of still-held assignments, leaving
+	// consumers with the older held state applied last. Keeping arrival
+	// order here is a deliberate, documented divergence that preserves
+	// the newest assignment as the final visible state.
+	let flushingAssignments = false
 	// Whether a `messages.upsert` was buffered since the last release, and its
 	// type. Lets `emit` skip scanning the pending upserts on every message.
 	let hasPendingUpserts = false
@@ -513,8 +521,20 @@ export const makeEventBuffer = (
 		data = next
 		hasPendingUpserts = false
 		pendingUpsertType = undefined
-		if (Object.keys(consolidated).length) ev.emit('event', consolidated)
-		for (const update of pendingAssignments) ev.emit('event', update)
+		flushingAssignments = true
+		try {
+			if (Object.keys(consolidated).length) ev.emit('event', consolidated)
+			for (const update of pendingAssignments) ev.emit('event', update)
+			// Drain assignments re-entered during the emits above, in
+			// arrival order, until the queue settles.
+			while (assignmentEvents.length) {
+				const batch = assignmentEvents
+				assignmentEvents = []
+				for (const update of batch) ev.emit('event', update)
+			}
+		} finally {
+			flushingAssignments = false
+		}
 		logger.trace({ conditionalChatUpdatesLeft: conditionalUpdates }, 'released buffered events')
 		return true
 	}
@@ -560,7 +580,7 @@ export const makeEventBuffer = (
 				}
 				hasPendingUpserts = false
 			}
-			if (buffering && (event === 'agent.update' || event === 'chat-assignment.update')) {
+			if ((buffering || flushingAssignments) && (event === 'agent.update' || event === 'chat-assignment.update')) {
 				assignmentEvents.push({ [event]: eventData } as BaileysEventData)
 				return true
 			}
