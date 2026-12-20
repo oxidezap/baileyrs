@@ -3,9 +3,9 @@
 	"localEntry": "src/index.ts",
 	"counts": {
 		"upstreamExports": 619,
-		"localExports": 453,
-		"missing": 222,
-		"extra": 56
+		"localExports": 457,
+		"missing": 220,
+		"extra": 58
 	},
 	"classification": {
 		"missingPublicContract": {
@@ -653,7 +653,7 @@
 				},
 				{
 					"name": "issueTcTokenIfNeeded",
-					"origin": "Utils/index.d.ts",
+					"origin": "Utils/tc-token-utils.d.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -837,11 +837,6 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
-					"name": "NodeSqliteDatabase",
-					"origin": "Utils/use-sqlite-auth-state.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
 					"name": "NoiseCertificateRoot",
 					"origin": "Types/Socket.d.ts",
 					"owner": "baileyrs-types"
@@ -903,7 +898,7 @@
 				},
 				{
 					"name": "readTcToken",
-					"origin": "Utils/index.d.ts",
+					"origin": "Utils/tc-token-utils.d.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1067,11 +1062,6 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
-					"name": "useSqliteAuthState",
-					"origin": "Utils/use-sqlite-auth-state.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
 					"name": "validateMessageHistoryBundle",
 					"origin": "Utils/group-history.d.ts",
 					"owner": "baileyrs-runtime"
@@ -1098,7 +1088,7 @@
 				},
 				{
 					"name": "WAMessageAssociationType",
-					"origin": "Types/Message.d.ts",
+					"origin": "Types/MessageAssociation.d.ts",
 					"owner": "baileyrs-types"
 				},
 				{
@@ -1137,6 +1127,11 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
+					"name": "BetterSqlite3Database",
+					"origin": "Utils/use-sqlite-auth-state.ts",
+					"owner": "baileyrs-runtime"
+				},
+				{
 					"name": "Boom",
 					"origin": "Utils/boom.ts",
 					"owner": "baileyrs-runtime"
@@ -1168,13 +1163,13 @@
 				},
 				{
 					"name": "BRIDGE_INTERNAL_KEY_PREFIX",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/namespaces.ts",
+					"owner": "baileyrs"
 				},
 				{
 					"name": "BRIDGE_INTERNAL_KEY_TYPES",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/namespaces.ts",
+					"owner": "baileyrs"
 				},
 				{
 					"name": "CatalogPage",
@@ -1243,8 +1238,8 @@
 				},
 				{
 					"name": "isBridgeInternalKeyType",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/namespaces.ts",
+					"owner": "baileyrs"
 				},
 				{
 					"name": "isConversationHistorySync",
@@ -1253,7 +1248,7 @@
 				},
 				{
 					"name": "isUnsupportedDirSync",
-					"origin": "Utils/use-bridge-store.ts",
+					"origin": "Utils/durable-directory.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1293,12 +1288,12 @@
 				},
 				{
 					"name": "prepareLegacyAuthRollback",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/rollback.ts",
+					"owner": "baileyrs"
 				},
 				{
 					"name": "prepareNativeAuthRollback",
-					"origin": "Utils/index.ts",
+					"origin": "Utils/native-auth-rollback.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1313,7 +1308,12 @@
 				},
 				{
 					"name": "sha256Portable",
-					"origin": "Utils/crypto.ts",
+					"origin": "Runtime/bytes.ts",
+					"owner": "baileyrs"
+				},
+				{
+					"name": "SqliteAuthStateOptions",
+					"origin": "Utils/use-sqlite-auth-state.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1328,8 +1328,8 @@
 				},
 				{
 					"name": "useLegacyMultiFileAuthState",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/multi-file.ts",
+					"owner": "baileyrs"
 				},
 				{
 					"name": "useMemoryStore",
@@ -1398,13 +1398,13 @@
 				},
 				{
 					"name": "wrapLegacyStore",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/adapter.ts",
+					"owner": "baileyrs"
 				},
 				{
 					"name": "WrappedLegacyStore",
-					"origin": "Utils/wrap-legacy-store.ts",
-					"owner": "baileyrs-runtime"
+					"origin": "Compatibility/legacy-store/types.ts",
+					"owner": "baileyrs"
 				}
 			]
 		},

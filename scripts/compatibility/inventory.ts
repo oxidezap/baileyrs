@@ -23,8 +23,16 @@ const EXPECTED_UPSTREAM_VERSION = '7.2.4'
 
 const DECLARATION =
 	/(?:export\s+(?:declare\s+)?(?:const|let|var|function|async\s+function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
-const NAMED_EXPORTS = /export\s*(?:type\s+)?\{([^}]+)\}/g
+const NAMED_EXPORTS = /export\s*(?:type\s+)?\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g
 const STAR_EXPORT = /export\s*(?:\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"])/g
+
+const parseExportPart = (part: string): { local: string; exported: string } | undefined => {
+	const cleaned = part.trim().replace(/^type\s+/, '')
+	if (!cleaned) return undefined
+	const local = cleaned.split(' as ')[0]!.trim()
+	const exported = cleaned.includes(' as ') ? cleaned.split(' as ').pop()!.trim() : local
+	return /^[A-Za-z_$][\w$]*$/.test(exported) ? { local, exported } : undefined
+}
 
 type Collected = Map<string, string>
 
@@ -39,6 +47,43 @@ const collectExports = (
 		const origin = relative(rootDir, file).replaceAll('\\', '/')
 		if (!names.has(name)) names.set(name, origin)
 	}
+	// The file that ultimately defines `name` as exported by `file`, following
+	// only the re-export chain that carries that one name. Star re-exports are
+	// followed for the name alone; visiting the target module would also
+	// collect its other symbols.
+	const definingModuleOf = (file: string, name: string, chain: Set<string>): string | null => {
+		const absolute = resolve(file)
+		if (chain.has(absolute) || !existsSync(absolute)) return null
+		chain.add(absolute)
+		const text = readFileSync(absolute, 'utf8')
+		// Fresh regexes per call: nested matching on the shared module-level
+		// patterns would corrupt the outer visit's iterators.
+		const declaration =
+			/(?:export\s+(?:declare\s+)?(?:const|let|var|function|async\s+function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
+		const namedExports = /export\s*(?:type\s+)?\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g
+		const starExport = /export\s*(?:\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"])/g
+		for (const match of text.matchAll(declaration)) {
+			if (match[1] === name) return absolute
+		}
+		for (const match of text.matchAll(namedExports)) {
+			for (const part of match[1]!.split(',')) {
+				const parsed = parseExportPart(part)
+				if (!parsed || parsed.exported !== name) continue
+				if (!match[2]) return absolute
+				const target = resolveModule(dirname(absolute), match[2])
+				return target ? definingModuleOf(target, parsed.local, chain) : null
+			}
+		}
+		for (const match of text.matchAll(starExport)) {
+			if (match[1]) continue
+			const target = resolveModule(dirname(absolute), match[2]!)
+			if (target) {
+				const defining = definingModuleOf(target, name, chain)
+				if (defining) return defining
+			}
+		}
+		return null
+	}
 	const visit = (file: string): void => {
 		const absolute = resolve(file)
 		if (seen.has(absolute) || !existsSync(absolute)) return
@@ -46,11 +91,14 @@ const collectExports = (
 		const text = readFileSync(absolute, 'utf8')
 		for (const match of text.matchAll(DECLARATION)) record(match[1]!, absolute)
 		for (const match of text.matchAll(NAMED_EXPORTS)) {
+			const target = match[2] ? resolveModule(dirname(absolute), match[2]) : null
 			for (const part of match[1]!.split(',')) {
-				const cleaned = part.trim().replace(/^type\s+/, '')
-				if (!cleaned) continue
-				const exported = cleaned.includes(' as ') ? cleaned.split(' as ').pop()!.trim() : cleaned
-				if (/^[A-Za-z_$][\w$]*$/.test(exported)) record(exported, absolute)
+				const parsed = parseExportPart(part)
+				if (!parsed) continue
+				// A named re-export belongs to the module that defines the symbol;
+				// when that resolution fails, the barrel stays the honest origin.
+				const defining = target ? definingModuleOf(target, parsed.local, new Set()) : null
+				record(parsed.exported, defining ?? absolute)
 			}
 		}
 		for (const match of text.matchAll(STAR_EXPORT)) {

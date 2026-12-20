@@ -14,8 +14,8 @@ interface InventoryOutput {
 	target: string
 	counts: { upstreamExports: number; localExports: number; missing: number; extra: number }
 	classification: {
-		missingPublicContract: { items: Array<{ name: string }> }
-		localOnlyExports: { items: Array<{ name: string }> }
+		missingPublicContract: { items: Array<{ name: string; origin: string }> }
+		localOnlyExports: { items: Array<{ name: string; origin: string }> }
 	}
 }
 
@@ -139,6 +139,57 @@ describe('static export inventory', () => {
 			assert.equal(missing.includes('EventMapAlias'), true)
 			assert.equal(missing.includes('InlineAlias'), true)
 			assert.equal(missing.includes('HostMutex'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('attributes named re-exports to the defining module without expanding it', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-origin-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(join(pkg, 'lib/index.d.ts'), "export * from './Types/index.js'\n")
+			writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
+			writeFileSync(
+				join(pkg, 'lib/Types/Map.d.ts'),
+				[
+					'export type EventMapAlias = { count: number }',
+					'export declare function realFn(): void',
+					'export type UnreexportedThing = { secret: string }'
+				].join('\n')
+			)
+			writeFileSync(
+				join(pkg, 'lib/Types/Barrel.d.ts'),
+				["export type { EventMapAlias } from './Map.js'", "export { realFn as chainedFn } from './Map.js'"].join('\n')
+			)
+			writeFileSync(
+				join(pkg, 'lib/Types/index.d.ts'),
+				[
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export { type EventMapAlias } from './Barrel.js'",
+					"export { realFn as aliasedFn } from './Map.js'",
+					"export { MissingThing } from './Map.js'"
+				].join('\n')
+			)
+			writeFileSync(join(pkg, 'lib/Types/index.js'), 'export const runtimeOnlyThing = 1\n')
+			const output = runInventory(pkg, false)
+			const missing = new Map(
+				output.classification.missingPublicContract.items.map(item => [item.name, item.origin])
+			)
+
+			// Only the selected re-exports count: the unreexported sibling and the
+			// pre-alias name stay out, so resolving one symbol never expands the module.
+			assert.equal(output.counts.upstreamExports, 4)
+			assert.equal(missing.has('UnreexportedThing'), false)
+			assert.equal(missing.has('realFn'), false)
+			// Origins follow the symbol through direct, aliased and chained re-exports.
+			assert.equal(missing.get('EventMapAlias'), 'Types/Map.d.ts')
+			assert.equal(missing.get('aliasedFn'), 'Types/Map.d.ts')
+			assert.equal(missing.get('chainedFn'), undefined)
+			// Unresolvable re-exports fall back honestly to the barrel that names them.
+			assert.equal(missing.get('MissingThing'), 'Types/index.d.ts')
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
 		}
