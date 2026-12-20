@@ -437,9 +437,18 @@ const rowFieldNumber = (row: unknown, field: string): number => {
 	if (typeof row !== 'object' || row === null || !(field in row))
 		throw new TypeError('sqlite auth store returned a malformed row')
 	const value = (row as Record<string, unknown>)[field]
-	if (typeof value !== 'number' || !Number.isInteger(value))
-		throw new TypeError('sqlite auth store returned a non-integer field')
-	return value
+	if (typeof value === 'number' && Number.isInteger(value)) return value
+	// Drivers may surface integer columns as bigint (for example with
+	// read-bigints enabled). Accept only values exactly representable
+	// as a safe integer; strings and booleans are never coerced.
+	if (
+		typeof value === 'bigint' &&
+		value >= BigInt(-Number.MAX_SAFE_INTEGER) &&
+		value <= BigInt(Number.MAX_SAFE_INTEGER)
+	) {
+		return Number(value)
+	}
+	throw new TypeError('sqlite auth store returned a non-integer field')
 }
 
 const rowText = (row: unknown, field: string): string | undefined => {

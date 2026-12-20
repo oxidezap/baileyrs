@@ -84,8 +84,22 @@ const faultyDatabase = (options: { hideTransactionState?: 'absent' | false } = {
  * that package; a real instance is exercised in a temporary consumer
  * outside this repo, never by adding a dependency here.
  */
-const betterShapedDatabase = () => {
-	const real = new DatabaseSync(':memory:')
+type IntegerMode = 'number' | 'bigint' | 'unsafe-bigint'
+
+const betterShapedDatabase = (real = new DatabaseSync(':memory:'), integerMode: IntegerMode = 'number') => {
+	const mapRow = (row: unknown): unknown => {
+		if (integerMode === 'number' || typeof row !== 'object' || row === null || Array.isArray(row)) return row
+		const mapped: Record<string, unknown> = {}
+		for (const [key, value] of Object.entries(row)) {
+			mapped[key] =
+				typeof value === 'number' && Number.isInteger(value)
+					? integerMode === 'bigint'
+						? BigInt(value)
+						: 9007199254740993n
+					: value
+		}
+		return mapped
+	}
 	const state = { closeCalls: 0 }
 	const runTx = (fn: () => void): void => {
 		real.exec('BEGIN IMMEDIATE')
@@ -112,10 +126,14 @@ const betterShapedDatabase = () => {
 		prepare: (sql: string) => {
 			const stmt = real.prepare(sql)
 			return {
-				get: (...params: unknown[]) => (stmt.get as (...args: unknown[]) => unknown)(...params),
+				get: (...params: unknown[]) => mapRow((stmt.get as (...args: unknown[]) => unknown)(...params)),
 				run: (...params: unknown[]) => (stmt.run as (...args: unknown[]) => unknown)(...params),
-				iterate: (...params: unknown[]) =>
-					(stmt.iterate as (...args: unknown[]) => IterableIterator<unknown>)(...params)
+				iterate: (...params: unknown[]) => {
+					const rows = (stmt.iterate as (...args: unknown[]) => IterableIterator<unknown>)(...params)
+					return (function* () {
+						for (const row of rows) yield mapRow(row)
+					})()
+				}
 			}
 		},
 		transaction: fn => {
@@ -581,5 +599,39 @@ test('flush rejects after close while saveCreds stays a no-op', async () => {
 		auth.close()
 		await assert.rejects(store.flush!(), /sqlite auth store is closed/)
 		await auth.saveCreds()
+	})
+})
+
+test('reopens a synthetic store through a compatible handle returning bigint integers', async () => {
+	await withDbPath(async dbPath => {
+		const first = await useSqliteAuthState({ dbPath })
+		await first.state.store!.set('device', 'synthetic', enc({ synthetic: 1 }))
+		first.close()
+
+		const raw = new DatabaseSync(dbPath)
+		const { database } = betterShapedDatabase(raw, 'bigint')
+		const auth = await useSqliteAuthState({ database })
+		try {
+			assert.deepEqual(parse(await auth.state.store!.get('device', 'synthetic')), { synthetic: 1 })
+		} finally {
+			auth.close()
+		}
+	})
+})
+
+test('unsafe bigint schema integers refuse without closing the caller handle', async () => {
+	await withDbPath(async dbPath => {
+		const first = await useSqliteAuthState({ dbPath })
+		first.close()
+
+		const raw = new DatabaseSync(dbPath)
+		const { database, state } = betterShapedDatabase(raw, 'unsafe-bigint')
+		await assert.rejects(useSqliteAuthState({ database }), /unrecognized SQLite database format/)
+		assert.equal(state.closeCalls, 0)
+		const row = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name LIMIT 1").get() as {
+			name: string
+		}
+		assert.equal(row.name, 'baileyrs_auth_kv')
+		raw.close()
 	})
 })
