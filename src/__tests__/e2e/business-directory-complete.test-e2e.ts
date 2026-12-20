@@ -16,6 +16,26 @@
  *   machinery; until it exists, the populated case is env-gated below
  *   and skips with the reason recorded there.
  *
+ * Seed specification for the mock maintainer (no supported seeding
+ * interface exists in the materials this repo can access today: the
+ * only mock admin endpoint used here is pairing, and CI config exposes
+ * no seed knob). The populated fixture needs, through the mock's own
+ * regular-collection snapshot pipeline (its normal snapshot MAC/key-id
+ * machinery for the synthetic account, no client-side forgery):
+ *   - Mutation 1, operation SET, index ["deviceAgent", "e2e-agent-1"],
+ *     value SyncActionValue.agentAction { name: "e2e-agent-1",
+ *     deviceId: 0, isDeleted: false }.
+ *   - Mutation 2, operation SET, index
+ *     ["agentChatAssignment", "15550000001@s.whatsapp.net"], value
+ *     SyncActionValue.chatAssignment { deviceAgentId: "e2e-agent-1" }.
+ *   - Both inside the regular full-sync snapshot the mock already
+ *     serves on connect, with a valid snapshot version/hash header.
+ * Acceptance is the env-gated populated test below: gated counters
+ * increase on all three reads, the agent resolves with deviceId 0,
+ * and the chat assignment round-trips. Activation mechanism (env,
+ * config or admin route) is the maintainer's choice; this repo must
+ * not invent a WhatsApp call or a new endpoint to request it.
+ *
  * A legacy-fallback `[]` must never satisfy this file: the serving
  * client is wrapped with counting observers installed before any
  * directory read, and the tests assert the gated IfComplete reads were
