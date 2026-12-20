@@ -52,7 +52,7 @@ jobs:
       - name: Leg A setup (327d989 + common fixture)
         run: |
           set -euo pipefail
-          git checkout 327d989bbd1f84b6694d223b546c3873a7ce2ee9
+          git checkout -f 327d989bbd1f84b6694d223b546c3873a7ce2ee9
           git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
           npm ci --ignore-scripts
           node scripts/ci/wait-for-mock.mjs
@@ -78,7 +78,7 @@ jobs:
       - name: Leg B setup (2094fc7 + common fixture)
         run: |
           set -euo pipefail
-          git checkout 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3
+          git checkout -f 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3
           git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
           npm ci --ignore-scripts
           node scripts/ci/wait-for-mock.mjs
@@ -104,7 +104,7 @@ jobs:
       - name: Leg A2 setup (327d989 + common fixture)
         run: |
           set -euo pipefail
-          git checkout 327d989bbd1f84b6694d223b546c3873a7ce2ee9
+          git checkout -f 327d989bbd1f84b6694d223b546c3873a7ce2ee9
           git show 2094fc7143a1ef7f0abfe3e1186b8696a7c4d4b3:benchmarks/e2e/fixture.ts > benchmarks/e2e/fixture.ts
           npm ci --ignore-scripts
           node scripts/ci/wait-for-mock.mjs
