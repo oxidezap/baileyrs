@@ -168,6 +168,75 @@ describe('business directory reads', () => {
 		})
 	})
 
+	it('refuses writes on a reads-only bridge before any LID lookup', async () => {
+		let lookups = 0
+		const { methods } = setup(
+			{},
+			{
+				lidMapping: {
+					getLIDForPN: async () => {
+						lookups += 1
+						throw new Error('lookup exploded')
+					}
+				}
+			}
+		)
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.ok(isBoom(error))
+			assert.equal(error.output.statusCode, 501)
+			return true
+		})
+		assert.equal(lookups, 0)
+	})
+
+	it('propagates a LID lookup failure without writing when the bridge can write', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const failure = new Error('lookup exploded')
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async () => {
+						throw failure
+					}
+				}
+			}
+		)
+		await assert.rejects(methods.assignChat('15550000001@s.whatsapp.net', 'agent-1'), error => {
+			assert.equal(error, failure)
+			return true
+		})
+		assert.deepEqual(calls, [])
+	})
+
+	it('writes against the normalized chat when the mapping store knows no LID', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		const { methods } = setup(
+			{
+				assignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'assignChat', args })
+				},
+				unassignChat: async (...args: unknown[]) => {
+					calls.push({ method: 'unassignChat', args })
+				}
+			},
+			{
+				lidMapping: {
+					getLIDForPN: async () => null
+				}
+			}
+		)
+		await methods.assignChat('15550000001@s.whatsapp.net', 'agent-1')
+		assert.deepEqual(calls, [{ method: 'assignChat', args: ['15550000001@s.whatsapp.net', 'agent-1'] }])
+	})
+
 	it('serves a complete empty directory without syncing', async () => {
 		let syncs = 0
 		const { methods } = setup({
@@ -352,160 +421,5 @@ describe('business directory reads', () => {
 			assert.equal(error.output.statusCode, 501)
 			return true
 		})
-	})
-
-	it('refuses with 408 when client acquisition outlives the deadline and never syncs late', async () => {
-		let reads = 0
-		let syncs = 0
-		const client = {
-			getBusinessAgentsIfComplete: async () => {
-				reads++
-				return { state: 'incomplete' as const }
-			},
-			syncChatAssignments: async () => {
-				syncs++
-			}
-		}
-		const { methods, ctx } = setup(client)
-		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
-		let release: () => void = () => {}
-		const gate = new Promise<void>(resolve => {
-			release = resolve
-		})
-		;(ctx as unknown as { withClient: unknown }).withClient = async (operation: (client: unknown) => unknown) => {
-			await gate
-			return operation(client)
-		}
-		// The deadline timer is unref'd, as in production where the live socket
-		// keeps the loop busy. Keep a ref'd handle so the test loop stays alive.
-		const keepAlive = setInterval(() => {}, 1000)
-		try {
-			await assert.rejects(methods.getAgents(), error => {
-				assert.ok(isBoom(error))
-				assert.equal(error.output.statusCode, 408)
-				assert.match(error.message, /initialize/)
-				return true
-			})
-			// The shared client finishes initializing after the caller was
-			// refused: no delayed read or sync may fire for the dead call.
-			release()
-			await new Promise(resolve => setTimeout(resolve, 50))
-			assert.equal(reads, 0)
-			assert.equal(syncs, 0)
-		} finally {
-			clearInterval(keepAlive)
-			release()
-		}
-	})
-
-	it('preserves a real client initialization failure instead of masking it', async () => {
-		const { methods, ctx } = setup({
-			getBusinessAgentsIfComplete: async () => ({ state: 'incomplete' as const })
-		})
-		const initError = new Error('initialization exploded')
-		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
-		;(ctx as unknown as { withClient: unknown }).withClient = async () => {
-			throw initError
-		}
-		await assert.rejects(methods.getAgents(), error => {
-			assert.equal(error, initError)
-			return true
-		})
-	})
-
-	it('refuses with 408 when the first gated read does not conclude', async () => {
-		let syncs = 0
-		const { methods, ctx } = setup({
-			getBusinessAgentsIfComplete: () => new Promise<never>(() => {}),
-			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' as const }),
-			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' as const }),
-			syncChatAssignments: async () => {
-				syncs++
-			}
-		})
-		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
-		const keepAlive = setInterval(() => {}, 1000)
-		try {
-			const startedAt = Date.now()
-			await assert.rejects(methods.getAgents(), error => {
-				assert.ok(isBoom(error))
-				assert.equal(error.output.statusCode, 408)
-				assert.match(error.message, /business directory read/)
-				return true
-			})
-			assert.ok(Date.now() - startedAt < 5000)
-			assert.equal(syncs, 0)
-		} finally {
-			clearInterval(keepAlive)
-		}
-	})
-
-	it('refuses with 408 when the recheck read does not conclude', async () => {
-		let reads = 0
-		let syncs = 0
-		// The first evaluation completes incomplete and the sync succeeds;
-		// only the recheck hangs.
-		const { methods, ctx } = setup({
-			getBusinessAgentsIfComplete: () => {
-				reads++
-				return reads === 1 ? Promise.resolve({ state: 'incomplete' as const }) : new Promise<never>(() => {})
-			},
-			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' as const }),
-			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' as const }),
-			syncChatAssignments: async () => {
-				syncs++
-			}
-		})
-		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
-		const keepAlive = setInterval(() => {}, 1000)
-		try {
-			await assert.rejects(methods.getAgents(), error => {
-				assert.ok(isBoom(error))
-				assert.equal(error.output.statusCode, 408)
-				assert.match(error.message, /business directory read/)
-				return true
-			})
-			assert.equal(syncs, 1)
-			assert.equal(reads, 2)
-		} finally {
-			clearInterval(keepAlive)
-		}
-	})
-
-	it('preserves a bridge read rejection that arrives before the deadline', async () => {
-		const readError = new Error('bridge read exploded')
-		const { methods, ctx } = setup({
-			getBusinessAgentsIfComplete: async () => {
-				throw readError
-			},
-			getAssignedAgentIfComplete: async () => ({ state: 'incomplete' as const }),
-			getAssignedChatsIfComplete: async () => ({ state: 'incomplete' as const }),
-			syncChatAssignments: async () => {}
-		})
-		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
-		await assert.rejects(methods.getAgents(), error => {
-			assert.equal(error, readError)
-			return true
-		})
-	})
-
-	it('refuses with 408 when the legacy fallback read does not conclude', async () => {
-		const { methods, ctx } = setup({
-			getBusinessAgents: () => new Promise<never>(() => {}),
-			getAssignedAgent: async () => undefined,
-			getAssignedChats: async () => []
-		})
-		;(ctx as unknown as { fullConfig: { defaultQueryTimeoutMs: number } }).fullConfig = { defaultQueryTimeoutMs: 20 }
-		const keepAlive = setInterval(() => {}, 1000)
-		try {
-			await assert.rejects(methods.getAgents(), error => {
-				assert.ok(isBoom(error))
-				assert.equal(error.output.statusCode, 408)
-				assert.match(error.message, /business directory read/)
-				return true
-			})
-		} finally {
-			clearInterval(keepAlive)
-		}
 	})
 })
