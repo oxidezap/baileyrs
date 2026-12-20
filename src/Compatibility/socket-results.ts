@@ -5,7 +5,14 @@ import type {
 	MembershipRequestResult,
 	ParticipantChangeResult
 } from '@oxidezap/whatsapp-rust-bridge/host'
-import type { BinaryNode, RecentMessageCacheOptions, WABusinessHoursConfig, WABusinessProfile } from '../Types/index.ts'
+import type {
+	BinaryNode,
+	BusinessAgent,
+	RecentMessageCacheOptions,
+	WABusinessHoursConfig,
+	WABusinessProfile
+} from '../Types/index.ts'
+import { jidDecode } from '../WABinary/jid-utils.ts'
 
 export type ParticipantUpdateResult = {
 	status: string
@@ -52,6 +59,40 @@ export const resolveRecentMessageCacheConfig = (
 /** Translate the neutral blocklist result without exposing transport metadata. */
 export const bridgeBlocklistToBaileys = (entries: readonly BlocklistEntryResult[]): Array<string | undefined> =>
 	entries.map(entry => entry.jid)
+
+/**
+ * The business agent shape the bridge directory reads return. Declared here
+ * structurally so the adapter compiles against released bridge types that
+ * predate the directory operations.
+ */
+export interface BridgeBusinessAgentResult {
+	id: string
+	name: string
+	deviceId?: number
+	deleted: boolean
+	isMe: boolean
+}
+
+/**
+ * Map one directory agent to the public shape, deriving the two fields
+ * upstream derives at read time in describeAgent: the primary device takes
+ * the account name (or verified name), and isMe follows the own device id.
+ * An absent deviceId is unknown, upstream's -1.
+ */
+export const bridgeBusinessAgentToBaileys = (
+	agent: BridgeBusinessAgentResult,
+	me?: { id?: string; name?: string; verifiedName?: string }
+): BusinessAgent => {
+	const deviceId = agent.deviceId ?? -1
+	const ownDevice = me?.id ? (jidDecode(me.id)?.device ?? 0) : undefined
+	return {
+		id: agent.id,
+		name: deviceId === 0 ? me?.name || me?.verifiedName || agent.name : agent.name,
+		deviceId,
+		deleted: agent.deleted,
+		isMe: ownDevice !== undefined && ownDevice === deviceId
+	}
+}
 
 /** Rebuild the public participant node from the bridge's typed response. */
 export const bridgeParticipantChangeToBaileys = (result: ParticipantChangeResult): ParticipantUpdateResult => {
