@@ -600,9 +600,44 @@ describe('event buffer — delivery queue ordering and failure recovery (7.2 div
 		expect(attempts).toEqual(['agent-1'])
 		expect(delivered).toEqual(['groups:First'])
 
+		// Emitting without a buffer while units are retained after the
+		// throw must not overtake them: both events queue behind agent-2
+		// and nothing new is delivered until the retry flush.
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'After' }])
+		ev.emit('agent.update', { id: 'agent-3', name: 'Third', deviceId: -1, deleted: false, isMe: false, removed: false })
+		expect(attempts).toEqual(['agent-1'])
+		expect(delivered).toEqual(['groups:First'])
+
 		throwing = false
 		ev.flush()
-		expect(attempts).toEqual(['agent-1', 'agent-2'])
-		expect(delivered).toEqual(['groups:First', 'agent:agent-2'])
+		expect(attempts).toEqual(['agent-1', 'agent-2', 'agent-3'])
+		expect(delivered).toEqual(['groups:First', 'agent:agent-2', 'groups:After', 'agent:agent-3'])
+	})
+})
+
+describe('event buffer — nested flush without a new buffer (7.2 divergence)', () => {
+	it('reports false and leaves the owner cursor untouched', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		let nestedResult: boolean | undefined
+		let reentered = false
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			for (const update of updates) order.push(`groups:${update.subject ?? update.id}`)
+			if (!reentered) {
+				reentered = true
+				nestedResult = ev.flush()
+			}
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			order.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.flush()
+
+		expect(nestedResult).toBe(false)
+		expect(order).toEqual(['groups:First', 'agent:agent-1'])
 	})
 })

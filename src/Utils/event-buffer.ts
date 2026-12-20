@@ -445,19 +445,24 @@ export const makeEventBuffer = (
 	// belong with.
 	let assignmentEvents: BaileysEventData[] = []
 	// One synchronous delivery queue with a cursor, owned by exactly one
-	// flush at a time. Cut batches are flattened to one unit per emit
-	// (consolidated map first, then each held assignment) and appended
-	// to this queue; the active buffer stays separate until a flush
-	// cuts it. A nested flush enqueues its whole cut behind the batch
-	// currently emitting, an unbuffered assignment or bufferable event
-	// emitted mid-delivery queues behind everything already cut, and
-	// the cursor advances past a unit before emitting it, so a throwing
-	// listener never redelivers a started unit and never strands the
-	// units behind it: the next flush drains from the cursor without
-	// needing a fictitious new buffer cycle. Upstream flush lets a
-	// synchronous assignment emitted by a flush listener jump ahead of
-	// still-held assignments; preserving arrival order here is a
-	// deliberate, documented divergence.
+	// flush at a time. Invariants:
+	// - The active buffer (`data` / `assignmentEvents` while `buffering`)
+	//   only accumulates; it reaches consumers when a flush cuts it into
+	//   queue units (consolidated map first, then each held assignment).
+	// - Only the delivery owner advances the cursor. It does so before
+	//   emitting each unit, so a throwing listener consumes its unit
+	//   exactly once and leaves every unstarted unit queued behind the
+	//   cursor for the next flush, which drains them by becoming owner
+	//   again -- no fictitious buffer cycle needed.
+	// - A nested flush never splices or drains: with a buffer open it
+	//   cuts and enqueues behind the owner's units and returns true;
+	//   without one it cuts nothing and returns false.
+	// - An assignment or bufferable event emitted while units are
+	//   pending (delivering, or retained after a throw) queues behind
+	//   them even without an open buffer, instead of overtaking them.
+	// Upstream flush lets a synchronous assignment emitted by a flush
+	// listener jump ahead of still-held assignments; preserving arrival
+	// order here is a deliberate, documented divergence.
 	let delivering = false
 	let deliveryQueue: BaileysEventData[] = []
 	let deliveryCursor = 0
@@ -504,6 +509,7 @@ export const makeEventBuffer = (
 	const flush = () => {
 		if (!buffering && !delivering && deliveryCursor >= deliveryQueue.length) return false
 		let conditionalUpdates = 0
+		let cut = false
 		if (buffering) {
 			buffering = false
 			bufferCount = 0
@@ -533,8 +539,13 @@ export const makeEventBuffer = (
 			pendingUpsertType = undefined
 			if (Object.keys(consolidated).length) deliveryQueue.push(consolidated)
 			for (const update of batchAssignments) deliveryQueue.push(update)
-			if (delivering) return true
+			cut = true
 		}
+		// Owner barrier, after the conditional cut and before any splice
+		// or cursor movement: a nested flush only enqueues (when it cut
+		// a fresh buffer) and never touches the owner's cursor. Without
+		// a new buffer it cut nothing, so it reports false.
+		if (delivering) return cut
 		if (deliveryCursor > 0) {
 			deliveryQueue.splice(0, deliveryCursor)
 			deliveryCursor = 0
@@ -600,11 +611,15 @@ export const makeEventBuffer = (
 					assignmentEvents.push({ [event]: eventData } as BaileysEventData)
 					return true
 				}
-				if (delivering) {
+				if (delivering || deliveryCursor < deliveryQueue.length) {
 					deliveryQueue.push({ [event]: eventData } as BaileysEventData)
 					return true
 				}
-			} else if (!buffering && delivering && BUFFERABLE_EVENT_SET.has(event)) {
+			} else if (
+				!buffering &&
+				(delivering || deliveryCursor < deliveryQueue.length) &&
+				BUFFERABLE_EVENT_SET.has(event)
+			) {
 				// A bufferable event emitted mid-delivery without an open
 				// buffer queues behind every unit already cut instead of
 				// overtaking them; with a buffer open it stays in that
