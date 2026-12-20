@@ -17,6 +17,9 @@ describe('socket result compatibility', () => {
 			recentMessages: { capacity: 512, ttlSecs: 300 }
 		})
 		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { ttlMs: 0 }), { recentMessages: {} })
+		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, { ttlMs: 2000 }), { recentMessages: { ttlSecs: 2 } })
+		assert.throws(() => resolveRecentMessageCacheConfig(undefined, { ttlMs: 1500 }), /whole number of seconds/)
+		assert.throws(() => resolveRecentMessageCacheConfig(undefined, { ttlMs: 500 }), /whole number of seconds/)
 		assert.deepEqual(resolveRecentMessageCacheConfig(undefined, undefined), undefined)
 		const explicit = { recentMessages: { capacity: 64 } }
 		assert.equal(resolveRecentMessageCacheConfig(explicit, { maxMessages: 512 }), explicit)
