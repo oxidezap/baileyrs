@@ -1,3 +1,4 @@
+import { chmod, lstat, open, rm } from 'node:fs/promises'
 import type { JsStoreCallbacks } from '@oxidezap/whatsapp-rust-bridge'
 import type { AuthenticationCreds, AuthenticationState } from '../Types/index.ts'
 import { atomicCallbacks, type AtomicRowView } from './atomic-store.ts'
@@ -55,8 +56,12 @@ interface BetterSqlite3Statement {
 export type SqliteAuthStateOptions = {
 	/**
 	 * Filesystem path to a new or previously created Baileyrs SQLite
-	 * database file. The file is created if it does not exist. Use
-	 * `':memory:'` for an in-process ephemeral store (useful in tests).
+	 * database file. On POSIX a missing file is created exclusively
+	 * with owner-only permissions before SQLite writes anything; an
+	 * existing file must already be a regular, non-symlink file with
+	 * no group/other permission bits, and is refused unchanged
+	 * otherwise (never chmodded here). Use `':memory:'` for an
+	 * in-process ephemeral store (useful in tests).
 	 *
 	 * A database in the upstream Baileys `useSqliteAuthState` format
 	 * (tables `creds` and `signal_keys`) is rejected explicitly; this
@@ -70,8 +75,10 @@ export type SqliteAuthStateOptions = {
 	 * themselves. The project never imports that package; the handle is
 	 * used structurally. The handle must not be in a transaction when
 	 * passed, and the caller must not start one while the store is in
-	 * use. `close()` still closes it, but a failed initialization never
-	 * closes a caller-supplied handle.
+	 * use. File permissions for a caller-opened database are the
+	 * caller's responsibility; this helper never chmods a supplied
+	 * handle's file. `close()` still closes it, but a failed
+	 * initialization never closes a caller-supplied handle.
 	 */
 	database?: BetterSqlite3Database | NodeSqliteDatabase
 }
@@ -237,6 +244,99 @@ const wrapDatabase = (db: BetterSqlite3Database | NodeSqliteDatabase): SqliteHan
  * adds no SQLite dependency; callers needing a different SQLite
  * library pass a pre-opened handle as `{ database }` instead.
  */
+const validateExistingDbFile = (stats: Awaited<ReturnType<typeof lstat>>, dbPath: string): void => {
+	if (stats.isSymbolicLink()) {
+		throw new Error(
+			`refusing to open symlinked SQLite auth database path: ${dbPath}; pass the real file path (owner-only regular file)`
+		)
+	}
+	if (!stats.isFile()) {
+		throw new Error(`refusing to open non-regular SQLite auth database path: ${dbPath}`)
+	}
+	if ((Number(stats.mode) & 0o077) !== 0) {
+		throw new Error(
+			`refusing to open SQLite auth database with permissive mode ${(Number(stats.mode) & 0o777).toString(8)}: ${dbPath}; ` +
+				'chmod 0600 it first (this helper never changes permissions on an existing file)'
+		)
+	}
+}
+
+/**
+ * A pre-existing WAL sidecar must already be owner-only too: SQLite
+ * mirrors the database file's permissions onto sidecars it creates,
+ * but a leftover `-wal`/`-shm` from a crash under looser permissions
+ * keeps its mode when reopened. Validated like the database file and
+ * never chmodded here.
+ */
+const validateExistingSidecar = async (sidecarPath: string): Promise<void> => {
+	let stats: Awaited<ReturnType<typeof lstat>>
+	try {
+		stats = await lstat(sidecarPath)
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+		throw err
+	}
+	if (stats.isSymbolicLink()) {
+		throw new Error(
+			`refusing to open SQLite auth database with symlinked sidecar: ${sidecarPath}; remove the link and let SQLite recreate the sidecar`
+		)
+	}
+	if (!stats.isFile()) {
+		throw new Error(`refusing to open SQLite auth database with non-regular sidecar: ${sidecarPath}`)
+	}
+	if ((Number(stats.mode) & 0o077) !== 0) {
+		throw new Error(
+			`refusing to open SQLite auth database with permissive sidecar mode ${(Number(stats.mode) & 0o777).toString(8)}: ${sidecarPath}; ` +
+				'chmod 0600 it first (this helper never changes permissions on an existing file)'
+		)
+	}
+}
+
+/**
+ * Establish owner-only permissions before SQLite can write a byte.
+ * POSIX only: Windows files always report broad POSIX-mode bits, so
+ * enforcement there would refuse every real database while proving
+ * nothing about ACLs. Missing files are created exclusively at
+ * `0600` (a racing creator that wins gets the existing-file
+ * validation instead); existing files are validated, never chmodded,
+ * except a file this call just created whose filesystem ignored the
+ * requested mode, which is tightened or removed before refusing.
+ */
+const ensureRestrictedDbFile = async (dbPath: string): Promise<void> => {
+	if (dbPath === ':memory:' || process.platform === 'win32') return
+	await validateExistingSidecar(`${dbPath}-wal`)
+	await validateExistingSidecar(`${dbPath}-shm`)
+	let stats: Awaited<ReturnType<typeof lstat>> | undefined
+	try {
+		stats = await lstat(dbPath)
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+	}
+	if (stats) {
+		validateExistingDbFile(stats, dbPath)
+		return
+	}
+	let handle: Awaited<ReturnType<typeof open>> | undefined
+	try {
+		handle = await open(dbPath, 'wx', 0o600)
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+		validateExistingDbFile(await lstat(dbPath), dbPath)
+		return
+	}
+	await handle.close()
+	const created = await lstat(dbPath)
+	if ((Number(created.mode) & 0o077) !== 0) {
+		try {
+			await chmod(dbPath, 0o600)
+			validateExistingDbFile(await lstat(dbPath), dbPath)
+		} catch (err) {
+			await rm(dbPath, { force: true }).catch(() => {})
+			throw err
+		}
+	}
+}
+
 const openSqlite = async (dbPath: string): Promise<SqliteHandle> => {
 	const unavailable = (cause: unknown): Error =>
 		withCause(
@@ -252,6 +352,8 @@ const openSqlite = async (dbPath: string): Promise<SqliteHandle> => {
 	// Opening and configuring are separate from importing: a bad path or
 	// a failed pragma is an open failure, not a missing module, so the
 	// original error propagates unchanged instead of runtime advice.
+	// Permissions are established before SQLite writes anything.
+	await ensureRestrictedDbFile(dbPath)
 	let db: SqliteHandle | undefined
 	try {
 		db = wrapNodeSqlite(new DatabaseSync(dbPath))

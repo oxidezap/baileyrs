@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmod, mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -220,6 +220,7 @@ test('rejects an upstream Baileys SQLite database without modifying it', () =>
 		)
 		raw.prepare('INSERT INTO creds (key, value) VALUES (?, ?)').run('__creds__', 'synthetic')
 		raw.close()
+		await chmod(dbPath, 0o600)
 		const before = tablesOf(dbPath)
 		await assert.rejects(
 			useSqliteAuthState({ dbPath }),
@@ -260,6 +261,7 @@ test('rejects unknown foreign tables and the removed driver option before creati
 		const raw = new DatabaseSync(dbPath)
 		raw.exec('CREATE TABLE other_tool (id TEXT PRIMARY KEY)')
 		raw.close()
+		await chmod(dbPath, 0o600)
 		await assert.rejects(useSqliteAuthState({ dbPath }), /unrecognized SQLite database format/)
 		const missingPath = `${dbPath}.missing`
 		await assert.rejects(
@@ -465,4 +467,68 @@ test('re-entrant writes during a store transaction are refused, not joined', asy
 	} finally {
 		auth.close()
 	}
+})
+
+test('a fresh dbPath file is created owner-only before SQLite writes', async () => {
+	await withDbPath(async dbPath => {
+		const auth = await useSqliteAuthState({ dbPath })
+		try {
+			await auth.state.store!.set('device', 'synthetic', enc({ synthetic: 1 }))
+			if (process.platform !== 'win32') {
+				assert.equal((await stat(dbPath)).mode & 0o777, 0o600)
+				assert.equal((await stat(`${dbPath}-wal`)).mode & 0o777, 0o600)
+				assert.equal((await stat(`${dbPath}-shm`)).mode & 0o777, 0o600)
+			}
+		} finally {
+			auth.close()
+		}
+	})
+})
+
+test('existing loose, symlinked, and non-regular dbPaths refuse without changes', async () => {
+	await withDbPath(async dbPath => {
+		// Mode-bit enforcement is POSIX-only; Windows carries no ACL
+		// evidence in `mode`, and symlink creation needs privilege there.
+		if (process.platform !== 'win32') {
+			writeFileSync(dbPath, new Uint8Array([1, 2, 3]), { mode: 0o644 })
+			await chmod(dbPath, 0o644)
+			await assert.rejects(useSqliteAuthState({ dbPath }), /permissive mode 644/)
+			assert.deepEqual([...readFileSync(dbPath)], [1, 2, 3])
+
+			await chmod(dbPath, 0o600)
+			const linkPath = `${dbPath}.link`
+			symlinkSync(dbPath, linkPath)
+			await assert.rejects(useSqliteAuthState({ dbPath: linkPath }), /symlinked/)
+			assert.deepEqual([...readFileSync(dbPath)], [1, 2, 3])
+
+			writeFileSync(`${dbPath}-wal`, new Uint8Array([9, 9]), { mode: 0o644 })
+			await chmod(`${dbPath}-wal`, 0o644)
+			await assert.rejects(useSqliteAuthState({ dbPath }), /permissive sidecar mode 644/)
+			assert.deepEqual([...readFileSync(`${dbPath}-wal`)], [9, 9])
+			await rm(`${dbPath}-wal`, { force: true })
+
+			const { mkdir } = await import('node:fs/promises')
+			const dirPath = `${dbPath}-dir`
+			await mkdir(dirPath)
+			await assert.rejects(useSqliteAuthState({ dbPath: dirPath }), /non-regular/)
+		}
+
+		await assert.rejects(useSqliteAuthState({ dbPath: `${dbPath}-missing/auth.db` }), /ENOENT|no such/)
+	})
+})
+
+test('an existing owner-only empty file opens as a fresh store', async () => {
+	await withDbPath(async dbPath => {
+		writeFileSync(dbPath, new Uint8Array(0), { mode: 0o600 })
+		await chmod(dbPath, 0o600)
+		const auth = await useSqliteAuthState({ dbPath })
+		try {
+			assert.equal(await auth.state.store!.get('device', 'synthetic'), null)
+		} finally {
+			auth.close()
+		}
+		if (process.platform !== 'win32') {
+			assert.equal((await stat(dbPath)).mode & 0o777, 0o600)
+		}
+	})
 })
