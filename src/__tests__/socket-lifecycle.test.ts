@@ -15,6 +15,7 @@ import { describe, it } from 'node:test'
 import P from 'pino'
 import { createAuthenticationState } from '../Compatibility/auth-state.ts'
 import { nodeRuntime } from '../Runtime/node.ts'
+import { makeBridgeClientOwner } from '../Socket/bridge-client-owner.ts'
 import { createWASocketFactory } from '../Socket/core.ts'
 import { useMemoryStore } from '../Utils/use-memory-store.ts'
 import type { ConnectionState, ReconnectContext } from '../Types/index.ts'
@@ -391,6 +392,146 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('disconnect() rejects with the flush failure after publishing the close', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false
+		} as never)
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		try {
+			await connectAndOpen(sock, h, 0)
+			await assert.rejects(sock.disconnect(), /flush failed/)
+			assert.equal(sock.getStatus(), 'closed')
+			assert.equal(
+				updates.some(update => update.connection === 'close'),
+				true
+			)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a second destroy() joins the in-flight teardown instead of resolving early', async () => {
+		const h = makeHarness()
+		let releaseFlush!: () => void
+		const flushGate = new Promise<void>(resolve => {
+			releaseFlush = resolve
+		})
+		let flushEntered = false
+		const gatedStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushEntered = true
+				await flushGate
+			}
+		}
+		const auth = { ...(await createAuthenticationState(gatedStore)), store: gatedStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false
+		} as never)
+		let handlerRuns = 0
+		sock.registerSocketEndHandler(() => {
+			handlerRuns++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = sock.destroy()
+			await waitFor(() => flushEntered, 'teardown flush to start')
+			let secondSettled = false
+			const second = sock.destroy().then(() => {
+				secondSettled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(secondSettled, false)
+			releaseFlush()
+			await Promise.all([first, second])
+			assert.equal(handlerRuns, 1)
+			assert.equal(sock.getStatus(), 'destroyed')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseFlush()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('end() without an error rejects a pending connect() instead of resolving it', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		try {
+			h.holdCreation()
+			const connecting = sock.connect()
+			const outcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => h.creationAttempts() === 1, 'client creation to be entered')
+			h.releaseCreation()
+			await waitFor(() => h.clients[0]?.runStarted === true, 'client to start')
+			await sock.end(undefined)
+			assert.match(await outcome, /Connection Closed/)
+		} finally {
+			h.releaseCreation()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a transport close after a manual disconnect is not reported as local', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		try {
+			await connectAndOpen(sock, h, 0)
+			await sock.disconnect()
+			await connectAndOpen(sock, h, 1)
+			h.fireDisconnected()
+			await waitFor(() => sock.getStatus() === 'closed', 'socket to close after the drop')
+			const closes = updates.filter(update => update.connection === 'close')
+			assert.equal(closes.at(-1)?.lastDisconnect?.initiatedBy, 'transport')
+		} finally {
+			await sock.end(undefined)
+		}
+	})
+
+	it('disconnect() from a connection end handler does not deadlock teardown', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		let reentered = false
+		sock.registerConnectionEndHandler(async () => {
+			if (reentered) return
+			reentered = true
+			await sock.disconnect()
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await Promise.race([
+				sock.disconnect(),
+				new Promise((_, reject) => setTimeout(() => reject(new Error('disconnect deadlocked')), 4_000))
+			])
+			assert.equal(sock.getStatus(), 'closed')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('a default socket still connects on creation without connect() being called', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h)
@@ -404,5 +545,58 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			await sock.end(undefined)
 		}
 		assert.equal(sock.getStatus(), 'destroyed')
+	})
+})
+
+describe('bridge client owner cycle joining', () => {
+	it('keeps a cycle joinable until release finishes, so a terminal close joins it', async () => {
+		const events: string[] = []
+		let releaseTeardown!: () => void
+		let releaseRelease!: () => void
+		const teardownGate = new Promise<void>(resolve => {
+			releaseTeardown = resolve
+		})
+		const releaseGate = new Promise<void>(resolve => {
+			releaseRelease = resolve
+		})
+		const owner = makeBridgeClientOwner({
+			logger,
+			teardown: async (_client, _error, terminal) => {
+				events.push(`teardown:${terminal}`)
+				if (!terminal) await teardownGate
+			},
+			release: async () => {
+				events.push('release:start')
+				await releaseGate
+				events.push('release:end')
+			}
+		})
+		assert.equal(owner.adopt({} as never), true)
+
+		const cycling = owner.cycle(undefined)
+		await waitFor(() => events.includes('teardown:false'), 'cycle teardown to start')
+		releaseTeardown()
+		await waitFor(() => events.includes('release:start'), 'cycle release to start')
+
+		let closeSettled = false
+		const closing = owner.close(undefined).then(() => {
+			closeSettled = true
+		})
+		await tick()
+		await tick()
+		await tick()
+		// The terminal close joins the cycle: no second teardown starts and
+		// nothing settles while the cycle's release is still in flight.
+		assert.equal(closeSettled, false)
+		assert.deepEqual(
+			events.filter(event => event.startsWith('teardown')),
+			['teardown:false']
+		)
+
+		releaseRelease()
+		await cycling
+		await closing
+		assert.deepEqual(events, ['teardown:false', 'release:start', 'release:end', 'teardown:true'])
+		assert.equal(owner.peek(), undefined)
 	})
 })

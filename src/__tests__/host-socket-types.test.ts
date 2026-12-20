@@ -40,6 +40,19 @@ const rejectsMalformedHostConfig = (auth: HostAuthenticationState): void => {
 	void misspelledOption
 }
 
+const acceptsManagedLifecycleHostConfig = (auth: HostAuthenticationState): HostSocketConfig => ({
+	auth,
+	autoConnect: false,
+	reconnect: context => {
+		const initiatedBy: 'local' | 'server' | 'transport' = context.initiatedBy
+		void initiatedBy
+		void context.statusCode
+		void context.attempt
+		void context.isLoggedIn
+		return false
+	}
+})
+
 const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WAMessage): void => {
 	const sentMessage: Promise<WAMessage> = socket.sendMessage('120@g.us', { text: 'hello' })
 	void sentMessage.then(message => void message.key.id)
@@ -49,6 +62,12 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content
 	void options
+	void socket.connect()
+	void socket.disconnect()
+	void socket.destroy()
+	void socket.getStatus()
+	void socket.status
+	socket.registerConnectionEndHandler(() => {})
 	void socket.groupLeave('120@g.us')
 	void socket.groupInviteCode('120@g.us')
 	void socket.groupAcceptInvite('invite')
@@ -80,6 +99,7 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 describe('host socket declarations', () => {
 	it('include the complete callable operation surface', () => {
 		assert.equal(typeof acceptsCompleteHostSocketSurface, 'function')
+		assert.equal(typeof acceptsManagedLifecycleHostConfig, 'function')
 		assert.equal(typeof acceptsCustomRuntimeCrypto, 'function')
 		assert.equal(typeof rejectsMalformedHostConfig, 'function')
 		assert.deepEqual(incompleteBridge, {})

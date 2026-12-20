@@ -117,10 +117,26 @@ type HostSocketCacheConfig = {
 	messageRetry?: HostCacheEntryConfig
 }
 
+export type HostSocketStatus = 'idle' | 'connecting' | 'open' | 'closing' | 'reconnecting' | 'closed' | 'destroyed'
+
+export type HostReconnectContext = {
+	error: Error | undefined
+	statusCode: number | undefined
+	initiatedBy: 'local' | 'server' | 'transport'
+	attempt: number
+	isLoggedIn: boolean
+}
+
+export type HostReconnectPolicy = (context: HostReconnectContext) => number | false
+
 export type HostSocketConfig = {
 	auth: HostAuthenticationState
 	logger?: ILogger
 	waWebSocketUrl?: string | URL
+	/** `false` creates the socket idle; call `connect()` yourself to start a generation. */
+	autoConnect?: boolean
+	/** Reconnect policy for managed sockets; `false` never reconnects on its own. */
+	reconnect?: boolean | HostReconnectPolicy
 	connectTimeoutMs?: number
 	defaultQueryTimeoutMs?: number
 	keepAliveIntervalMs?: number
@@ -181,7 +197,7 @@ export type HostSocketConfig = {
 
 export type HostConnectionUpdate = {
 	connection?: 'open' | 'connecting' | 'close'
-	lastDisconnect?: { error?: Error; date: Date }
+	lastDisconnect?: { error?: Error; date: Date; initiatedBy?: 'local' | 'server' | 'transport' }
 	isNewLogin?: boolean
 	qr?: string
 	receivedPendingNotifications?: boolean
@@ -299,6 +315,15 @@ type HostWASocketBase = {
 	notificationMutex: HostMutex
 	[Symbol.asyncDispose](): Promise<void>
 	end: (error?: unknown) => Promise<void> | void
+	/** Start or join the connection attempt; resolves once open. */
+	connect: () => Promise<void>
+	/** Close the current generation and keep the socket reusable. */
+	disconnect: (error?: Error) => Promise<void>
+	/** Terminal teardown; the socket cannot connect again afterwards. */
+	destroy: (error?: Error) => Promise<void>
+	getStatus: () => HostSocketStatus
+	readonly status: HostSocketStatus
+	registerConnectionEndHandler: (handler: (error: Error | undefined) => void | Promise<void>) => void
 	sendMessage(jid: string, content: HostAnyMessageContent, options?: HostMessageGenerationOptions): Promise<WAMessage>
 	logout: (...args: unknown[]) => Promise<void>
 	query: (...args: unknown[]) => Promise<unknown>

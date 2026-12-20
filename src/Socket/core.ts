@@ -488,6 +488,8 @@ const createWASocketFactoryInner = (
 	let pendingConnect: { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } | undefined
 	/** The generation teardown currently in flight, if any. `connect()` joins it before starting. */
 	let closingPromise: Promise<void> | undefined
+	/** The in-flight `destroy()`, so concurrent and later callers join the real teardown. */
+	let destroyPromise: Promise<void> | undefined
 	/** Bumped per generation; stale async completions compare against it before acting. */
 	let generationSeq = 0
 	/** True while a generation's `init()` (including its failure handling) has not settled. */
@@ -1163,7 +1165,10 @@ const createWASocketFactoryInner = (
 			.finally(() => initPromise)
 			.finally(() => {
 				status = 'destroyed'
-				settleConnect(error)
+				// Fulfillment means the connection opened: an end with no
+				// supplied error still rejects a pending attempt, it must
+				// not resolve it on a destroyed socket.
+				settleConnect(error ?? new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
 			})
 	}
 
@@ -1236,6 +1241,8 @@ const createWASocketFactoryInner = (
 		initError = undefined
 		generationInFlight = true
 		generationCancelled = false
+		// A fresh generation never inherits a previous one's initiator intent.
+		pendingInitiator = undefined
 		status = 'connecting'
 		initPromise = runInit()
 		const clearInFlight = () => {
@@ -1373,6 +1380,10 @@ const createWASocketFactoryInner = (
 	 * initiated, and no reconnect happens until `connect()` is called again.
 	 */
 	const disconnect = async (error?: Error): Promise<void> => {
+		// From inside a connection end handler the teardown is already
+		// running and waiting for that handler: joining it here would
+		// deadlock. Same re-entry protection `end()` already applies.
+		if (runningEndHandlers) return
 		cancelReconnectTimer()
 		stopReconnecting = true
 		if (destroying || terminalLogout) return
@@ -1399,6 +1410,8 @@ const createWASocketFactoryInner = (
 		const seq = generationSeq
 		status = 'closing'
 		generationCancelled = true
+		let cycleError: unknown
+		let hasCycleError = false
 		const done = (async () => {
 			// Join startup first. A disconnect landing mid-init cancels the
 			// generation (`init()` bails before `run()`), and joining its
@@ -1408,8 +1421,18 @@ const createWASocketFactoryInner = (
 			try {
 				await owner.cycle(reason)
 			} catch (err) {
+				// Cleanup and publication still complete below; the failure
+				// is rethrown to this caller afterwards, like `end()`, so a
+				// durable disconnect is distinguishable from one whose
+				// auth writes were never persisted.
+				cycleError = err
+				hasCycleError = true
 				logger.error({ err }, 'failed to tear down the socket generation')
 			}
+			// The manual publish below carries its own 'local' initiator and
+			// bypasses the dispatcher's consumption, so the pending value
+			// must not survive into the next generation's transport close.
+			pendingInitiator = undefined
 			initialized = false
 			generationInFlight = false
 			if (destroying || terminalLogout || generationSeq !== seq) return
@@ -1424,6 +1447,7 @@ const createWASocketFactoryInner = (
 			if (closingPromise === done) closingPromise = undefined
 		})
 		await done
+		if (hasCycleError) throw cycleError
 	}
 
 	/**
@@ -1431,28 +1455,49 @@ const createWASocketFactoryInner = (
 	 * end handlers, store flush, client free), then a locally initiated
 	 * close if a connection existed. The socket cannot connect again.
 	 */
-	const destroy = async (error?: Error): Promise<void> => {
-		if (destroying) return
-		destroying = true
-		stopReconnecting = true
-		cancelReconnectTimer()
+	const destroy = (error?: Error): Promise<void> => {
+		// From inside an end handler the teardown is already waiting for
+		// that handler to return: joining it here would deadlock, and
+		// `end()` already no-ops for exactly this re-entry.
+		if (runningEndHandlers) return Promise.resolve()
+		// Later callers join the real teardown instead of resolving while
+		// store flushing, end handlers and client release are pending.
+		if (destroyPromise) return destroyPromise
 		const reason = error ?? new Boom('Socket destroyed', { statusCode: DisconnectReason.connectionClosed })
-		const hadConnection =
-			status === 'connecting' || status === 'open' || status === 'closing' || status === 'reconnecting'
-		status = 'closing'
-		try {
-			await end(reason)
-		} finally {
-			status = 'destroyed'
-			settleConnect(reason)
-			if (hadConnection) {
-				// Publish through the once-only terminal claim itself. A server
-				// close that landed during teardown already claimed it and
-				// will publish its own close; publishing ours beside it would
-				// report the close twice.
-				terminalClose.reportNow(() => publishSafely(makeClosePublish(reason, 'local')))
-			}
+		if (destroying) {
+			// A terminal shutdown is already in flight via `end()` or a
+			// server close but no `destroy()` started it: join that same
+			// teardown rather than returning early.
+			destroyPromise = owner
+				.close(reason)
+				.finally(() => initPromise)
+				.finally(() => {
+					status = 'destroyed'
+				})
+			return destroyPromise
 		}
+		destroyPromise = (async () => {
+			destroying = true
+			stopReconnecting = true
+			cancelReconnectTimer()
+			const hadConnection =
+				status === 'connecting' || status === 'open' || status === 'closing' || status === 'reconnecting'
+			status = 'closing'
+			try {
+				await end(reason)
+			} finally {
+				status = 'destroyed'
+				settleConnect(reason)
+				if (hadConnection) {
+					// Publish through the once-only terminal claim itself. A server
+					// close that landed during teardown already claimed it and
+					// will publish its own close; publishing ours beside it would
+					// report the close twice.
+					terminalClose.reportNow(() => publishSafely(makeClosePublish(reason, 'local')))
+				}
+			}
+		})()
+		return destroyPromise
 	}
 
 	const waitForConnectionUpdate = (

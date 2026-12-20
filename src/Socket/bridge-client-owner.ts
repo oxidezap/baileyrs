@@ -151,14 +151,22 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 		try {
 			await teardown(client, error, terminal)
 		} finally {
-			state = terminal ? { phase: 'closed', done } : { phase: 'starting' }
-			if (client) await releaseQuietly(client)
-			// A `discard()` in flight when this close started put the client
-			// back in `starting`, so the capture above found none and teardown
-			// ran without it. Its release is still going: joining here keeps
-			// `close()` from settling while a client is being disconnected and
-			// freed, which is what the caller is told it can rely on.
-			await drainReleases()
+			// The phase stays `closing` until release and draining finish:
+			// publishing `starting`/`closed` first would let a terminal
+			// close arriving mid-release start a second teardown that
+			// resolves while this client is still disconnecting and
+			// being freed, and would let `discard()` double-release it.
+			try {
+				if (client) await releaseQuietly(client)
+				// A `discard()` in flight when this close started put the client
+				// back in `starting`, so the capture above found none and teardown
+				// ran without it. Its release is still going: joining here keeps
+				// `close()` from settling while a client is being disconnected and
+				// freed, which is what the caller is told it can rely on.
+				await drainReleases()
+			} finally {
+				state = terminal ? { phase: 'closed', done } : { phase: 'starting' }
+			}
 		}
 	}
 
