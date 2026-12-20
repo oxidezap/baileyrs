@@ -175,9 +175,7 @@ describe('static export inventory', () => {
 			)
 			writeFileSync(join(pkg, 'lib/Types/index.js'), 'export const runtimeOnlyThing = 1\n')
 			const output = runInventory(pkg, false)
-			const missing = new Map(
-				output.classification.missingPublicContract.items.map(item => [item.name, item.origin])
-			)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
 
 			// Only the selected re-exports count: the unreexported sibling and the
 			// pre-alias name stay out, so resolving one symbol never expands the module.
