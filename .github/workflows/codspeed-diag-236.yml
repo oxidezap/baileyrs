@@ -58,10 +58,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/codspeed-bin"
           cd "$RUNNER_TEMP/codspeed-bin"
           base=https://github.com/CodSpeedHQ/codspeed/releases/download/v5.8.0
-          curl -fsSL -o runner.tar.gz "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSL -o runner.tar.gz.sha256 "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256"
-          sha256sum -c runner.tar.gz.sha256
-          tar xzf runner.tar.gz
+          curl -fsSL -o codspeed-runner-x86_64-unknown-linux-musl.tar.gz "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256 "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256"
+          sha256sum -c codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256
+          tar xzf codspeed-runner-x86_64-unknown-linux-musl.tar.gz
           ./codspeed-runner-x86_64-unknown-linux-musl/codspeed --version
           lscpu | sed -n '1,15p'
           grep -m1 'model name' /proc/cpuinfo || true
