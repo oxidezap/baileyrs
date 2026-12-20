@@ -83,22 +83,67 @@ const collectExports = (
 	const entry = resolve(entryFile)
 	const entrySource = program.getSourceFiles().find(file => resolve(file.fileName) === entry)
 	if (!entrySource) throw new Error(`TypeScript program did not load entry: ${entry}`)
+	// Entries are external modules (a tarball's lib/index.d.ts). An entry
+	// that is only ambient declarations fails closed here; ambient modules
+	// as re-export targets of an external entry are handled below.
 	const entrySymbol = checker.getSymbolAtLocation(entrySource)
 	if (!entrySymbol) throw new Error(`Entry is not an external module: ${entry}`)
+	const entryPath = resolve(entrySource.fileName)
+
+	// The checker does not resolve a module specifier by location inside an
+	// ambient module block, so fall back to the compiler's own resolution.
+	const resolveSpecifierTarget = (
+		specifier: ts.Expression,
+		containingFile: string
+	): { symbol: ts.Symbol; source: ts.SourceFile; key: string } | undefined => {
+		const byLocation = checker.getSymbolAtLocation(specifier)
+		const byLocationSource = byLocation ? sourceBySymbol.get(byLocation) : undefined
+		if (byLocation && byLocationSource) {
+			return { symbol: byLocation, source: byLocationSource, key: resolve(byLocationSource.fileName) }
+		}
+		if (!ts.isStringLiteral(specifier)) return undefined
+		const ambientDeclaration = byLocation?.declarations?.[0]
+		if (
+			byLocation &&
+			ambientDeclaration &&
+			ts.isModuleDeclaration(ambientDeclaration) &&
+			ts.isStringLiteral(ambientDeclaration.name) &&
+			ambientDeclaration.name.text === specifier.text
+		) {
+			const source = ambientDeclaration.getSourceFile()
+			return {
+				symbol: byLocation,
+				source,
+				key: `${resolve(source.fileName)}\u0000ambient:${ambientDeclaration.name.text}`
+			}
+		}
+		const resolved = ts.resolveModuleName(specifier.text, containingFile, COMPILER_OPTIONS, ts.sys).resolvedModule
+			?.resolvedFileName
+		const source = resolved
+			? program.getSourceFiles().find(file => resolve(file.fileName) === resolve(resolved))
+			: undefined
+		const symbol = source ? checker.getSymbolAtLocation(source) : undefined
+		return symbol && source ? { symbol, source, key: resolve(source.fileName) } : undefined
+	}
 
 	const bindingOf = (exported: ts.Symbol, modulePath: string): Binding => {
 		const terminal = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported
 		const declarations = terminal.declarations ?? []
 		const introducing = exported.declarations?.[0]
 		const introducingFile = introducing ? resolve(introducing.getSourceFile().fileName) : modulePath
-		const key = declarations.length
-			? declarations
-					.map(declaration => `${resolve(declaration.getSourceFile().fileName)}:${declaration.pos}`)
-					.toSorted()
-					.join(',')
-			: introducing
+		// `export default <expr>` creates its own binding, distinct from the
+		// named binding of the same expression, so it keys by the assignment.
+		const key =
+			introducing && ts.isExportAssignment(introducing)
 				? `${introducingFile}:${introducing.pos}`
-				: `${exported.name}@${modulePath}`
+				: declarations.length
+					? declarations
+							.map(declaration => `${resolve(declaration.getSourceFile().fileName)}:${declaration.pos}`)
+							.toSorted()
+							.join(',')
+					: introducing
+						? `${introducingFile}:${introducing.pos}`
+						: `${exported.name}@${modulePath}`
 		const terminalFile = declarations[0] ? resolve(declarations[0].getSourceFile().fileName) : modulePath
 		// When resolution leaves the tree (external package declarations),
 		// the in-tree re-export carrying the name stays the honest origin.
@@ -121,12 +166,20 @@ const collectExports = (
 		unresolved.push(`${specifier.getText()} imported by ${relative(root, fromPath)}`)
 	}
 	const visitModule = (moduleSymbol: ts.Symbol): void => {
-		const sourceFile = sourceBySymbol.get(moduleSymbol)
+		const declaration = moduleSymbol.declarations?.[0]
+		const sourceFile =
+			sourceBySymbol.get(moduleSymbol) ??
+			(declaration && ts.isModuleDeclaration(declaration) ? declaration.getSourceFile() : undefined)
 		if (!sourceFile) return
 		const modulePath = resolve(sourceFile.fileName)
-		if (graph.has(modulePath)) return
+		const ambientName =
+			declaration && ts.isModuleDeclaration(declaration) && ts.isStringLiteral(declaration.name)
+				? declaration.name.text
+				: undefined
+		const nodeKey = ambientName !== undefined ? `${modulePath}\u0000ambient:${ambientName}` : modulePath
+		if (graph.has(nodeKey)) return
 		const node: ModuleNode = { explicit: new Map(), pending: new Map(), stars: [] }
-		graph.set(modulePath, node)
+		graph.set(nodeKey, node)
 		for (const exported of checker.getExportsOfModule(moduleSymbol)) {
 			const introducing = exported.declarations?.[0]
 			if (!introducing || resolve(introducing.getSourceFile().fileName) !== modulePath) continue
@@ -137,39 +190,41 @@ const collectExports = (
 			let ancestor: ts.Node = introducing
 			while (ancestor.parent && !ts.isExportDeclaration(ancestor)) ancestor = ancestor.parent
 			if (ts.isExportDeclaration(ancestor) && ancestor.moduleSpecifier && ts.isExportSpecifier(introducing)) {
-				const childSymbol = checker.getSymbolAtLocation(ancestor.moduleSpecifier)
-				const childSource = childSymbol ? sourceBySymbol.get(childSymbol) : undefined
-				if (!childSymbol || !childSource) {
+				const target = resolveSpecifierTarget(ancestor.moduleSpecifier, modulePath)
+				if (!target) {
 					noteUnresolved(ancestor.moduleSpecifier, modulePath)
 					continue
 				}
 				node.pending.set(exported.name, {
-					childPath: resolve(childSource.fileName),
+					childPath: target.key,
 					targetName: (introducing.propertyName ?? introducing.name).text
 				})
-				visitModule(childSymbol)
+				visitModule(target.symbol)
 				continue
 			}
 			if (
 				ts.isExportDeclaration(ancestor) &&
 				ancestor.moduleSpecifier &&
-				!checker.getSymbolAtLocation(ancestor.moduleSpecifier)
+				!resolveSpecifierTarget(ancestor.moduleSpecifier, modulePath)
 			) {
 				noteUnresolved(ancestor.moduleSpecifier, modulePath)
 				continue
 			}
 			node.explicit.set(exported.name, bindingOf(exported, modulePath))
 		}
-		for (const statement of sourceFile.statements) {
+		const statements =
+			declaration && ts.isModuleDeclaration(declaration) && declaration.body && ts.isModuleBlock(declaration.body)
+				? declaration.body.statements
+				: sourceFile.statements
+		for (const statement of statements) {
 			if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue
-			const childSymbol = checker.getSymbolAtLocation(statement.moduleSpecifier)
-			const childSource = childSymbol ? sourceBySymbol.get(childSymbol) : undefined
-			if (!childSymbol || !childSource) {
+			const target = resolveSpecifierTarget(statement.moduleSpecifier, modulePath)
+			if (!target) {
 				noteUnresolved(statement.moduleSpecifier, modulePath)
 				continue
 			}
-			node.stars.push(resolve(childSource.fileName))
-			visitModule(childSymbol)
+			node.stars.push(target.key)
+			visitModule(target.symbol)
 		}
 	}
 	visitModule(entrySymbol)
@@ -177,7 +232,6 @@ const collectExports = (
 		throw new Error(`unresolved export target(s): ${[...new Set(unresolved)].toSorted().join('; ')}`)
 	}
 
-	const entryPath = resolve(entrySource.fileName)
 	const AMBIGUOUS = 'ambiguous'
 	type Resolution = Binding | typeof AMBIGUOUS | null
 	const resolveExportFrom = (startPath: string, startName: string): Resolution => {

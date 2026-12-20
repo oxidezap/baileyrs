@@ -702,6 +702,108 @@ describe('static export inventory', () => {
 		}
 	})
 
+	it('keeps a default-expression binding apart from the named binding', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-default-expression-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './barrelA.js'",
+					"export * from './barrelB.js'"
+				].join('\n'),
+				'barrelA.d.ts': "export { default as x } from './leaf.js'\n",
+				'barrelB.d.ts': "export { foo as x } from './leaf.js'\n",
+				'leaf.d.ts': 'export declare const foo: string;\nexport default foo;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// `export default foo` is its own binding, distinct from the
+			// named foo binding, so x is ambiguous at the entry.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('x'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('counts one default-expression reached by two paths once', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-default-diamond-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export * from './barrelA.js'",
+					"export * from './barrelB.js'"
+				].join('\n'),
+				'barrelA.d.ts': "export { default as x } from './leaf.js'\n",
+				'barrelB.d.ts': "export { default as x } from './leaf.js'\n",
+				'leaf.d.ts': 'export declare const foo: string;\nexport default foo;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = new Map(output.classification.missingPublicContract.items.map(item => [item.name, item.origin]))
+
+			assert.equal(output.counts.upstreamExports, 2)
+			assert.equal(missing.get('x'), 'Types/leaf.d.ts')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('collects a re-export from an already-resolved ambient module', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-ambient-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib/Types'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(
+				join(pkg, 'lib/index.d.ts'),
+				[
+					'/// <reference path="./ambient.d.ts" />',
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export { ambThing } from 'ambient-pkg';",
+					"export * from './Types/leaf.js';"
+				].join('\n')
+			)
+			writeFileSync(
+				join(pkg, 'lib/ambient.d.ts'),
+				"declare module 'ambient-pkg' {\n  export const ambThing: number;\n}\n"
+			)
+			writeFileSync(join(pkg, 'lib/Types/leaf.d.ts'), 'export declare const leafThing: number;\n')
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			assert.equal(output.counts.upstreamExports, 3)
+			assert.equal(missing.includes('ambThing'), true)
+			assert.equal(missing.includes('leafThing'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('fails when an entry holds more than one ambient module', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-ambient-many-'))
+		try {
+			const pkg = join(dir, 'package')
+			mkdirSync(join(pkg, 'lib'), { recursive: true })
+			writeFileSync(join(pkg, 'package.json'), `${JSON.stringify({ name: 'baileys', version: '7.2.4' })}\n`)
+			writeFileSync(
+				join(pkg, 'lib/index.d.ts'),
+				["declare module 'one' { export const a: number; }", "declare module 'two' { export const b: number; }"].join(
+					'\n'
+				)
+			)
+			const before = readFileSync(fixturePath, 'utf8')
+
+			const stderr = runInventoryExpectFailure(pkg)
+
+			assert.match(stderr, /ambient|external module/)
+			assert.equal(readFileSync(fixturePath, 'utf8'), before)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('keeps two distinct bindings of one leaf apart', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-same-leaf-'))
 		try {
