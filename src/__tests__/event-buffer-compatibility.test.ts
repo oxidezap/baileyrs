@@ -407,10 +407,10 @@ describe('event buffer — assignment re-entrancy during flush (7.2 semantics)',
 		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
 		ev.emit('groups.update', [{ id: '120@g.us', subject: 'Synthetic' }])
 		ev.flush()
-		// The re-entered agent-2 was held in the reset-after-snapshot array,
-		// so the held batch still delivers first and agent-2 survives in
-		// the same flush drain, preserving arrival order.
-		expect(order).toEqual(['groups.update', 'agent:agent-1', 'agent:agent-2'])
+		// The re-entered agent-2 landed in the still-open buffer, not the
+		// ready queue, so the held batch delivers first and agent-2 waits
+		// for the next flush instead of mixing into this delivery.
+		expect(order).toEqual(['groups.update', 'agent:agent-1'])
 		ev.flush()
 		expect(order).toEqual(['groups.update', 'agent:agent-1', 'agent:agent-2'])
 	})
@@ -469,5 +469,40 @@ describe('event buffer — assignment order during flush (7.2 divergence)', () =
 		ev.flush()
 
 		expect(order).toEqual(['groups.update', 'agent:agent-1', 'assignment:agent-2'])
+	})
+})
+
+describe('event buffer — nested flush during delivery (7.2 divergence)', () => {
+	it('queues a nested flush batch behind the batch currently emitting', () => {
+		const ev = makeEventBuffer(logger)
+		const order: string[] = []
+		let reentered = false
+		ev.on('groups.update', (updates: BaileysEventMap['groups.update']) => {
+			for (const update of updates) order.push(`groups:${update.subject ?? update.id}`)
+			if (!reentered) {
+				reentered = true
+				ev.buffer()
+				ev.emit('groups.update', [{ id: '120@g.us', subject: 'Reentrant' }])
+				ev.emit('agent.update', {
+					id: 'agent-2',
+					name: 'Second',
+					deviceId: -1,
+					deleted: false,
+					isMe: false,
+					removed: false
+				})
+				ev.flush()
+			}
+		})
+		ev.on('agent.update', (agent: BaileysEventMap['agent.update']) => {
+			order.push(`agent:${agent.id}`)
+		})
+
+		ev.buffer()
+		ev.emit('agent.update', { id: 'agent-1', name: 'First', deviceId: 0, deleted: false, isMe: false, removed: false })
+		ev.emit('groups.update', [{ id: '120@g.us', subject: 'First' }])
+		ev.flush()
+
+		expect(order).toEqual(['groups:First', 'agent:agent-1', 'groups:Reentrant', 'agent:agent-2'])
 	})
 })
