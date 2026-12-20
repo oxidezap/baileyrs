@@ -112,9 +112,11 @@ describe('static export inventory', () => {
 			writeFileSync(join(pkg, 'lib/index.js'), "export * from './Types/index.js'\n")
 			writeFileSync(
 				join(pkg, 'lib/Types/Map.d.ts'),
-				['export type EventMapAlias = { count: number }', 'type PrivateThing = { secret: string }', 'export type HostMutex = { lock: boolean }'].join(
-					'\n'
-				)
+				[
+					'export type EventMapAlias = { count: number }',
+					'type PrivateThing = { secret: string }',
+					'export type HostMutex = { lock: boolean }'
+				].join('\n')
 			)
 			writeFileSync(
 				join(pkg, 'lib/Types/index.d.ts'),
