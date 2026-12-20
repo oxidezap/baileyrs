@@ -3,9 +3,9 @@
 	"localEntry": "src/index.ts",
 	"counts": {
 		"upstreamExports": 618,
-		"localExports": 439,
-		"missing": 227,
-		"extra": 48
+		"localExports": 446,
+		"missing": 221,
+		"extra": 49
 	},
 	"classification": {
 		"missingPublicContract": {
@@ -282,11 +282,6 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
-					"name": "derivePairingCodeKey",
-					"origin": "Utils/crypto.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
 					"name": "DisconnectInitiator",
 					"origin": "Types/State.d.ts",
 					"owner": "baileyrs-types"
@@ -407,16 +402,6 @@
 					"owner": "baileyrs-runtime"
 				},
 				{
-					"name": "generateThumbnail",
-					"origin": "Utils/messages-media.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
-					"name": "getAudioWaveform",
-					"origin": "Utils/messages-media.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
 					"name": "getBizNodeForMessage",
 					"origin": "Utils/interactive-messages.d.ts",
 					"owner": "baileyrs-runtime"
@@ -439,11 +424,6 @@
 				{
 					"name": "getInteractiveResponse",
 					"origin": "Utils/interactive-messages.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
-					"name": "getMediaKeys",
-					"origin": "Utils/messages-media.d.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -605,11 +585,6 @@
 					"name": "GroupMemberShareHistoryMode",
 					"origin": "Types/GroupMetadata.d.ts",
 					"owner": "baileyrs-types"
-				},
-				{
-					"name": "handleIdentityChange",
-					"origin": "Utils/identity-change-handler.d.ts",
-					"owner": "baileyrs-runtime"
 				},
 				{
 					"name": "hasGroupStatusWrapper",
@@ -924,11 +899,6 @@
 				{
 					"name": "processSyncAction",
 					"origin": "Utils/chat-utils.d.ts",
-					"owner": "baileyrs-runtime"
-				},
-				{
-					"name": "promiseTimeout",
-					"origin": "Utils/generics.d.ts",
 					"owner": "baileyrs-runtime"
 				},
 				{
@@ -1315,6 +1285,11 @@
 					"name": "StickerAudioContent",
 					"origin": "Types/Message.ts",
 					"owner": "baileyrs-types"
+				},
+				{
+					"name": "useBridgeStore",
+					"origin": "Utils/use-bridge-store.ts",
+					"owner": "baileyrs-runtime"
 				},
 				{
 					"name": "useLegacyMultiFileAuthState",

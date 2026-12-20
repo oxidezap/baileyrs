@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 const EXPECTED_UPSTREAM_VERSION = '7.2.4'
 
 const DECLARATION =
-	/(?:export\s+(?:declare\s+)?(?:const|let|var|function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
+	/(?:export\s+(?:declare\s+)?(?:const|let|var|function|async\s+function|class|enum|interface|type|abstract\s+class)\s+)([A-Za-z_$][\w$]*)/g
 const NAMED_EXPORTS = /export\s*\{([^}]+)\}/g
 const STAR_EXPORT = /export\s*(?:\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s*)?from\s*['"]([^'"]+)['"])/g
 

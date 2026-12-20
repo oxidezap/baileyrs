@@ -70,6 +70,38 @@ describe('static export inventory', () => {
 		}
 	})
 
+	it('collects exported async functions on both sides, and only exported ones', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-async-'))
+		try {
+			const pkg = makeSyntheticPackage(dir, '7.2.4')
+			// promiseTimeout and getMediaKeys are `export async function` on the
+			// local side; extractBuiltInMetadata is a local async function that
+			// is never exported, so collecting it would be a false positive.
+			writeFileSync(
+				join(pkg, 'lib/Types/index.d.ts'),
+				[
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					'export declare function promiseTimeout<T>(ms: number): Promise<T>',
+					'export declare async function getMediaKeys(): Promise<void>',
+					'export declare function extractBuiltInMetadata(): Promise<void>',
+					'export declare function asyncOnlyMissing(): Promise<void>'
+				].join('\n')
+			)
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+			const extra = output.classification.localOnlyExports.items.map(item => item.name)
+
+			assert.equal(missing.includes('promiseTimeout'), false)
+			assert.equal(missing.includes('getMediaKeys'), false)
+			assert.equal(extra.includes('promiseTimeout'), false)
+			assert.equal(extra.includes('getMediaKeys'), false)
+			assert.equal(missing.includes('extractBuiltInMetadata'), true)
+			assert.equal(missing.includes('asyncOnlyMissing'), true)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('fails on a wrong upstream version before writing the fixture', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-version-'))
 		try {
