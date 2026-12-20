@@ -191,15 +191,16 @@ describe('static export inventory', () => {
 
 			// Only the selected re-exports count: the unreexported sibling and the
 			// pre-alias name stay out, so resolving one symbol never expands the module.
-			assert.equal(output.counts.upstreamExports, 4)
+			assert.equal(output.counts.upstreamExports, 3)
 			assert.equal(missing.has('UnreexportedThing'), false)
 			assert.equal(missing.has('realFn'), false)
 			// Origins follow the symbol through direct, aliased and chained re-exports.
 			assert.equal(missing.get('EventMapAlias'), 'Types/Map.d.ts')
 			assert.equal(missing.get('aliasedFn'), 'Types/Map.d.ts')
 			assert.equal(missing.get('chainedFn'), undefined)
-			// Unresolvable re-exports fall back honestly to the barrel that names them.
-			assert.equal(missing.get('MissingThing'), 'Types/index.d.ts')
+			// A re-export of a name the target module does not have is not a
+			// proven export, so it stays out instead of falling back to the barrel.
+			assert.equal(missing.has('MissingThing'), false)
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
 		}
@@ -626,6 +627,78 @@ describe('static export inventory', () => {
 			assert.equal(missing.includes('realThing'), true)
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not count a re-export of a name the target module lacks', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-missing-reexport-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export { missing as x } from './present.js'"
+				].join('\n'),
+				'present.d.ts': 'export declare const present: string;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// The target module exists but has no such binding, so x is not a
+			// proven export of the entry.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('x'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not count an alias into an ambiguous barrel', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-ambiguous-alias-'))
+		try {
+			const pkg = makeSyntheticPackageFromFiles(dir, {
+				'index.d.ts': [
+					"export type BaileysEventMap = { 'test.event': { count: number } }",
+					"export { x as y } from './ambiguous-barrel.js'"
+				].join('\n'),
+				'ambiguous-barrel.d.ts': "export * from './leafL.js'\nexport * from './leafR.js'\n",
+				'leafL.d.ts': 'export declare const x: string;\n',
+				'leafR.d.ts': 'export declare const x: number;\n'
+			})
+			const output = runInventory(pkg, false)
+			const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+			// The barrel's x is ambiguous, so the alias cannot prove y.
+			assert.equal(output.counts.upstreamExports, 1)
+			assert.equal(missing.includes('y'), false)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('keeps a cycle with a conflicting leaf ambiguous in both star orders', () => {
+		for (const order of [
+			["export * from './a.js'", "export * from './branch.js'"],
+			["export * from './branch.js'", "export * from './a.js'"]
+		]) {
+			const dir = mkdtempSync(join(tmpdir(), 'baileyrs-inventory-cycle-conflict-'))
+			try {
+				const pkg = makeSyntheticPackageFromFiles(dir, {
+					'index.d.ts': ["export type BaileysEventMap = { 'test.event': { count: number } }", ...order].join('\n'),
+					'a.d.ts': "export * from './b.js'\nexport declare const x: number;\n",
+					'b.d.ts': "export * from './a.js'\nexport * from './leaf.js'\n",
+					'branch.d.ts': "export * from './b.js'\n",
+					'leaf.d.ts': 'export declare const x: string;\n'
+				})
+				const output = runInventory(pkg, false)
+				const missing = output.classification.missingPublicContract.items.map(item => item.name)
+
+				// Through the cycle, x can reach the entry as a's binding and
+				// as leaf's different binding, so neither order proves x.
+				assert.equal(output.counts.upstreamExports, 1)
+				assert.equal(missing.includes('x'), false)
+			} finally {
+				rmSync(dir, { recursive: true, force: true })
+			}
 		}
 	})
 

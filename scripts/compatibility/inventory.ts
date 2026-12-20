@@ -89,15 +89,17 @@ const collectExports = (
 	const bindingOf = (exported: ts.Symbol, modulePath: string): Binding => {
 		const terminal = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported
 		const declarations = terminal.declarations ?? []
+		const introducing = exported.declarations?.[0]
+		const introducingFile = introducing ? resolve(introducing.getSourceFile().fileName) : modulePath
 		const key = declarations.length
 			? declarations
 					.map(declaration => `${resolve(declaration.getSourceFile().fileName)}:${declaration.pos}`)
 					.toSorted()
 					.join(',')
-			: `${exported.name}@${modulePath}`
+			: introducing
+				? `${introducingFile}:${introducing.pos}`
+				: `${exported.name}@${modulePath}`
 		const terminalFile = declarations[0] ? resolve(declarations[0].getSourceFile().fileName) : modulePath
-		const introducing = exported.declarations?.[0]
-		const introducingFile = introducing ? resolve(introducing.getSourceFile().fileName) : modulePath
 		// When resolution leaves the tree (external package declarations),
 		// the in-tree re-export carrying the name stays the honest origin.
 		const originFile = isWithin(root, terminalFile)
@@ -110,6 +112,7 @@ const collectExports = (
 
 	interface ModuleNode {
 		explicit: Map<string, Binding>
+		pending: Map<string, { childPath: string; targetName: string }>
 		stars: string[]
 	}
 	const graph = new Map<string, ModuleNode>()
@@ -122,23 +125,40 @@ const collectExports = (
 		if (!sourceFile) return
 		const modulePath = resolve(sourceFile.fileName)
 		if (graph.has(modulePath)) return
-		const node: ModuleNode = { explicit: new Map(), stars: [] }
+		const node: ModuleNode = { explicit: new Map(), pending: new Map(), stars: [] }
 		graph.set(modulePath, node)
 		for (const exported of checker.getExportsOfModule(moduleSymbol)) {
 			const introducing = exported.declarations?.[0]
 			if (!introducing || resolve(introducing.getSourceFile().fileName) !== modulePath) continue
-			node.explicit.set(exported.name, bindingOf(exported, modulePath))
-			// A named or namespace re-export whose target module does not
-			// resolve cannot be classified. Plain imports are never inspected.
+			// A named re-export is proven only through the same tri-state
+			// resolution as stars: the target module and name must resolve
+			// to one binding. Namespace re-exports bind the module itself.
+			// Plain imports are never inspected.
 			let ancestor: ts.Node = introducing
 			while (ancestor.parent && !ts.isExportDeclaration(ancestor)) ancestor = ancestor.parent
+			if (ts.isExportDeclaration(ancestor) && ancestor.moduleSpecifier && ts.isExportSpecifier(introducing)) {
+				const childSymbol = checker.getSymbolAtLocation(ancestor.moduleSpecifier)
+				const childSource = childSymbol ? sourceBySymbol.get(childSymbol) : undefined
+				if (!childSymbol || !childSource) {
+					noteUnresolved(ancestor.moduleSpecifier, modulePath)
+					continue
+				}
+				node.pending.set(exported.name, {
+					childPath: resolve(childSource.fileName),
+					targetName: (introducing.propertyName ?? introducing.name).text
+				})
+				visitModule(childSymbol)
+				continue
+			}
 			if (
 				ts.isExportDeclaration(ancestor) &&
 				ancestor.moduleSpecifier &&
 				!checker.getSymbolAtLocation(ancestor.moduleSpecifier)
 			) {
 				noteUnresolved(ancestor.moduleSpecifier, modulePath)
+				continue
 			}
+			node.explicit.set(exported.name, bindingOf(exported, modulePath))
 		}
 		for (const statement of sourceFile.statements) {
 			if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue
@@ -160,21 +180,30 @@ const collectExports = (
 	const entryPath = resolve(entrySource.fileName)
 	const AMBIGUOUS = 'ambiguous'
 	type Resolution = Binding | typeof AMBIGUOUS | null
-	const resolveExport = (name: string): Resolution => {
-		// The name is fixed for one query, so the (module, name) guard
-		// is a set of modules visited by this query alone.
+	const resolveExportFrom = (startPath: string, startName: string): Resolution => {
 		const seen = new Set<string>()
-		const visit = (modulePath: string): Resolution => {
-			if (seen.has(modulePath)) return null
-			seen.add(modulePath)
+		const visit = (modulePath: string, name: string): Resolution => {
+			const pair = `${modulePath}\u0000${name}`
+			if (seen.has(pair)) return null
+			seen.add(pair)
 			const node = graph.get(modulePath)
 			if (!node) return null
 			const explicit = node.explicit.get(name)
 			if (explicit) return explicit
+			const pending = node.pending.get(name)
+			if (pending) {
+				const resolved = visit(pending.childPath, pending.targetName)
+				// When the binding lives outside this tree (external package
+				// declarations), the in-tree re-export carrying it is the origin.
+				if (resolved && resolved !== AMBIGUOUS && (resolved.origin === '..' || resolved.origin.startsWith('../'))) {
+					return { ...resolved, origin: relative(root, modulePath).replaceAll('\\', '/') }
+				}
+				return resolved
+			}
 			if (name === 'default') return null
 			let result: Binding | null = null
 			for (const childPath of node.stars) {
-				const child = visit(childPath)
+				const child = visit(childPath, name)
 				if (child === AMBIGUOUS) return AMBIGUOUS
 				if (child) {
 					if (result && result.key !== child.key) return AMBIGUOUS
@@ -183,16 +212,17 @@ const collectExports = (
 			}
 			return result
 		}
-		return visit(entryPath)
+		return visit(startPath, startName)
 	}
 
 	const collected: Collected = new Map()
 	const candidates = new Set<string>()
 	for (const node of graph.values()) {
 		for (const name of node.explicit.keys()) candidates.add(name)
+		for (const name of node.pending.keys()) candidates.add(name)
 	}
 	for (const name of candidates) {
-		const resolution = resolveExport(name)
+		const resolution = resolveExportFrom(entryPath, name)
 		if (resolution && resolution !== AMBIGUOUS) collected.set(name, resolution.origin)
 	}
 	return collected
