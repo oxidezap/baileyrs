@@ -19,6 +19,7 @@ import { assertArgumentDomain } from '../Utils/argument-domain.ts'
 import { Boom } from '../Utils/boom.ts'
 import { generateWAMessage, getContentType, normalizeMessageContent } from '../Utils/messages-core.ts'
 import { jidNormalizedUser } from '../WABinary/index.ts'
+import { assertSchedulableTimestamp, getUnschedulableContentReason } from '../Compatibility/scheduled-messages.ts'
 import type { SocketContext } from './types.ts'
 
 /** Extract the media content from a WAMessage (image, video, audio, document, sticker) */
@@ -80,6 +81,26 @@ export const makeMessageMethodsCore = (
 					logger: ctx.logger,
 					userJid,
 					waClient: client
+				}
+				if (options?.scheduledTimestamp !== undefined) {
+					assertSchedulableTimestamp(jid, options.scheduledTimestamp, options)
+					// Refuse unschedulable content before generation reads or
+					// uploads any media.
+					const contentReason = getUnschedulableContentReason(content)
+					if (contentReason) {
+						throw new Boom(`This message cannot be scheduled: ${contentReason}`, { statusCode: 400 })
+					}
+					// The native scheduled send lives in the Rust core. The
+					// bridge wasm surface does not expose its prepare,
+					// publish, or unschedule operations yet, so there is no
+					// honest send path to translate to. Refusing before
+					// generation beats uploading media for a send that will
+					// not happen, and beats building a second envelope
+					// protocol in the adapter.
+					throw new Boom(
+						'scheduled sends are not available yet: the bridge does not expose the scheduled prepare/publish operation',
+						{ statusCode: 501 }
+					)
 				}
 				const fullMsg = await generateWAMessage(jid, content, generationOptions)
 
@@ -289,6 +310,21 @@ export const makeMessageMethodsCore = (
 					)
 				)
 			})
+		},
+
+		/**
+		 * Cancels a message scheduled with this socket, before it is posted.
+		 * The native unschedule operation lives in the Rust core and is not
+		 * exposed on the bridge wasm surface yet, so there is no honest
+		 * cancel path to translate to.
+		 */
+		unscheduleMessage: async (jid: string, key: WAMessageKey): Promise<void> => {
+			void jid
+			void key
+			throw new Boom(
+				'unscheduling is not available yet: the bridge does not expose the scheduled unschedule operation',
+				{ statusCode: 501 }
+			)
 		},
 
 		readMessages: async (keys: WAMessageKey[]) => {

@@ -1,6 +1,7 @@
 export * from './Auth.ts'
 export * from './BinaryNode.ts'
 export * from './BusinessAgent.ts'
+export * from './Interactive.ts'
 export * from './GroupMetadata.ts'
 export * from './Chat.ts'
 export * from './Contact.ts'
