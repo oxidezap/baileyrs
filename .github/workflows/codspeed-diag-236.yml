@@ -5,7 +5,10 @@ name: CodSpeed diagnostic pair (#236)
 # shared fixture (the 2094fc7 benchmarks/e2e/fixture.ts, whose roundtrip
 # completion accepts either receipt timestamp) applied to every leg.
 # Legs: A=327d989 (main with #252), B=2094fc7 (#236 head), A2=327d989.
-# No CodSpeed upload: no id-token permission is granted to this job.
+# The CodSpeed CLI is invoked directly with --skip-upload and a
+# per-leg --profile-folder, so results stay local JSON files and no
+# CodSpeed upload/dedup is involved. The tarball hash is verified
+# against the release .sha256 before execution.
 
 on:
   push:
@@ -49,6 +52,20 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install verified CodSpeed CLI 5.8.0
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/codspeed-bin"
+          cd "$RUNNER_TEMP/codspeed-bin"
+          base=https://github.com/CodSpeedHQ/codspeed/releases/download/v5.8.0
+          curl -fsSL -o runner.tar.gz "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o runner.tar.gz.sha256 "$base/codspeed-runner-x86_64-unknown-linux-musl.tar.gz.sha256"
+          sha256sum -c runner.tar.gz.sha256
+          tar xzf runner.tar.gz
+          ./codspeed-runner-x86_64-unknown-linux-musl/codspeed --version
+          lscpu | sed -n '1,15p'
+          grep -m1 'model name' /proc/cpuinfo || true
+
       - name: Leg A setup (327d989 + common fixture)
         run: |
           set -euo pipefail
@@ -59,21 +76,10 @@ jobs:
           echo "LEG A sha=$(git rev-parse HEAD)"
 
       - name: Measure leg A
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
-        with:
-          mode: memory
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
-          disable-memory-capture-stack: 'false'
-          disable-memory-track-physical: 'false'
-
-      - name: Collect leg A results
-        if: always()
         run: |
-          mkdir -p diag-results/A
-          find . -path ./node_modules -prune -o -type d -name '*codspeed*' -print
-          find . -path ./node_modules -prune -o -type f \( -name '*.codspeed.json' -o -name 'results.json' \) -print
-          cp -r target/codspeed diag-results/A/ 2>/dev/null || true
-          cp -r .codspeed diag-results/A/ 2>/dev/null || true
+          set -euo pipefail
+          "$RUNNER_TEMP/codspeed-bin/codspeed-runner-x86_64-unknown-linux-musl/codspeed" run -m memory --skip-upload --profile-folder diag-results/A -- env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+          find diag-results/A -type f | sort
 
       - name: Leg B setup (2094fc7 + common fixture)
         run: |
@@ -85,21 +91,10 @@ jobs:
           echo "LEG B sha=$(git rev-parse HEAD)"
 
       - name: Measure leg B
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
-        with:
-          mode: memory
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
-          disable-memory-capture-stack: 'false'
-          disable-memory-track-physical: 'false'
-
-      - name: Collect leg B results
-        if: always()
         run: |
-          mkdir -p diag-results/B
-          find . -path ./node_modules -prune -o -type d -name '*codspeed*' -print
-          find . -path ./node_modules -prune -o -type f \( -name '*.codspeed.json' -o -name 'results.json' \) -print
-          cp -r target/codspeed diag-results/B/ 2>/dev/null || true
-          cp -r .codspeed diag-results/B/ 2>/dev/null || true
+          set -euo pipefail
+          "$RUNNER_TEMP/codspeed-bin/codspeed-runner-x86_64-unknown-linux-musl/codspeed" run -m memory --skip-upload --profile-folder diag-results/B -- env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+          find diag-results/B -type f | sort
 
       - name: Leg A2 setup (327d989 + common fixture)
         run: |
@@ -111,27 +106,15 @@ jobs:
           echo "LEG A2 sha=$(git rev-parse HEAD)"
 
       - name: Measure leg A2
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
-        with:
-          mode: memory
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
-          disable-memory-capture-stack: 'false'
-          disable-memory-track-physical: 'false'
-
-      - name: Collect leg A2 results
-        if: always()
         run: |
-          mkdir -p diag-results/A2
-          find . -path ./node_modules -prune -o -type d -name '*codspeed*' -print
-          find . -path ./node_modules -prune -o -type f \( -name '*.codspeed.json' -o -name 'results.json' \) -print
-          cp -r target/codspeed diag-results/A2/ 2>/dev/null || true
-          cp -r .codspeed diag-results/A2/ 2>/dev/null || true
-          find diag-results -type f | head -n 50
+          set -euo pipefail
+          "$RUNNER_TEMP/codspeed-bin/codspeed-runner-x86_64-unknown-linux-musl/codspeed" run -m memory --skip-upload --profile-folder diag-results/A2 -- env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/group.bench.ts
+          find diag-results/A2 -type f | sort
 
       - name: Upload diagnostic results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codspeed-diag-236-results
-          path: diag-results/
+          path: diag-results/**/*.json
           if-no-files-found: warn
