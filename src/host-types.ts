@@ -334,7 +334,7 @@ type HostWASocketBase = {
 	getStatus: () => HostSocketStatus
 	readonly status: HostSocketStatus
 	registerConnectionEndHandler: (
-		handler: (error: Error | undefined) => void | Promise<void | HostConnectionEndIntent>
+		handler: (error: Error | undefined) => void | HostConnectionEndIntent | Promise<void | HostConnectionEndIntent>
 	) => void
 	sendMessage(jid: string, content: HostAnyMessageContent, options?: HostMessageGenerationOptions): Promise<WAMessage>
 	logout: (...args: unknown[]) => Promise<void>

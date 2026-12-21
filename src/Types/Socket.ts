@@ -261,4 +261,6 @@ export interface ConnectionEndIntent {
 	disconnect?: boolean
 }
 
-export type ConnectionEndHandler = (error: Error | undefined) => void | Promise<void | ConnectionEndIntent>
+export type ConnectionEndHandler = (
+	error: Error | undefined
+) => void | ConnectionEndIntent | Promise<void | ConnectionEndIntent>

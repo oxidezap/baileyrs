@@ -523,6 +523,12 @@ const createWASocketFactoryInner = (
 	let closingPromise: Promise<void> | undefined
 	/** The in-flight `destroy()`, so concurrent and later callers join the real teardown. */
 	let destroyPromise: Promise<void> | undefined
+	/**
+	 * The last generation teardown failure (flush), kept so a caller who
+	 * joined that generation end from inside the handler window observes
+	 * the same rejection as a caller who joined it from outside.
+	 */
+	let generationEndError: Error | undefined
 	/** Bumped per generation; stale async completions compare against it before acting. */
 	let generationSeq = 0
 	/** Bumped on every `disconnect()` intent; a queued `connect()` compares its entry value after joining teardown. */
@@ -709,6 +715,7 @@ const createWASocketFactoryInner = (
 					await owner.discard()
 				}
 			} catch (err) {
+				generationEndError = err instanceof Error ? err : new Error(String(err))
 				logger.error({ err }, 'failed to tear down the socket generation')
 			}
 			initialized = false
@@ -1312,6 +1319,7 @@ const createWASocketFactoryInner = (
 		initError = undefined
 		generationInFlight = true
 		generationCancelled = false
+		generationEndError = undefined
 		// A fresh generation never inherits a previous one's initiator intent.
 		pendingInitiator = undefined
 		status = 'connecting'
@@ -1498,6 +1506,10 @@ const createWASocketFactoryInner = (
 			// disconnect then joins the terminal completion instead of
 			// reporting generation completion with resources still in use.
 			if (destroying) return destroy()
+			// The generation teardown failed (flush) while this caller was
+			// joined to it from inside the window: surface the same failure
+			// an outside-window joined caller sees, not a false success.
+			if (generationEndError) throw generationEndError
 			return
 		}
 
