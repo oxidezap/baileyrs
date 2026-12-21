@@ -1877,6 +1877,58 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('later logout() calls join the same cached completion', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = sock.logout()
+			const second = sock.logout()
+			assert.equal(second, first)
+			await first
+			await second
+			assert.equal(sock.logout(), first)
+			await sock.logout()
+			assert.equal(sock.getStatus(), 'destroyed')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a failed logout completion stays cached for later logout() callers', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false
+		} as never)
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = sock.logout()
+			const outcomes = [first, sock.logout()].map(p =>
+				p.then(
+					() => '<resolved>',
+					(error: Error) => error.message
+				)
+			)
+			assert.equal(sock.logout(), first)
+			assert.deepEqual(await Promise.all(outcomes), ['flush failed', 'flush failed'])
+			await assert.rejects(sock.logout(), /flush failed/)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('a queued connect is superseded by a later disconnect', async () => {
 		const h = makeHarness()
 		let releaseFlush!: () => void
