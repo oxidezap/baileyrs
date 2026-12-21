@@ -950,6 +950,48 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
 		})
 
+		it('drops a non-clear chat theme update with no usable half', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const base = {
+				chat: jid('5511', 's.whatsapp.net'),
+				sender: jid('5511', 's.whatsapp.net'),
+				message_id: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clear_theme: false,
+				is_from_me: true
+			}
+			const adapt = (data: Record<string, unknown>) => adaptBridgeEvent({ type: 'chat_theme_update', data } as never)
+
+			// No theme at all, an empty theme, and a theme whose only half
+			// is unusable all carry nothing a consumer can apply: drop
+			// instead of emitting a pseudo-update. Explicit clears and
+			// partial themes with one valid half still surface.
+			expect(adapt({ ...base })).toEqual(null)
+			expect(adapt({ ...base, theme: {} })).toEqual(null)
+			expect(adapt({ ...base, theme: { wallpaper: { Stock: { stock_image_id: '00002', dim_level: 2 } } } })).toEqual(
+				null
+			)
+			expect(adapt({ ...base, theme: { color_scheme_id: 'Emerald' } })).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: false,
+				theme: { colorSchemeId: 'Emerald' },
+				isFromMe: true
+			})
+			expect(adapt({ ...base, clear_theme: true })).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: true,
+				isFromMe: true
+			})
+		})
+
 		it('maps business agent, assignment and username events to canonical events', () => {
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
 
