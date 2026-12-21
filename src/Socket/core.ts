@@ -1478,7 +1478,13 @@ const createWASocketFactoryInner = (
 		cancelReconnectTimer()
 		stopReconnecting = true
 		disconnectSeq++
-		if (destroying || terminalLogout) return
+		// Terminal intent already landed (e.g. a connection handler's
+		// requestDestroy()): this disconnect joins the terminal completion
+		// instead of reporting generation completion while terminal
+		// resources are still in use. Generation completion without
+		// terminal intent still settles at the cycle below.
+		if (destroying) return destroy()
+		if (terminalLogout) return
 		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
 		// Intent is already recorded above. While handlers run this resolves
 		// without joining: the teardown is waiting for them, and the recorded
