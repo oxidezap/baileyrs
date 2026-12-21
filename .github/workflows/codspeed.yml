@@ -54,18 +54,18 @@ jobs:
       - run: npm ci --ignore-scripts
 
       - name: Bench warmup (head, discarded)
-        run: codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts
+        run: codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/warmup-profile" -- npm run bench -- benchmarks/local/storage.bench.ts
 
       - name: Bench leg H1 (head)
         run: |
           set -o pipefail
-          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h1.log"
+          codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/h1-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h1.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h1.log"
 
       - name: Bench leg H2 (head, A/A repeat)
         run: |
           set -o pipefail
-          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h2.log"
+          codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/h2-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h2.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h2.log"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,13 +78,13 @@ jobs:
       - name: Bench leg B1 (base)
         run: |
           set -o pipefail
-          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b1.log"
+          codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/b1-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b1.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b1.log"
 
       - name: Bench leg B2 (base, B/B repeat)
         run: |
           set -o pipefail
-          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b2.log"
+          codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/b2-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b2.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b2.log"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,7 +97,7 @@ jobs:
       - name: Bench leg H3 (head, interleaved)
         run: |
           set -o pipefail
-          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h3.log"
+          codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/h3-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h3.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h3.log"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,12 +110,34 @@ jobs:
       - name: Bench leg B3 (base, interleaved)
         run: |
           set -o pipefail
-          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b3.log"
+          codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/b3-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b3.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b3.log"
 
-      - name: Summarize auth/create rows
+      - name: Export raw auth/create metrics
         run: |
-          for leg in h1 h2 b1 b2 h3 b3; do
-            echo "== $leg"
-            grep "auth/create fresh host state" "$RUNNER_TEMP/ab-$leg.log" || true
-          done
+          python3 - "$RUNNER_TEMP/ab" <<'PY'
+          import glob, json, sys
+          root = sys.argv[1]
+          hits = []
+          for path in sorted(glob.glob(root + '/**/*.json', recursive=True)):
+              try:
+                  data = json.load(open(path))
+              except Exception:
+                  continue
+              stack = [data]
+              while stack:
+                  cur = stack.pop()
+                  if isinstance(cur, dict):
+                      name = str(cur.get('name', ''))
+                      if 'auth/create fresh host state' in name:
+                          nums = {k: v for k, v in cur.items() if isinstance(v, (int, float))}
+                          hits.append((path, name, nums))
+                      stack.extend(cur.values())
+                  elif isinstance(cur, list):
+                      stack.extend(cur)
+          for path, name, nums in hits:
+              print(path, name, {k: v for k, v in nums.items() if v})
+          nonzero = any(any(v > 0 for v in nums.values()) for _, _, nums in hits)
+          print(f'auth/create entries={len(hits)} nonzero={nonzero}')
+          sys.exit(0 if nonzero else 1)
+          PY
