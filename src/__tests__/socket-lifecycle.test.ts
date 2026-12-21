@@ -793,7 +793,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('end() during a gated end handler records intent without waiting, then completes once', async () => {
+	it('external end() during a gated connection handler waits for real completion, then completes once', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
 		let releaseHandler!: () => void
@@ -814,15 +814,85 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			h.fireDisconnected()
 			await waitFor(() => handlerEntered, 'connection end handler to start')
 
-			// Same documented exception as destroy(): intent lands now, the
-			// returned promise resolves without waiting for the handler, and
-			// the owner completes the terminal teardown once after release.
-			await sock.end(undefined)
+			// External end() during a NEW connection handler is not the
+			// legacy intent-only window: it joins the real completion
+			// (flush, handlers, release) instead of resolving on intent.
+			// Only calls from inside a legacy socket end handler keep the
+			// intent-only early return (see the socket handler test).
+			let endSettled = false
+			const ending = sock.end(undefined).then(() => {
+				endSettled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(endSettled, false)
 			releaseHandler()
+			await ending
+			assert.equal(endSettled, true)
 			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after end intent')
 			assert.equal(socketEnds, 1)
 			assert.equal(h.clients.length, 1)
 			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external logout() during a gated connection handler waits for terminal completion', async () => {
+		const h = makeHarness()
+		let flushCalls = 0
+		const countingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushCalls++
+			}
+		}
+		const auth = { ...(await createAuthenticationState(countingStore)), store: countingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			let settled = false
+			const loggingOut = sock.logout().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+			assert.equal(h.clients[0]?.freed, false)
+
+			releaseHandler()
+			await Promise.race([
+				loggingOut,
+				new Promise((_, reject) => setTimeout(() => reject(new Error('logout deadlocked')), 4_000))
+			])
+			assert.equal(settled, true)
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after logout')
+			assert.ok(flushCalls >= 1, 'teardown flushed the auth store')
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
 		} finally {
 			releaseHandler()
 			await sock.end(undefined).catch(() => {})
