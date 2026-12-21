@@ -640,12 +640,30 @@ const ADAPTERS = {
 		const chatJid = asJidString(data.chat)
 		const senderJid = asJidString(data.sender)
 		const timestamp = asUnixSeconds(data.timestamp)
-		if (!chatJid || !senderJid || timestamp === undefined) return null
+		// The official payload contract requires message_id and both
+		// booleans: an incomplete payload is dropped, never completed
+		// with an invented id or a defaulted flag.
+		const messageId = asString(data.message_id)
+		const clearTheme = asBool(data.clear_theme)
+		const isFromMe = asBool(data.is_from_me)
+		if (
+			!chatJid ||
+			!senderJid ||
+			timestamp === undefined ||
+			!messageId ||
+			clearTheme === undefined ||
+			isFromMe === undefined
+		) {
+			return null
+		}
 		const rawTheme = isObject(data.theme) ? data.theme : undefined
 		const colorSchemeId = asString(rawTheme?.color_scheme_id)?.trim() || undefined
 		const wallpaper = adaptChatWallpaper(rawTheme?.wallpaper)
-		const theme =
-			colorSchemeId || wallpaper
+		// On a clear the official contract carries no theme, even when
+		// the setting also carried halves.
+		const theme = clearTheme
+			? undefined
+			: colorSchemeId || wallpaper
 				? {
 						...(colorSchemeId ? { colorSchemeId } : {}),
 						...(wallpaper ? { wallpaper } : {})
@@ -657,12 +675,12 @@ const ADAPTERS = {
 			type: 'chatThemeUpdate',
 			chatJid,
 			senderJid,
-			messageId: asString(data.message_id) ?? '',
+			messageId,
 			timestamp,
 			...(settingTimestampMs !== undefined ? { settingTimestampMs } : {}),
-			clearTheme: asBoolOr(data.clear_theme, false),
+			clearTheme,
 			...(theme ? { theme } : {}),
-			isFromMe: asBoolOr(data.is_from_me, false)
+			isFromMe
 		}
 	},
 	// Business agent roster and chat assignment are public events since
@@ -1142,9 +1160,27 @@ const asSha256 = (value: unknown): Uint8Array | undefined => {
 	return undefined
 }
 
+/** ARGB is a u32; anything else makes the wallpaper unusable. */
+const asArgb = (value: unknown): number | undefined => {
+	const n = asNumber(value)
+	return n !== undefined && Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : undefined
+}
+
+/** Absent dim is undefined; a present out-of-range dim is null (unusable). */
+const asDimLevel = (value: unknown): number | undefined | null => {
+	if (value === undefined || value === null) return undefined
+	const n = asNumber(value)
+	return n !== undefined && n >= 0 && n <= 1 ? n : null
+}
+
 const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined => {
 	if (!isObject(raw)) return undefined
-	const variant = Object.keys(raw)[0]
+	// The wallpaper is a proto oneof: exactly one variant key is the
+	// supported canonical shape. More than one is ambiguous and no
+	// variant is taken from it.
+	const variants = Object.keys(raw)
+	if (variants.length !== 1) return undefined
+	const variant = variants[0]
 	const body = isObject(raw[variant!]) ? (raw[variant!] as Record<string, unknown>) : undefined
 	if (!body) return undefined
 	switch (variant) {
@@ -1153,10 +1189,24 @@ const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined =>
 			return doodle === undefined ? undefined : { kind: 'default', doodleEnabled: doodle }
 		}
 		case 'Solid': {
-			const backgroundLightArgb = asNumber(body.background_light_argb)
-			const backgroundDarkArgb = asNumber(body.background_dark_argb)
+			const backgroundLightArgb = asArgb(body.background_light_argb)
+			const backgroundDarkArgb = asArgb(body.background_dark_argb)
 			const doodleEnabled = asBool(body.doodle_enabled)
-			if (backgroundLightArgb === undefined || backgroundDarkArgb === undefined || doodleEnabled === undefined) {
+			const doodleLightArgb =
+				body.doodle_light_argb === undefined || body.doodle_light_argb === null
+					? undefined
+					: asArgb(body.doodle_light_argb)
+			const doodleDarkArgb =
+				body.doodle_dark_argb === undefined || body.doodle_dark_argb === null
+					? undefined
+					: asArgb(body.doodle_dark_argb)
+			if (
+				backgroundLightArgb === undefined ||
+				backgroundDarkArgb === undefined ||
+				doodleEnabled === undefined ||
+				(body.doodle_light_argb != null && doodleLightArgb === undefined) ||
+				(body.doodle_dark_argb != null && doodleDarkArgb === undefined)
+			) {
 				return undefined
 			}
 			return {
@@ -1164,28 +1214,28 @@ const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined =>
 				backgroundLightArgb,
 				backgroundDarkArgb,
 				doodleEnabled,
-				...(asNumber(body.doodle_light_argb) !== undefined
-					? { doodleLightArgb: asNumber(body.doodle_light_argb) }
-					: {}),
-				...(asNumber(body.doodle_dark_argb) !== undefined ? { doodleDarkArgb: asNumber(body.doodle_dark_argb) } : {})
+				...(doodleLightArgb !== undefined ? { doodleLightArgb } : {}),
+				...(doodleDarkArgb !== undefined ? { doodleDarkArgb } : {})
 			}
 		}
 		case 'Stock': {
 			const stockImageId = asString(body.stock_image_id)?.trim()
-			if (!stockImageId) return undefined
+			const dimLevel = asDimLevel(body.dim_level)
+			if (!stockImageId || dimLevel === null) return undefined
 			return {
 				kind: 'stock',
 				stockImageId,
-				...(asNumber(body.dim_level) !== undefined ? { dimLevel: asNumber(body.dim_level) } : {})
+				...(dimLevel !== undefined ? { dimLevel } : {})
 			}
 		}
 		case 'Animated': {
 			const animatedWallpaperId = asString(body.animated_wallpaper_id)?.trim()
-			if (!animatedWallpaperId) return undefined
+			const dimLevel = asDimLevel(body.dim_level)
+			if (!animatedWallpaperId || dimLevel === null) return undefined
 			return {
 				kind: 'animated',
 				animatedWallpaperId,
-				...(asNumber(body.dim_level) !== undefined ? { dimLevel: asNumber(body.dim_level) } : {})
+				...(dimLevel !== undefined ? { dimLevel } : {})
 			}
 		}
 		case 'Custom': {
@@ -1194,13 +1244,14 @@ const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined =>
 			const directPath = asString(body.direct_path)
 			const fileEncSha256 = asSha256(body.file_enc_sha256)
 			const fileSha256 = asSha256(body.file_sha256)
-			if (!directPath || !fileEncSha256 || !fileSha256) return undefined
+			const dimLevel = asDimLevel(body.dim_level)
+			if (!directPath || !fileEncSha256 || !fileSha256 || dimLevel === null) return undefined
 			return {
 				kind: 'custom',
 				directPath,
 				fileEncSha256,
 				fileSha256,
-				...(asNumber(body.dim_level) !== undefined ? { dimLevel: asNumber(body.dim_level) } : {})
+				...(dimLevel !== undefined ? { dimLevel } : {})
 			}
 		}
 		default:
