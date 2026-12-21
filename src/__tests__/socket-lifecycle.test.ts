@@ -23,7 +23,7 @@ import { nodeRuntime } from '../Runtime/node.ts'
 import { makeBridgeClientOwner } from '../Socket/bridge-client-owner.ts'
 import { createWASocketFactory } from '../Socket/core.ts'
 import { useMemoryStore } from '../Utils/use-memory-store.ts'
-import type { ConnectionState, ReconnectContext } from '../Types/index.ts'
+import type { ConnectionEndHandler, ConnectionState, ReconnectContext } from '../Types/index.ts'
 
 const logger = P({ level: 'silent' })
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -525,14 +525,14 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('disconnect() from a connection end handler does not deadlock teardown', async () => {
+	it('returning disconnect intent from a connection end handler does not deadlock teardown', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
 		let reentered = false
 		sock.registerConnectionEndHandler(async () => {
 			if (reentered) return
 			reentered = true
-			await sock.disconnect()
+			return { disconnect: true }
 		})
 		try {
 			await connectAndOpen(sock, h, 0)
@@ -571,11 +571,20 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			h.fireLoggedOut()
 			await waitFor(() => handlerEntered, 'connection end handler to start')
 
-			// External disconnect while the handler (and teardown) is gated records
-			// intent and resolves without waiting for the handler; the reconnect
-			// policy is still stopped once the gate opens.
-			await sock.disconnect()
+			// External disconnect during the connection-handler window joins
+			// generation completion instead of resolving on intent: it stays
+			// pending while the handler is gated, then settles at 'closed'
+			// with the reconnect policy stopped.
+			let settled = false
+			const disconnecting = sock.disconnect().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			assert.equal(settled, false)
 			releaseHandler()
+			await disconnecting
+			assert.equal(settled, true)
 			await waitFor(() => sock.getStatus() === 'closed', 'socket to close')
 			await new Promise(resolve => setTimeout(resolve, 100))
 			assert.equal(policyCalls, 0)
@@ -586,21 +595,26 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('a retained connection control cannot shut down a later generation', async () => {
+	it('a stale handler invocation cannot shut down a later generation', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
-		let retainedControls: { requestDestroy: () => void; requestDisconnect: () => void } | undefined
-		sock.registerConnectionEndHandler(async (_error, controls) => {
-			retainedControls ??= controls
-		})
+		let destroyOnInvoke = false
+		let retained: ConnectionEndHandler | undefined
+		const handler: ConnectionEndHandler = async () => {
+			retained = handler
+			return destroyOnInvoke ? { destroy: true } : undefined
+		}
+		sock.registerConnectionEndHandler(handler)
 		try {
 			await connectAndOpen(sock, h, 0)
 			h.fireDisconnected()
-			await waitFor(() => retainedControls !== undefined, 'controls captured during first generation')
+			await waitFor(() => retained !== undefined, 'handler captured during first generation')
 			await waitFor(() => sock.getStatus() === 'closed', 'first generation to close')
 
 			await connectAndOpen(sock, h, 1)
-			retainedControls!.requestDestroy()
+			destroyOnInvoke = true
+			const intent = await retained!(new Error('late invocation'))
+			assert.equal(intent?.destroy, true)
 			await tick()
 			await tick()
 			assert.equal(sock.getStatus(), 'open')
@@ -669,7 +683,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			// External callers join the real completion: the promise stays
 			// pending while the handler (and teardown) is gated, then
 			// resolves once the owner finishes. A handler that needs intent
-			// without waiting uses its controls instead (see below).
+			// without waiting returns it instead (see below).
 			let settled = false
 			const destroying = sock.destroy().then(() => {
 				settled = true
@@ -839,7 +853,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('requestDestroy() after an await inside a handler records intent and escalates the cycle', async () => {
+	it('returning destroy intent after an await inside a handler escalates the cycle', async () => {
 		const h = makeHarness()
 		let policyCalls = 0
 		const sock = await makeSocket(h, {
@@ -855,11 +869,11 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		})
 		let requested = false
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async (_error, controls) => {
+		sock.registerConnectionEndHandler(async () => {
 			if (requested) return
 			requested = true
 			await workGate
-			controls.requestDestroy()
+			return { destroy: true }
 		})
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
@@ -880,15 +894,15 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('requestDestroy() from a connection end handler ends terminally without joining itself', async () => {
+	it('returning destroy intent from a connection end handler ends terminally without joining itself', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
 		let reentered = false
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async (_error, controls) => {
+		sock.registerConnectionEndHandler(async () => {
 			if (reentered) return
 			reentered = true
-			controls.requestDestroy()
+			return { destroy: true }
 		})
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
@@ -1082,9 +1096,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		const updates: Partial<ConnectionState>[] = []
 		sock.ev.on('connection.update', update => updates.push(update))
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async (_error, controls) => {
-			controls.requestDestroy()
-		})
+		sock.registerConnectionEndHandler(async () => ({ destroy: true }))
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
 		})
@@ -1119,10 +1131,10 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		})
 		let handlerEntered = false
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async (_error, controls) => {
+		sock.registerConnectionEndHandler(async () => {
 			handlerEntered = true
-			controls.requestDestroy()
 			await handlerGate
+			return { destroy: true }
 		})
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
