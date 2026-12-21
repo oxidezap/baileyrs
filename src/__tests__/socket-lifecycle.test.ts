@@ -2153,6 +2153,55 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('external end during a manual disconnect teardown joins it once across the window', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let connectionEnds = 0
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			connectionEnds++
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+
+			// Manual teardown owns this generation's handlers right now.
+			// A concurrent terminal end() joins that same cleanup across
+			// the manual/managed window instead of starting a second one.
+			const disconnecting = sock.disconnect()
+			await waitFor(() => connectionEnds === 1, 'manual teardown handler to start')
+			let endSettled = false
+			const ending = sock.end(undefined).then(() => {
+				endSettled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(connectionEnds, 1)
+			assert.equal(endSettled, false)
+
+			releaseHandler()
+			await Promise.race([
+				Promise.all([disconnecting, ending]),
+				new Promise((_, reject) => setTimeout(() => reject(new Error('cross-window end deadlocked')), 4_000))
+			])
+			assert.equal(connectionEnds, 1)
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
