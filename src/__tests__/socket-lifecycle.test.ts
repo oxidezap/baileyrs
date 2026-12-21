@@ -90,6 +90,10 @@ const makeHarness = (): Harness => {
 		bridge: {
 			...nodeRuntime.bridge,
 			NativeStoreOwner: FakeNativeStoreOwner,
+			async createWhatsAppClientWithNativeStore(owner: unknown, ...args: unknown[]) {
+				const create = this.createWhatsAppClient as (...a: unknown[]) => Promise<never>
+				return create(args[0], args[1], args[2], owner, ...args.slice(3))
+			},
 			initWasmEngine() {},
 			async createWhatsAppClient(...args: unknown[]) {
 				attempts++

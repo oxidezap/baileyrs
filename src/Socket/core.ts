@@ -1,4 +1,5 @@
 import type {
+	ClientPolicies,
 	WasmWhatsAppClient,
 	DevicePlatformType,
 	RunCompletionResult,
@@ -1075,10 +1076,9 @@ const createWASocketFactoryInner = (
 		// existing store slot so every generation shares the same
 		// in-WASM backend. Bridges without the export keep today's
 		// ephemeral null store; no state crosses this boundary.
-		let bridgeStore: unknown = useNativeMemory ? null : (auth.store ?? null)
-		if (useNativeMemory && runtime.bridge.NativeStoreOwner) {
+		let bridgeStore = useNativeMemory ? null : (auth.store ?? null)
+		if (useNativeMemory && runtime.bridge.NativeStoreOwner && runtime.bridge.createWhatsAppClientWithNativeStore) {
 			nativeStoreOwner ??= new runtime.bridge.NativeStoreOwner()
-			bridgeStore = nativeStoreOwner
 		}
 		if (!bridgeStore && !useNativeMemory && auth.creds && auth.keys) {
 			if (!runtime.wrapLegacyStore) throw new Error('legacy auth requires the Node runtime')
@@ -1100,26 +1100,49 @@ const createWASocketFactoryInner = (
 		}
 		if (useNativeMemory) logger.debug('auth: using socket-local native memory backend')
 
-		const created = await runtime.bridge.createWhatsAppClient(
-			makeTransport({ ...fullConfig, setTimeout: runtime.setTimeout, clearTimeout: runtime.clearTimeout }),
-			makeHttpClient(fullConfig),
-			eventHandlers,
-			bridgeStore as Parameters<typeof runtime.bridge.createWhatsAppClient>[3],
-			resolveRecentMessageCacheConfig(fullConfig.cache, fullConfig.recentMessageCache) ?? null,
-			fullConfig.version,
-			fullConfig.wantedPreKeyCount ?? null,
-			// Passed through exactly as configured, never normalized by truthiness:
-			// the bridge only honours a literal `true` here and rejects any
-			// other truthy value at construction, so a `!!`/ternary-style
-			// coercion could promote a malformed opt-out into an opt-in.
-			// Absent stays strict.
-			fullConfig.dangerSkipCertChainVerify,
-			{
-				...makeHistorySyncAdmission(shouldSyncHistoryMessage),
-				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
-				presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
-			}
-		)
+		const transport = makeTransport({
+			...fullConfig,
+			setTimeout: runtime.setTimeout,
+			clearTimeout: runtime.clearTimeout
+		})
+		const httpClient = makeHttpClient(fullConfig)
+		const cacheConfig = resolveRecentMessageCacheConfig(fullConfig.cache, fullConfig.recentMessageCache) ?? null
+		// Passed through exactly as configured, never normalized by truthiness:
+		// the bridge only honours a literal `true` here and rejects any
+		// other truthy value at construction, so a `!!`/ternary-style
+		// coercion could promote a malformed opt-out into an opt-in.
+		// Absent stays strict.
+		const dangerSkipCertChainVerify = fullConfig.dangerSkipCertChainVerify
+		const policies: ClientPolicies = {
+			...makeHistorySyncAdmission(shouldSyncHistoryMessage),
+			additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
+			presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
+		}
+		const created =
+			nativeStoreOwner && runtime.bridge.createWhatsAppClientWithNativeStore
+				? await runtime.bridge.createWhatsAppClientWithNativeStore(
+						nativeStoreOwner,
+						transport,
+						httpClient,
+						eventHandlers,
+						cacheConfig,
+						fullConfig.version,
+						fullConfig.wantedPreKeyCount ?? null,
+						dangerSkipCertChainVerify,
+						policies
+					)
+				: await runtime.bridge.createWhatsAppClient(
+						transport,
+						httpClient,
+						eventHandlers,
+						bridgeStore as Parameters<typeof runtime.bridge.createWhatsAppClient>[3],
+						cacheConfig,
+						fullConfig.version,
+						fullConfig.wantedPreKeyCount ?? null,
+						dangerSkipCertChainVerify,
+						policies
+					)
+
 		// `end()` can land while the client is still being built — a `sock.end()`
 		// or `await using` right after `makeWASocket()` does exactly that. When
 		// it has, `adopt` frees this client and tells us to stop: nothing else
