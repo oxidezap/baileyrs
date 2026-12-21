@@ -34,6 +34,7 @@ interface FakeClient {
 	disconnected: boolean
 	freed: boolean
 	logoutStarted: boolean
+	logoutCalls: number
 	sendCount: number
 	autoReconnectCalls: boolean[]
 	sendNode: (frame: unknown) => Promise<string>
@@ -83,6 +84,7 @@ const makeHarness = (): Harness => {
 					disconnected: false,
 					freed: false,
 					logoutStarted: false,
+					logoutCalls: 0,
 					sendCount: 0,
 					autoReconnectCalls: [] as boolean[]
 				}
@@ -101,6 +103,7 @@ const makeHarness = (): Harness => {
 					},
 					logout: async () => {
 						state.logoutStarted = true
+						state.logoutCalls++
 						if (logoutGate) await logoutGate
 						handlers?.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } })
 					},
@@ -131,6 +134,7 @@ const makeHarness = (): Harness => {
 					disconnected: { get: () => state.disconnected },
 					freed: { get: () => state.freed },
 					logoutStarted: { get: () => state.logoutStarted },
+					logoutCalls: { get: () => state.logoutCalls },
 					sendCount: { get: () => state.sendCount },
 					autoReconnectCalls: { get: () => state.autoReconnectCalls }
 				})
@@ -1877,17 +1881,20 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('later logout() calls join the same cached completion', async () => {
+	it('later logout() calls run fresh but reach the same terminal outcome', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
 		try {
 			await connectAndOpen(sock, h, 0)
 			const first = sock.logout()
 			const second = sock.logout()
-			assert.equal(second, first)
+			// Legacy shape: every call executes its own run (no shared
+			// promise identity); the first run is the completion that
+			// disconnect() joins, later runs settle through the same
+			// terminal state.
+			assert.notEqual(second, first)
 			await first
 			await second
-			assert.equal(sock.logout(), first)
 			await sock.logout()
 			assert.equal(sock.getStatus(), 'destroyed')
 			assert.equal(h.clients[0]?.freed, true)
@@ -1896,7 +1903,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('a failed logout completion stays cached for later logout() callers', async () => {
+	it('a failed logout outcome is preserved for later logout() callers', async () => {
 		const h = makeHarness()
 		const failingStore = {
 			...useMemoryStore(),
@@ -1920,11 +1927,93 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 					(error: Error) => error.message
 				)
 			)
-			assert.equal(sock.logout(), first)
 			assert.deepEqual(await Promise.all(outcomes), ['flush failed', 'flush failed'])
 			await assert.rejects(sock.logout(), /flush failed/)
 			assert.equal(h.clients[0]?.freed, true)
 		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('await logout() inside a legacy socket end handler does not deadlock the logout teardown', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let socketEnds = 0
+		let handlerLogoutSettled = false
+		sock.registerSocketEndHandler(async () => {
+			socketEnds++
+			// Legacy reentrancy: this must settle through the fresh run's
+			// guarded end() instead of joining the teardown that is
+			// awaiting this handler.
+			await sock.logout()
+			handlerLogoutSettled = true
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await Promise.race([
+				sock.logout(),
+				new Promise((_, reject) => setTimeout(() => reject(new Error('logout deadlocked')), 4_000))
+			])
+			assert.equal(handlerLogoutSettled, true)
+			assert.equal(socketEnds, 1)
+			// One fresh bridge logout per invocation, exactly as legacy:
+			// the external run and the handler's run.
+			assert.equal(h.clients[0]?.logoutCalls, 2)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a concurrent external logout() during a gated legacy handler keeps the legacy settle', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let releaseSocket!: () => void
+		const socketGate = new Promise<void>(resolve => {
+			releaseSocket = resolve
+		})
+		let socketEntered = false
+		let socketEnds = 0
+		sock.registerSocketEndHandler(async () => {
+			socketEnds++
+			socketEntered = true
+			await socketGate
+			await sock.logout()
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = sock.logout()
+			await waitFor(() => socketEntered, 'socket end handler to start')
+
+			// Legacy tradeoff, unchanged from main: a concurrent external
+			// logout() runs fresh and settles through the guarded end()
+			// without joining the teardown. disconnect() remains the
+			// barrier that joins the first logout completion.
+			let concurrentSettled = false
+			const concurrent = sock.logout().then(() => {
+				concurrentSettled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(concurrentSettled, true)
+			assert.equal(h.clients[0]?.freed, false)
+
+			releaseSocket()
+			await first
+			await concurrent
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			releaseSocket()
 			await sock.end(undefined).catch(() => {})
 		}
 	})
