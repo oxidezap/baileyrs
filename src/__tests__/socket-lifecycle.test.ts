@@ -1049,6 +1049,55 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async (_error, controls) => {
+			handlerEntered = true
+			controls.requestDestroy()
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			// Generation completion must not be reported while terminal
+			// resources are still in use: the external disconnect joins the
+			// terminal completion the handler requested.
+			let settled = false
+			const disconnecting = sock.disconnect().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+			assert.notEqual(sock.getStatus(), 'destroyed')
+
+			releaseHandler()
+			await disconnecting
+			assert.equal(settled, true)
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler release')
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external destroy during failed-init discard settles terminally', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
