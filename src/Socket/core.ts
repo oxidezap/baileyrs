@@ -686,8 +686,13 @@ const createWASocketFactoryInner = (
 				// destroy()/end() from a handler or outside): escalate through
 				// destroy() so socket handlers, the terminal publish and the
 				// once-only close still happen exactly once instead of the
-				// cycle silently returning to a reconnectable state.
-				await destroy(error).catch(() => {})
+				// cycle silently returning to a reconnectable state. Detached:
+				// destroy() joins end(), whose finally awaits initPromise —
+				// this very generation end on the discard path — so awaiting
+				// it here would deadlock against itself. The teardown still
+				// runs to completion in the background, and `destroying`
+				// keeps any new generation from starting meanwhile.
+				void destroy(error).catch(() => {})
 				return
 			}
 			status = 'closed'
