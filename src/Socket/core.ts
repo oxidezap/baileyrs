@@ -517,6 +517,8 @@ const createWASocketFactoryInner = (
 	let closingPromise: Promise<void> | undefined
 	/** The in-flight `destroy()`, so concurrent and later callers join the real teardown. */
 	let destroyPromise: Promise<void> | undefined
+	/** The in-flight `logout()`, so a joined `disconnect()` waits for the same terminal completion. */
+	let logoutPromise: Promise<void> | undefined
 	/** Bumped per generation; stale async completions compare against it before acting. */
 	let generationSeq = 0
 	/** Bumped on every `disconnect()` intent; a queued `connect()` compares its entry value after joining teardown. */
@@ -1357,7 +1359,7 @@ const createWASocketFactoryInner = (
 	 * auth folder.
 	 */
 
-	const logout = async (msg?: string) => {
+	const runLogout = async (msg?: string) => {
 		terminalLogout = true
 		// Recorded before the bridge call so its loggedOut dispatch (and
 		// our fallback below) publish as locally initiated, not server.
@@ -1429,6 +1431,15 @@ const createWASocketFactoryInner = (
 		// teardown waits for the handler, and the handler would be waiting here
 		// — stalled until the watchdog fires.
 		if (!runningEndHandlers) await terminalClose.published()
+	}
+
+	// One logout completion per socket, cached like destroy()'s: later
+	// callers — including a disconnect() that arrives while the bridge
+	// logout call is still in flight — join this same run instead of
+	// settling while the client is still live.
+	const logout = (msg?: string): Promise<void> => {
+		logoutPromise ??= runLogout(msg)
+		return logoutPromise
 	}
 
 	const registerSocketEndHandler = (handler: (error: Error | undefined) => void | Promise<void>) => {
@@ -1508,7 +1519,13 @@ const createWASocketFactoryInner = (
 		// resources are still in use. Generation completion without
 		// terminal intent still settles at the cycle below.
 		if (destroying) return destroy()
-		if (terminalLogout) return
+		if (terminalLogout) {
+			// Logout owns the client until its bridge call, teardown and
+			// published close settle: join that same completion instead
+			// of reporting done with the client still live.
+			if (logoutPromise) await logoutPromise
+			return
+		}
 		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
 		// This method never branches on who is calling: outside a handler
 		// it joins the generation completion below instead of reporting
