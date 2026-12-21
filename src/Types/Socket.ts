@@ -252,7 +252,12 @@ export type ReconnectPolicy = (context: ReconnectContext) => number | false
  * intent is the only way a handler affects shutdown: there is no retained
  * capability object to call later, and a stale handler invoked outside its
  * generation changes nothing. Public `destroy()`/`disconnect()` promises
- * are for callers outside a handler and settle only with real completion.
+ * are for callers outside a handler and settle only with real completion:
+ * neither method distinguishes its caller, so awaiting either from inside
+ * a handler waits on the teardown awaiting that handler. Legacy socket
+ * end handlers that need shutdown intent use `end()`, which stays
+ * intent-only inside a handler; connection handlers return intent instead
+ * of awaiting `destroy()`/`disconnect()`.
  */
 export interface ConnectionEndIntent {
 	/** Record terminal intent: after handlers settle, the socket ends for good. */

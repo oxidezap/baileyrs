@@ -222,14 +222,13 @@ const createWASocketFactoryInner = (
 	let user: { id?: string; lid?: string } | undefined
 	/** True once `init()` has finished wiring the client and started its read loop. */
 	let initialized = false
-	/** True while the socket's end handlers run — see `end`. */
-	let runningEndHandlers = false
 	/**
-	 * True only while legacy socket end handlers run. Those handlers cannot
-	 * join the teardown awaiting them, so lifecycle calls from there keep
-	 * the upstream intent-only behaviour; every other caller joins.
+	 * True while either handler list runs. Only `end()` reads it: legacy
+	 * `end()` stays intent-only inside a handler, while `destroy()` and
+	 * `disconnect()` never branch on it and always join real completion
+	 * for their callers (handlers must not await those two from inside).
 	 */
-	let runningSocketEndHandlers = false
+	let runningEndHandlers = false
 
 	/**
 	 * Consumer teardown hooks, plus the socket's own. Declared here rather than
@@ -371,10 +370,10 @@ const createWASocketFactoryInner = (
 			// consumer's teardown hook, and a corrupt-on-shutdown auth store is
 			// exactly when they most need to run.
 			//
-			// The flag marks execution inside a handler. Legacy socket
-			// handlers keep the upstream intent-only behaviour; connection
-			// handlers return intent; external lifecycle callers join the
-			// real completion (see destroy()).
+			// The flag marks execution inside a handler, for `end()` only:
+			// legacy handlers keep its intent-only behaviour, connection
+			// handlers return intent, and destroy()/disconnect() callers
+			// always join the real completion (see Types/Socket.ts).
 			runningEndHandlers = true
 			try {
 				// Per-connection cleanups run on every generation end, cycle
@@ -388,17 +387,12 @@ const createWASocketFactoryInner = (
 				// generation cycle must leave them (and their once-only
 				// resources) untouched for the next connection.
 				if (terminal) {
-					runningSocketEndHandlers = true
-					try {
-						for (const handler of socketEndHandlers) {
-							try {
-								await handler(error)
-							} catch (handlerError) {
-								logger.error({ err: handlerError }, 'error in socket end handler')
-							}
+					for (const handler of socketEndHandlers) {
+						try {
+							await handler(error)
+						} catch (handlerError) {
+							logger.error({ err: handlerError }, 'error in socket end handler')
 						}
-					} finally {
-						runningSocketEndHandlers = false
 					}
 				}
 			} finally {
@@ -767,6 +761,13 @@ const createWASocketFactoryInner = (
 				} catch (err) {
 					logger.error({ err }, 'reconnect policy threw; not reconnecting')
 				}
+			}
+			// The policy itself may have recorded stop intent while it ran
+			// (a disconnect()/destroy() call inside it lands before any
+			// timer exists to cancel): a delay returned after that must
+			// not arm a timer or resurrect the reconnecting status.
+			if (delay !== false && (destroying || terminalLogout || stopReconnecting || generationSeq !== seq)) {
+				delay = false
 			}
 			if (delay === false) {
 				reconnectAttempt = 0
@@ -1509,11 +1510,11 @@ const createWASocketFactoryInner = (
 		if (destroying) return destroy()
 		if (terminalLogout) return
 		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
-		// Legacy socket handlers keep the intent-only behaviour: they cannot
-		// join the teardown awaiting them. In the connection-handler window
-		// (no terminal intent yet) this call instead joins the generation
-		// completion, so it never reports done while handlers still run.
-		if (runningSocketEndHandlers) return
+		// This method never branches on who is calling: outside a handler
+		// it joins the generation completion below instead of reporting
+		// done while handlers still run. Legacy socket handlers that need
+		// intent-only shutdown use `end()` (see Types/Socket.ts) and must
+		// not await this method from inside the handler.
 		if (runningEndHandlers) {
 			// Join this generation's own promise: its rejection is bounded
 			// to this generation, whichever teardown route (managed or
@@ -1561,15 +1562,28 @@ const createWASocketFactoryInner = (
 		}
 		if (status === 'closing') {
 			if (closingPromise) {
+				let closingError: unknown
+				let hasClosingError = false
 				try {
 					await closingPromise
 				} catch (err) {
-					// The in-flight teardown failed (flush): this caller
-					// joined it, so it must see the same failure instead
-					// of a false success.
-					settleConnect(reason)
-					throw err
+					closingError = err
+					hasClosingError = true
 				}
+				settleConnect(reason)
+				// Terminal intent may have landed while joining (the
+				// generation escalated through a detached destroy()):
+				// join that completion too, keeping this generation's
+				// failure (flush) as the reported error.
+				if (destroying) {
+					try {
+						await destroy()
+					} catch (err) {
+						if (!hasClosingError) throw err
+					}
+				}
+				if (hasClosingError) throw closingError
+				return
 			}
 			settleConnect(reason)
 			return
@@ -1633,7 +1647,24 @@ const createWASocketFactoryInner = (
 		// `.then(clear, clear)`, not `.finally`: a rejected shared teardown
 		// must not leave an unobserved rejected branch behind.
 		void done.then(clearClosing, clearClosing)
-		await done
+		try {
+			await done
+		} catch (err) {
+			// The same terminal join as the other disconnect paths, after
+			// this generation operation has settled (joining from inside
+			// it would cycle through `closingPromise`): terminal intent
+			// keeps its completion, the flush failure stays reported.
+			if (destroying) {
+				try {
+					await destroy()
+				} catch {
+					// The generation failure below governs this caller;
+					// destroy()'s own callers still see its rejection.
+				}
+			}
+			throw err
+		}
+		if (destroying) await destroy()
 	}
 
 	/**
@@ -1644,23 +1675,19 @@ const createWASocketFactoryInner = (
 	const destroy = (error?: Error): Promise<void> => {
 		const reason = error ?? new Boom('Socket destroyed', { statusCode: DisconnectReason.connectionClosed })
 		// Intent lands synchronously, before any join: a call arriving while
-		// end handlers run must not lose the terminal shutdown. Only a
-		// legacy socket end handler resolves right after recording intent
-		// (it cannot join the teardown waiting for it); every other caller
-		// joins the real completion below. `end()` keeps its legacy guard.
+		// end handlers run must not lose the terminal shutdown. This method
+		// never branches on who is calling: every caller joins the real
+		// completion below, so an external call during a gated handler
+		// waits for flush, handlers and client release to finish. Legacy
+		// socket handlers keep `end()` for intent-only shutdown and must
+		// not await this method from inside the handler (see
+		// Types/Socket.ts); connection handlers return intent instead.
 		destroying = true
 		stopReconnecting = true
 		cancelReconnectTimer()
 		const hadConnection =
 			status === 'connecting' || status === 'open' || status === 'closing' || status === 'reconnecting'
 		if (status !== 'destroyed') status = 'closing'
-		// A legacy socket end handler cannot join the teardown awaiting it:
-		// there the recorded intent above is the whole contract (compat).
-		// Every other caller — including one arriving while connection
-		// handlers run — joins the real completion below, so this promise
-		// settles only after flush, handlers and client release finish.
-		// Connection handlers return intent instead of awaiting destroy().
-		if (runningSocketEndHandlers) return Promise.resolve()
 		if (destroyPromise) return destroyPromise
 		destroyPromise = (async () => {
 			// A generation teardown may still be finishing (connection
