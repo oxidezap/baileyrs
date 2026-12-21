@@ -35,6 +35,7 @@ interface FakeClient {
 	freed: boolean
 	logoutStarted: boolean
 	logoutCalls: number
+	devicePropsStarted: boolean
 	sendCount: number
 	autoReconnectCalls: boolean[]
 	sendNode: (frame: unknown) => Promise<string>
@@ -51,6 +52,8 @@ interface Harness {
 	releaseCreation: () => void
 	holdLogout: () => void
 	releaseLogout: () => void
+	holdDeviceProps: () => void
+	releaseDeviceProps: () => void
 	setFailDeviceProps: (fail: boolean) => void
 	fireConnected: () => void
 	fireLoggedOut: () => void
@@ -66,6 +69,8 @@ const makeHarness = (): Harness => {
 	let releaseGate: (() => void) | undefined
 	let logoutGate: Promise<void> | undefined
 	let releaseLogoutGate: (() => void) | undefined
+	let devicePropsGate: Promise<void> | undefined
+	let releaseDevicePropsGate: (() => void) | undefined
 	let failDeviceProps = false
 
 	const factory = createWASocketFactory({
@@ -85,6 +90,7 @@ const makeHarness = (): Harness => {
 					freed: false,
 					logoutStarted: false,
 					logoutCalls: 0,
+					devicePropsStarted: false,
 					sendCount: 0,
 					autoReconnectCalls: [] as boolean[]
 				}
@@ -99,6 +105,8 @@ const makeHarness = (): Harness => {
 					},
 					setInitialPushName: async () => {},
 					setDeviceProps: async () => {
+						state.devicePropsStarted = true
+						if (devicePropsGate) await devicePropsGate
 						if (failDeviceProps) throw new Error('device props failed')
 					},
 					logout: async () => {
@@ -135,6 +143,7 @@ const makeHarness = (): Harness => {
 					freed: { get: () => state.freed },
 					logoutStarted: { get: () => state.logoutStarted },
 					logoutCalls: { get: () => state.logoutCalls },
+					devicePropsStarted: { get: () => state.devicePropsStarted },
 					sendCount: { get: () => state.sendCount },
 					autoReconnectCalls: { get: () => state.autoReconnectCalls }
 				})
@@ -170,6 +179,15 @@ const makeHarness = (): Harness => {
 		releaseLogout: () => {
 			logoutGate = undefined
 			releaseLogoutGate?.()
+		},
+		holdDeviceProps: () => {
+			devicePropsGate = new Promise<void>(resolve => {
+				releaseDevicePropsGate = resolve
+			})
+		},
+		releaseDeviceProps: () => {
+			devicePropsGate = undefined
+			releaseDevicePropsGate?.()
 		},
 		fireConnected: () => handlers!.onEvent({ type: 'connected', data: {} }),
 		fireLoggedOut: () => handlers!.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } }),
@@ -1411,6 +1429,8 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 	it('an open transition arriving after startup cancellation does not reopen the socket', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
+		const publicConnections: Array<string | undefined> = []
+		sock.ev.on('connection.update', update => publicConnections.push(update.connection))
 		try {
 			h.holdCreation()
 			const connecting = sock.connect()
@@ -1430,12 +1450,71 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 
 			assert.match(await connectOutcome, /Disconnected/)
 			assert.equal(sock.getStatus(), 'closed')
+			// The stale open must not reach public listeners either: the
+			// internal status gate alone still let the dispatcher emit it.
+			assert.equal(publicConnections.includes('open'), false)
 
 			await connectAndOpen(sock, h, 1)
 			assert.equal(await sock.sendNode({ tag: 'iq', attrs: {} }), 'sent:client-2')
 		} finally {
 			h.releaseCreation()
 			await sock.end(undefined)
+		}
+	})
+
+	it('a startup failure during cancellation still runs generation teardown and flush', async () => {
+		const h = makeHarness()
+		let flushCalls = 0
+		const countingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushCalls++
+			}
+		}
+		const auth = { ...(await createAuthenticationState(countingStore)), store: countingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		let connectionEnds = 0
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			connectionEnds++
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			h.holdDeviceProps()
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => h.clients[0]?.devicePropsStarted === true, 'setDeviceProps to be in flight')
+
+			// Cancel while setDeviceProps is in flight, then let it reject.
+			// The disconnect awaiting startup must still get the full
+			// generation teardown: end handlers, store flush and client
+			// release, exactly once.
+			const disconnecting = sock.disconnect()
+			h.releaseDeviceProps()
+			await disconnecting
+
+			assert.match(await connectOutcome, /Disconnected/)
+			assert.equal(connectionEnds, 1)
+			assert.equal(socketEnds, 0)
+			assert.ok(flushCalls >= 1, 'teardown flushed the auth store')
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(sock.getStatus(), 'closed')
+		} finally {
+			h.releaseDeviceProps()
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
 		}
 	})
 
