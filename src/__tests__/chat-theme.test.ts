@@ -8,12 +8,17 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
 import { encodeMessageWireBatch, encodeProto } from '@oxidezap/whatsapp-rust-bridge'
+import P from 'pino'
+import { createAuthenticationState } from '../Compatibility/auth-state.ts'
+import { nodeRuntime } from '../Runtime/node.ts'
 import { makeChatThemeMethods } from '../Socket/chat-theme.ts'
 import { makeWithClient } from '../Socket/client-operations.ts'
+import { createWASocketFactory } from '../Socket/core.ts'
 import { makeEventHandlers } from '../Socket/events.ts'
 import type { SocketContext } from '../Socket/types.ts'
 import type { ChatThemeUpdate } from '../Types/ChatTheme.ts'
 import { isBoom } from '../Utils/boom.ts'
+import { useMemoryStore } from '../Utils/use-memory-store.ts'
 
 const setup = (client: Record<string, unknown>) => {
 	const ev = new EventEmitter()
@@ -282,5 +287,95 @@ describe('shared chat themes', () => {
 		)
 		assert.deepEqual(upsertIds, ['NORMAL-1'])
 		assert.equal(updates.length, 2)
+	})
+})
+
+describe('shared chat themes at the socket entrypoint', () => {
+	it('routes set/clear through the public socket and surfaces chat-theme.update', async () => {
+		const calls: Array<{ method: string; args: unknown[] }> = []
+		let handlers: { onEvent: (event: unknown) => void } | undefined
+		let signalClientReady!: () => void
+		const clientReady = new Promise<void>(resolve => {
+			signalClientReady = resolve
+		})
+		const factory = createWASocketFactory({
+			...nodeRuntime,
+			bridge: {
+				...nodeRuntime.bridge,
+				initWasmEngine() {},
+				async createWhatsAppClient(...args: unknown[]) {
+					handlers = args[2] as { onEvent: (event: unknown) => void }
+					signalClientReady()
+					return {
+						run() {},
+						waitForRunCompletion: () => new Promise(() => {}),
+						disconnect: async () => {},
+						free() {},
+						isConnected: () => true,
+						isLoggedIn: () => true,
+						getJid: async () => undefined,
+						getLid: async () => undefined,
+						getAccount: async () => undefined,
+						setClientProfile: async () => {},
+						setRawNodeForwarding() {},
+						setInitialPushName: async () => {},
+						setDeviceProps: async () => {},
+						logout: async () => {},
+						connect: async () => {},
+						sendNode: async () => undefined,
+						sendPresence: async () => {},
+						setChatTheme: async (...callArgs: unknown[]) => {
+							calls.push({ method: 'setChatTheme', args: callArgs })
+						},
+						clearChatTheme: async (...callArgs: unknown[]) => {
+							calls.push({ method: 'clearChatTheme', args: callArgs })
+						},
+						setChatThemeCustomImage: async (...callArgs: unknown[]) => {
+							calls.push({ method: 'setChatThemeCustomImage', args: callArgs })
+						}
+					} as never
+				}
+			}
+		})
+		const auth = await createAuthenticationState(useMemoryStore())
+		const sock = factory({
+			auth,
+			logger: P({ level: 'silent' }),
+			waWebSocketUrl: 'ws://127.0.0.1:1'
+		} as never)
+		const themeUpdates: ChatThemeUpdate[] = []
+		sock.ev.on('chat-theme.update', update => themeUpdates.push(update))
+		try {
+			await clientReady
+			handlers!.onEvent({ type: 'connected', data: {} })
+			await new Promise(resolve => setImmediate(resolve))
+
+			await sock.setChatTheme(DM, { colorSchemeId: 'Emerald' })
+			await sock.clearChatTheme(DM)
+			assert.deepEqual(calls, [
+				{ method: 'setChatTheme', args: [DM, { colorSchemeId: 'Emerald' }] },
+				{ method: 'clearChatTheme', args: [DM] }
+			])
+
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			handlers!.onEvent({
+				type: 'chat_theme_update',
+				data: {
+					chat: jid('15550000001', 's.whatsapp.net'),
+					sender: jid('15550000001', 's.whatsapp.net'),
+					message_id: 'MSG-1',
+					timestamp: 1_734_000_000,
+					clear_theme: false,
+					theme: { color_scheme_id: 'Emerald', wallpaper: null },
+					is_from_me: true
+				}
+			})
+			assert.equal(themeUpdates.length, 1)
+			assert.equal(themeUpdates[0]?.chatJid, DM)
+			assert.deepEqual(themeUpdates[0]?.theme, { colorSchemeId: 'Emerald' })
+			assert.ok(themeUpdates[0]?.timestamp instanceof Date)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
 	})
 })
