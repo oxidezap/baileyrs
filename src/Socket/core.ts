@@ -587,17 +587,19 @@ const createWASocketFactoryInner = (
 			reconnectTimer = undefined
 		}
 		if (status !== 'destroyed') status = 'closing'
-		terminalClose.reportAfter(
-			() =>
-				owner
-					.close(error)
-					.finally(() => initPromise)
-					.finally(() => {
-						status = 'destroyed'
-						settleConnect(error)
-					}),
-			publish
-		)
+		terminalClose.reportAfter(async () => {
+			// Join any generation cleanup already in flight (cycle or
+			// failed-init discard) before closing the owner: that cleanup
+			// is the single authority for this generation's handlers, and
+			// starting terminal teardown beside it would run them twice.
+			if (closingPromise) await closingPromise.catch(() => {})
+			try {
+				await owner.close(error).finally(() => initPromise)
+			} finally {
+				status = 'destroyed'
+				settleConnect(error)
+			}
+		}, publish)
 	}
 
 	const statusCodeOf = (error: Error): number | undefined => {
@@ -666,10 +668,12 @@ const createWASocketFactoryInner = (
 	ev.on('connection.update', update => {
 		if (update.connection === 'open') {
 			// A handshake completing after `disconnect()` cancelled this
-			// generation must not reopen it or settle its connect attempt:
-			// the cancellation already owns this generation's outcome.
-			if (generationCancelled) return
-			if (!destroying) status = 'open'
+			// generation, or after terminal shutdown started, must not
+			// reopen it or settle its connect attempt as success: the
+			// cancellation/shutdown already owns this generation's
+			// outcome, and their completions reject the pending attempt.
+			if (generationCancelled || destroying) return
+			status = 'open'
 			reconnectAttempt = 0
 			settleConnect()
 		} else if (update.connection === 'connecting' && status === 'open') {
@@ -827,6 +831,7 @@ const createWASocketFactoryInner = (
 		ws,
 		reportUnexpectedError: unexpectedErrors.report,
 		isGenerationCancelled: () => generationCancelled,
+		isDestroying: () => destroying,
 		getUser: () => user,
 		getMe: () => {
 			const me = auth.creds.me
@@ -1267,16 +1272,24 @@ const createWASocketFactoryInner = (
 		cancelReconnectTimer()
 		if (status !== 'destroyed') status = 'closing'
 		if (runningSocketEndHandlers) return Promise.resolve()
-		return owner
-			.close(error)
-			.finally(() => initPromise)
-			.finally(() => {
-				status = 'destroyed'
-				// Fulfillment means the connection opened: an end with no
-				// supplied error still rejects a pending attempt, it must
-				// not resolve it on a destroyed socket.
-				settleConnect(error ?? new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
-			})
+		return (async () => {
+			// Join any generation cleanup already in flight (cycle or
+			// failed-init discard) before closing the owner, as destroy()
+			// does: that cleanup is the single authority for this
+			// generation's handlers, and external callers settle only
+			// after it and the terminal teardown both complete.
+			if (closingPromise) await closingPromise.catch(() => {})
+			return owner
+				.close(error)
+				.finally(() => initPromise)
+				.finally(() => {
+					status = 'destroyed'
+					// Fulfillment means the connection opened: an end with no
+					// supplied error still rejects a pending attempt, it must
+					// not resolve it on a destroyed socket.
+					settleConnect(error ?? new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
+				})
+		})()
 	}
 
 	let initError: Error | undefined

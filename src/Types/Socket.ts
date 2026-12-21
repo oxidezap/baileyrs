@@ -257,7 +257,9 @@ export type ReconnectPolicy = (context: ReconnectContext) => number | false
  * a handler waits on the teardown awaiting that handler. Legacy socket
  * end handlers that need shutdown intent use `end()`, which stays
  * intent-only inside a handler; connection handlers return intent instead
- * of awaiting `destroy()`/`disconnect()`.
+ * of awaiting `destroy()`/`disconnect()` — and the same limitation applies
+ * to awaiting `end()`/`logout()` from inside a connection handler, which
+ * join the teardown that is waiting for that handler to return.
  */
 export interface ConnectionEndIntent {
 	/** Record terminal intent: after handlers settle, the socket ends for good. */
