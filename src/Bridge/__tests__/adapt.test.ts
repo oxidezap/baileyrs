@@ -855,6 +855,101 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			})
 		})
 
+		it('drops incomplete or ambiguous chat theme payloads instead of inventing updates', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const base = {
+				chat: jid('5511', 's.whatsapp.net'),
+				sender: jid('5511', 's.whatsapp.net'),
+				message_id: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clear_theme: false,
+				theme: { color_scheme_id: 'Emerald', wallpaper: null },
+				is_from_me: true
+			}
+			const adapt = (data: Record<string, unknown>) => adaptBridgeEvent({ type: 'chat_theme_update', data } as never)
+			const dropped = null
+
+			// message_id is required by the official payload contract: a
+			// missing or empty id drops the update instead of inventing ''.
+			const { message_id: _omitId, ...withoutId } = base
+			expect(adapt(withoutId)).toEqual(dropped)
+			expect(adapt({ ...base, message_id: '' })).toEqual(dropped)
+			// clear_theme is a required boolean; absent means incomplete.
+			const { clear_theme: _omitClear, ...withoutClear } = base
+			expect(adapt(withoutClear)).toEqual(dropped)
+
+			// On a clear the official contract carries no theme, even when
+			// the setting also carried halves.
+			expect(adapt({ ...base, clear_theme: true })).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: true,
+				isFromMe: true
+			})
+
+			const solid = {
+				background_light_argb: 0xffffffff,
+				background_dark_argb: 0xff000000,
+				doodle_enabled: true
+			}
+			const themeResult = (theme?: Record<string, unknown>) => ({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: false,
+				...(theme ? { theme } : {}),
+				isFromMe: true
+			})
+			// A valid single-variant wallpaper surfaces unchanged.
+			expect(adapt({ ...base, theme: { color_scheme_id: 'Emerald', wallpaper: { Solid: solid } } })).toEqual(
+				themeResult({
+					colorSchemeId: 'Emerald',
+					wallpaper: {
+						kind: 'solid',
+						backgroundLightArgb: 0xffffffff,
+						backgroundDarkArgb: 0xff000000,
+						doodleEnabled: true
+					}
+				})
+			)
+			// Two variants in one payload are ambiguous under the proto
+			// oneof: no wallpaper is taken from it, the color half stands.
+			expect(
+				adapt({
+					...base,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: { Solid: solid, Stock: { stock_image_id: '00002' } }
+					}
+				})
+			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
+			// Out-of-range ARGB and dim values make the wallpaper unusable
+			// instead of surfacing as a valid variant.
+			expect(
+				adapt({
+					...base,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: { Solid: { ...solid, background_light_argb: -1 } }
+					}
+				})
+			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
+			expect(
+				adapt({
+					...base,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: { Stock: { stock_image_id: '00002', dim_level: 2 } }
+					}
+				})
+			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
+		})
+
 		it('maps business agent, assignment and username events to canonical events', () => {
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
 
