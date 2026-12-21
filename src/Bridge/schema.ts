@@ -669,6 +669,10 @@ const ADAPTERS = {
 						...(wallpaper ? { wallpaper } : {})
 					}
 				: undefined
+		// A non-clear update with no usable half carries nothing a
+		// consumer can apply, so it is dropped rather than emitted as a
+		// pseudo-update. Partial themes and explicit clears still surface.
+		if (!clearTheme && !theme) return null
 		const settingTimestampMs =
 			typeof data.setting_timestamp_ms === 'string' ? data.setting_timestamp_ms : asNumber(data.setting_timestamp_ms)
 		return {
