@@ -113,35 +113,37 @@ jobs:
           codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/b3-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b3.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b3.log"
 
-      - name: Export raw auth/create metrics
+      - name: Verify per-leg simulation artifacts for auth/create
         run: |
-          python3 - "$RUNNER_TEMP/ab" <<'PY'
-          import glob, json, os, sys
-          root = sys.argv[1]
+          python3 - "$RUNNER_TEMP/ab" "$RUNNER_TEMP" <<'PY'
+          import glob, os, re, sys
+          root, tmp = sys.argv[1], sys.argv[2]
           legs = ['h1', 'h2', 'b1', 'b2', 'h3', 'b3']
           ok = True
           for leg in legs:
-              hits = []
-              for path in sorted(glob.glob(os.path.join(root, leg + '-profile', '**', '*.json'), recursive=True)):
+              measured = False
+              try:
+                  with open(os.path.join(tmp, f'ab-{leg}.log'), errors='replace') as fh:
+                      measured = any(
+                          '[CodSpeed] Measured' in line and 'auth/create fresh host state' in line
+                          for line in fh
+                      )
+              except OSError:
+                  pass
+              outs = sorted(glob.glob(os.path.join(root, leg + '-profile', '**', '*.out'), recursive=True))
+              good_outs = 0
+              total_bytes = 0
+              for path in outs:
                   try:
-                      data = json.load(open(path))
-                  except Exception:
+                      total_bytes += os.path.getsize(path)
+                      with open(path, errors='replace') as fh:
+                          head = fh.read(65536)
+                  except OSError:
                       continue
-                  stack = [data]
-                  while stack:
-                      cur = stack.pop()
-                      if isinstance(cur, dict):
-                          name = str(cur.get('name', ''))
-                          if 'auth/create fresh host state' in name and isinstance(cur.get('stats'), dict):
-                              hits.append((path, cur['stats']))
-                          stack.extend(cur.values())
-                      elif isinstance(cur, list):
-                          stack.extend(cur)
-              good = [h for h in hits if h[1].get('mean_ns', 0) > 0 and h[1].get('rounds', 0) > 0]
-              for path, stats in hits:
-                  print(leg, path, 'mean_ns=', stats.get('mean_ns'), 'median_ns=', stats.get('median_ns'), 'rounds=', stats.get('rounds'))
-              print(f'leg {leg}: auth/create entries={len(hits)} valid={len(good)}')
-              if not good:
-                  ok = False
+                  if 'events:' in head and re.search(r'^\d+ \d+', head, re.M):
+                      good_outs += 1
+              valid = measured and good_outs > 0 and total_bytes > 0
+              print(f'leg {leg}: measured={measured} callgrind_files={len(outs)} cost_files={good_outs} bytes={total_bytes} valid={valid}')
+              ok = ok and valid
           sys.exit(0 if ok else 1)
           PY
