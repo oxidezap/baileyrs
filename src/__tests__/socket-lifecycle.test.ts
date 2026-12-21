@@ -1973,6 +1973,186 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('destroy during the handshake suppresses the late open publicly and settles connect as destroyed', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const publicConnections: Array<string | undefined> = []
+		sock.ev.on('connection.update', update => publicConnections.push(update.connection))
+		try {
+			h.holdCreation()
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => h.creationAttempts() === 1, 'client creation to be entered')
+
+			const destroying = sock.destroy()
+			h.releaseCreation()
+			// Handshake completes after terminal shutdown started: neither
+			// the public event nor the pending connect may report success.
+			h.fireConnected()
+			await destroying
+
+			assert.match(await connectOutcome, /Socket destroyed/)
+			assert.equal(publicConnections.includes('open'), false)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			h.releaseCreation()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('end during the handshake suppresses the late open publicly and settles connect as closed', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const publicConnections: Array<string | undefined> = []
+		sock.ev.on('connection.update', update => publicConnections.push(update.connection))
+		try {
+			h.holdCreation()
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => h.creationAttempts() === 1, 'client creation to be entered')
+
+			const ending = sock.end(undefined)
+			h.releaseCreation()
+			h.fireConnected()
+			await ending
+
+			assert.match(await connectOutcome, /Connection Closed/)
+			assert.equal(publicConnections.includes('open'), false)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			h.releaseCreation()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external end during failed-init discard cleanup joins it instead of running handlers again', async () => {
+		const h = makeHarness()
+		let flushCalls = 0
+		const countingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushCalls++
+			}
+		}
+		const auth = { ...(await createAuthenticationState(countingStore)), store: countingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let connectionEnds = 0
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			connectionEnds++
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => connectionEnds === 1, 'discard cleanup handler to start')
+
+			// Discard cleanup owns this generation's handlers right now.
+			// External end must join that cleanup, not start a second
+			// terminal teardown against the same client.
+			let endSettled = false
+			const ending = sock.end(undefined).then(() => {
+				endSettled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(connectionEnds, 1)
+			assert.equal(endSettled, false)
+
+			releaseHandler()
+			await Promise.race([
+				ending,
+				new Promise((_, reject) => setTimeout(() => reject(new Error('end deadlocked on discard cleanup')), 4_000))
+			])
+			assert.match(await connectOutcome, /Bridge client failed|Connection Closed|Logged out/)
+			assert.equal(connectionEnds, 1)
+			assert.equal(socketEnds, 1)
+			assert.ok(flushCalls >= 1, 'terminal teardown flushed the auth store')
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			releaseHandler()
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external logout during failed-init discard cleanup joins it instead of running handlers again', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let connectionEnds = 0
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			connectionEnds++
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => connectionEnds === 1, 'discard cleanup handler to start')
+
+			let logoutSettled = false
+			const loggingOut = sock.logout().then(() => {
+				logoutSettled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(connectionEnds, 1)
+			assert.equal(logoutSettled, false)
+
+			releaseHandler()
+			await Promise.race([
+				loggingOut,
+				new Promise((_, reject) => setTimeout(() => reject(new Error('logout deadlocked on discard cleanup')), 4_000))
+			])
+			assert.match(await connectOutcome, /Bridge client failed|Connection Closed|Logged out/)
+			assert.equal(connectionEnds, 1)
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			releaseHandler()
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
