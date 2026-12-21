@@ -586,6 +586,65 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('a retained connection control cannot shut down a later generation', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let retainedControls: { requestDestroy: () => void; requestDisconnect: () => void } | undefined
+		sock.registerConnectionEndHandler(async (_error, controls) => {
+			retainedControls ??= controls
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => retainedControls !== undefined, 'controls captured during first generation')
+			await waitFor(() => sock.getStatus() === 'closed', 'first generation to close')
+
+			await connectAndOpen(sock, h, 1)
+			retainedControls!.requestDestroy()
+			await tick()
+			await tick()
+			assert.equal(sock.getStatus(), 'open')
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external disconnect during a gated handler waits for generation completion', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			let settled = false
+			const disconnecting = sock.disconnect().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+
+			releaseHandler()
+			await disconnecting
+			assert.equal(settled, true)
+			assert.equal(sock.getStatus(), 'closed')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external destroy() during a gated connection handler settles only with real completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
