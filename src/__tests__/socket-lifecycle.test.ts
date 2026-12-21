@@ -46,6 +46,8 @@ interface Harness {
 	clients: FakeClient[]
 	/** The store argument handed to each `createWhatsAppClient` call, in order. */
 	stores: unknown[]
+	/** Native store owner handles created/freed through the fake bridge. */
+	nativeOwners: { created: number; freed: number; instances: unknown[] }
 	/** How many times client creation was entered. */
 	creationAttempts: () => number
 	holdCreation: () => void
@@ -63,6 +65,16 @@ interface Harness {
 const makeHarness = (): Harness => {
 	const clients: FakeClient[] = []
 	const stores: unknown[] = []
+	const nativeOwners: Harness['nativeOwners'] = { created: 0, freed: 0, instances: [] }
+	class FakeNativeStoreOwner {
+		constructor() {
+			nativeOwners.created++
+			nativeOwners.instances.push(this)
+		}
+		free() {
+			nativeOwners.freed++
+		}
+	}
 	let handlers: { onEvent: (event: unknown) => void } | undefined
 	let attempts = 0
 	let gate: Promise<void> | undefined
@@ -77,6 +89,7 @@ const makeHarness = (): Harness => {
 		...nodeRuntime,
 		bridge: {
 			...nodeRuntime.bridge,
+			NativeStoreOwner: FakeNativeStoreOwner,
 			initWasmEngine() {},
 			async createWhatsAppClient(...args: unknown[]) {
 				attempts++
@@ -158,6 +171,7 @@ const makeHarness = (): Harness => {
 		factory,
 		clients,
 		stores,
+		nativeOwners,
 		creationAttempts: () => attempts,
 		setFailDeviceProps: fail => {
 			failDeviceProps = fail
@@ -431,19 +445,52 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			await sock.disconnect()
 			await connectAndOpen(sock, h, 1)
 			assert.equal(h.stores[1], store)
+			assert.equal(h.nativeOwners.created, 0)
 		} finally {
 			await sock.end(undefined)
 		}
 
-		// A default socket keeps the native backend it asked for.
+		// A default socket keeps the native backend it asked for, inside
+		// one socket-owned handle reused by every generation.
 		const h2 = makeHarness()
 		const auth2 = await createAuthenticationState(useMemoryStore({ native: true }))
 		const sock2 = h2.factory({ auth: auth2, logger, waWebSocketUrl: 'ws://127.0.0.1:1' } as never)
 		try {
 			await waitFor(() => h2.clients.length === 1, 'default native client to be created')
-			assert.equal(h2.stores[0], null)
+			assert.equal(h2.nativeOwners.created, 1)
+			assert.equal(h2.stores[0], h2.nativeOwners.instances[0])
 		} finally {
 			await sock2.end(undefined)
+		}
+		assert.equal(h2.nativeOwners.freed, 1)
+	})
+
+	it('a default native socket survives an explicit cycle on one owner and frees it only at terminal end', async () => {
+		const h = makeHarness()
+		const auth = await createAuthenticationState(useMemoryStore({ native: true }))
+		const sock = h.factory({ auth, logger, waWebSocketUrl: 'ws://127.0.0.1:1' } as never)
+		try {
+			await waitFor(() => h.clients[0]?.runStarted === true, 'first native client to start')
+			h.fireConnected()
+			await tick()
+			assert.equal(h.nativeOwners.created, 1)
+			assert.equal(h.stores[0], h.nativeOwners.instances[0])
+
+			await sock.disconnect()
+			assert.equal(h.nativeOwners.freed, 0)
+
+			const reconnecting = sock.connect()
+			await waitFor(() => h.clients[1]?.runStarted === true, 'second native client to start')
+			h.fireConnected()
+			await reconnecting
+			assert.equal(h.nativeOwners.created, 1)
+			assert.equal(h.stores[1], h.nativeOwners.instances[0])
+			assert.equal(h.nativeOwners.freed, 0)
+
+			await sock.destroy()
+			assert.equal(h.nativeOwners.freed, 1)
+		} finally {
+			await sock.end(undefined).catch(() => {})
 		}
 	})
 
