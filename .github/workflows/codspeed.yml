@@ -1,50 +1,49 @@
-name: CodSpeed
+name: CodSpeed same-host A/B (manual)
 
-# Continuous performance tracking of the vitest benchmarks in bench/.
-
+# One-off experiment, dispatch-only: this workflow has no push or
+# pull_request trigger, so dispatching it runs only the codspeed-ab
+# job below — never the normal CodSpeed matrix. It measures the
+# simulation instrument with --skip-upload, so nothing is published
+# to CodSpeed under any identifier. Both SHAs are literal constants
+# in env (no dispatch inputs, no arbitrary refs).
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-  # Lets CodSpeed trigger backtest runs to build initial history.
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write # OpenID Connect authentication with CodSpeed
-
-concurrency:
-  # Pushes group by SHA so a newer main push cannot displace a pending
-  # baseline run. Pull requests group by number and cancel in progress.
-  group: codspeed-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NODE_VERSION: '24'
+  AB_BASE_SHA: 61803c24c04ee6423d146098bc654c20a57e4e46
+  AB_HEAD_SHA: 459ae66ae81a87324e9dcd5d73b26c2d8816fd87
 
 jobs:
-  changes:
-    uses: ./.github/workflows/changes.yml
-    permissions:
-      contents: read
-
-  benchmarks:
-    needs: changes
-    # Always run on push to main. The changes filter skips version-only
-    # release commits, and CodSpeed then compares PRs against an older main
-    # SHA while labeling it as the current base.
-    if: github.event_name == 'push' || needs.changes.outputs.run == 'true'
-    name: Run benchmarks (${{ matrix.mode }})
+  codspeed-ab:
+    name: CodSpeed same-host A/B (manual)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [simulation, memory]
+    permissions:
+      contents: read
     steps:
+      - name: Fingerprint host and tools
+        run: |
+          uname -a
+          grep -m1 'model name' /proc/cpuinfo || true
+          node -v
+          npm -v
+          echo "base=$AB_BASE_SHA"
+          echo "head=$AB_HEAD_SHA"
+
+      - name: Install pinned CodSpeed CLI
+        run: |
+          curl -fsSL "https://codspeed.io/v5.8.0/install.sh" -o "$RUNNER_TEMP/codspeed-install.sh"
+          echo "30e6fdab9d113dbd636243848ab15a162ba731c56b4833174bc5c31f9d601c0c  $RUNNER_TEMP/codspeed-install.sh" | sha256sum -c -
+          bash "$RUNNER_TEMP/codspeed-install.sh" --quiet
+          codspeed --version
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.AB_HEAD_SHA }}
           persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -52,77 +51,71 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
-      # Skip prepare; the benchmarks import the TypeScript sources directly.
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck:bench
 
-      - name: Run benchmarks
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
-        with:
-          mode: ${{ matrix.mode }}
-          run: npm run bench
+      - name: Bench warmup (head, discarded)
+        run: codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts
 
-  e2e:
-    needs: changes
-    name: Bartender (${{ matrix.suite }}, ${{ matrix.mode }})
-    # Untrusted fork code never receives the private image credential, and
-    # Dependabot-triggered runs only see Dependabot secrets, not Actions secrets.
-    # Pushes to main always run so every main SHA has a CodSpeed baseline.
-    if: >-
-      (github.event_name == 'push' && github.actor != 'dependabot[bot]') ||
-      (needs.changes.outputs.run == 'true' &&
-       github.actor != 'dependabot[bot]' &&
-       (github.event_name != 'pull_request' ||
-        github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [simulation, memory]
-        suite: [lifecycle, messaging, group]
-        exclude:
-          # The first DM, the only lifecycle row, is simulation only (see
-          # benchmarks/README.md). An empty memory run fails the CodSpeed action.
-          - suite: lifecycle
-            mode: memory
-    permissions:
-      contents: read
-      id-token: write
-    services:
-      mock-server:
-        image: ghcr.io/whiskeysockets-devtools/bartender@sha256:091d3aa86e0f0dfa5f8d9e02211e267352ff9690a33685b88240606a97606d0d
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.BARTENDER_GHCR_TOKEN }}
-        ports:
-          - 8080:8080
-        env:
-          CHATSTATE_TTL_SECS: '3'
-          ADV_SECRET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-        options: --log-driver none
-    env:
-      SOCKET_URL: wss://127.0.0.1:8080/ws/chat
-      ADV_SECRET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      LOG_LEVEL: silent
-    steps:
+      - name: Bench leg H1 (head)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h1.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h1.log"
+
+      - name: Bench leg H2 (head, A/A repeat)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h2.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h2.log"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.AB_BASE_SHA }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - name: Wait for mock HTTP service
-        run: node scripts/ci/wait-for-mock.mjs
 
-      - name: Measure real socket workloads
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+      - run: npm ci --ignore-scripts
+
+      - name: Bench leg B1 (base)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b1.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b1.log"
+
+      - name: Bench leg B2 (base, B/B repeat)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b2.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b2.log"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          mode: ${{ matrix.mode }}
-          # Keep the test-only TLS bypass in the benchmark process tree.
-          run: env NODE_TLS_REJECT_UNAUTHORIZED=0 npm run bench:e2e -- benchmarks/e2e/${{ matrix.suite }}.bench.ts
-          disable-memory-capture-stack: 'false'
-          disable-memory-track-physical: 'false'
+          ref: ${{ env.AB_HEAD_SHA }}
+          persist-credentials: false
+
+      - run: npm ci --ignore-scripts
+
+      - name: Bench leg H3 (head, interleaved)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h3.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h3.log"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AB_BASE_SHA }}
+          persist-credentials: false
+
+      - run: npm ci --ignore-scripts
+
+      - name: Bench leg B3 (base, interleaved)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b3.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b3.log"
+
+      - name: Summarize auth/create rows
+        run: |
+          for leg in h1 h2 b1 b2 h3 b3; do
+            echo "== $leg"
+            grep "auth/create fresh host state" "$RUNNER_TEMP/ab-$leg.log" || true
+          done
