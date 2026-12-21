@@ -528,6 +528,17 @@ const createWASocketFactoryInner = (
 	let destroyPromise: Promise<void> | undefined
 	/** The in-flight `logout()`, so a joined `disconnect()` waits for the same terminal completion. */
 	let logoutPromise: Promise<void> | undefined
+	/**
+	 * Capture and join the in-flight generation cleanup, if any. Returns
+	 * undefined synchronously when none is pending so callers keep their
+	 * synchronous fallthrough; cleanup failures are swallowed here
+	 * because each terminal entry's own teardown outcome governs its
+	 * caller, exactly as the inline joins did.
+	 */
+	const joinGenerationCleanup = (): Promise<void> | undefined => {
+		const closing = closingPromise
+		return closing ? closing.catch(() => {}) : undefined
+	}
 	/** Bumped per generation; stale async completions compare against it before acting. */
 	let generationSeq = 0
 	/** Bumped on every `disconnect()` intent; a queued `connect()` compares its entry value after joining teardown. */
@@ -592,7 +603,8 @@ const createWASocketFactoryInner = (
 			// failed-init discard) before closing the owner: that cleanup
 			// is the single authority for this generation's handlers, and
 			// starting terminal teardown beside it would run them twice.
-			if (closingPromise) await closingPromise.catch(() => {})
+			const pendingCleanup = joinGenerationCleanup()
+			if (pendingCleanup) await pendingCleanup
 			try {
 				await owner.close(error).finally(() => initPromise)
 			} finally {
@@ -1278,7 +1290,8 @@ const createWASocketFactoryInner = (
 			// does: that cleanup is the single authority for this
 			// generation's handlers, and external callers settle only
 			// after it and the terminal teardown both complete.
-			if (closingPromise) await closingPromise.catch(() => {})
+			const pendingCleanup = joinGenerationCleanup()
+			if (pendingCleanup) await pendingCleanup
 			return owner
 				.close(error)
 				.finally(() => initPromise)
@@ -1518,7 +1531,8 @@ const createWASocketFactoryInner = (
 		// attempt even though its own connection later opens.
 		// A failed previous teardown (flush) was already delivered to its
 		// own callers; this new attempt proceeds regardless.
-		if (closingPromise) await closingPromise.catch(() => {})
+		const pendingCleanup = joinGenerationCleanup()
+		if (pendingCleanup) await pendingCleanup
 		// A disconnect issued after this attempt queued wins over it: the
 		// consumer awaited a shutdown, so starting a generation now would
 		// reopen the socket behind their back.
@@ -1749,7 +1763,8 @@ const createWASocketFactoryInner = (
 			// A generation teardown may still be finishing (connection
 			// handlers running): let it settle first — its own destroy
 			// escalation joins this same promise — then close terminally.
-			if (closingPromise) await closingPromise.catch(() => {})
+			const pendingCleanup = joinGenerationCleanup()
+			if (pendingCleanup) await pendingCleanup
 			try {
 				await owner.close(reason).finally(() => initPromise)
 			} finally {
