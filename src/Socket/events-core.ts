@@ -462,6 +462,11 @@ const emitConnectionUpdate = (ctx: SocketContext, update: Partial<ConnectionStat
 const DISPATCHERS: DispatcherMap = {
 	// ── Connection lifecycle ──
 	connected: (_, { ctx }) => {
+		// A handshake completing after disconnect() cancelled this
+		// generation must not surface as public `open` (or announce
+		// presence on the client being torn down): suppress it here,
+		// before dispatch, not only in the socket's internal listener.
+		if (ctx.isGenerationCancelled?.()) return
 		// Mirror upstream chats.js on open: announce presence from a listener
 		// that runs before the caller's, so a caller's presence wins. The
 		// bridge automatic policy may announce available too. Sending it here

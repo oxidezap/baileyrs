@@ -817,6 +817,7 @@ const createWASocketFactoryInner = (
 		randomBytes: runtime.randomBytes,
 		ws,
 		reportUnexpectedError: unexpectedErrors.report,
+		isGenerationCancelled: () => generationCancelled,
 		getUser: () => user,
 		getMe: () => {
 			const me = auth.creds.me
@@ -1279,7 +1280,15 @@ const createWASocketFactoryInner = (
 		init().catch(err => {
 			// A failure caused by an explicit shutdown must keep its existing
 			// Connection Closed behavior and must not publish a second lifecycle.
-			if (owner.isClosing() || generationCancelled) return owner.discard()
+			if (owner.isClosing()) return owner.discard()
+			if (generationCancelled) {
+				// The disconnect that cancelled this generation is awaiting
+				// initPromise and then cycles the owner. Leaving an adopted
+				// client in place lets that cycle run the full generation
+				// teardown (handlers, flush, release); discarding here
+				// would return the owner to starting and skip it entirely.
+				return owner.peek() ? Promise.resolve() : owner.discard()
+			}
 			initError = new Boom(
 				'Bridge client failed to initialize: ' + (err instanceof Error ? err.message : String(err)),
 				{
