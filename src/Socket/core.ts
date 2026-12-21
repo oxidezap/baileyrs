@@ -1725,8 +1725,12 @@ const createWASocketFactoryInner = (
 					// Publish through the once-only terminal claim itself. A server
 					// close that landed during teardown already claimed it and
 					// will publish its own close; publishing ours beside it would
-					// report the close twice.
+					// report the close twice. Either way this destroy settles
+					// only after that single publication: the reporter's own
+					// teardown chain never awaits this promise, and its
+					// watchdog bounds the wait if teardown hangs.
 					terminalClose.reportNow(() => publishSafely(makeClosePublish(reason, 'local')))
+					await terminalClose.published()
 				}
 			}
 		})()
