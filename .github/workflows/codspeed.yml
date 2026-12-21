@@ -53,6 +53,12 @@ jobs:
 
       - run: npm ci --ignore-scripts
 
+      - name: Create per-leg profile folders
+        run: |
+          for leg in warmup h1 h2 b1 b2 h3 b3; do
+            mkdir -p "$RUNNER_TEMP/ab/$leg-profile"
+          done
+
       - name: Bench warmup (head, discarded)
         run: codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/warmup-profile" -- npm run bench -- benchmarks/local/storage.bench.ts
 
