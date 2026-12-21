@@ -1774,6 +1774,56 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('destroy() settles after its own claimed close publication', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const order: string[] = []
+		sock.ev.on('connection.update', update => {
+			if (update.connection === 'close') order.push('published')
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await sock.destroy().then(() => {
+				order.push('destroy-resolved')
+			})
+			assert.deepEqual(order, ['published', 'destroy-resolved'])
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a close listener calling destroy() without awaiting it does not cycle the publication', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		const order: string[] = []
+		let closes = 0
+		sock.ev.on('connection.update', update => {
+			if (update.connection !== 'close') return
+			closes++
+			order.push('listener-called')
+			// Fire-and-forget only: awaiting destroy() here would wait on
+			// the publication this listener is running inside.
+			void sock.destroy()
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			await Promise.race([
+				sock.destroy().then(() => {
+					order.push('destroy-resolved')
+				}),
+				new Promise((_, reject) =>
+					setTimeout(() => reject(new Error('destroy deadlocked on its own publication')), 4_000)
+				)
+			])
+			assert.deepEqual(order, ['listener-called', 'destroy-resolved'])
+			assert.equal(closes, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
