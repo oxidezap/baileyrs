@@ -33,6 +33,7 @@ interface FakeClient {
 	runStarted: boolean
 	disconnected: boolean
 	freed: boolean
+	logoutStarted: boolean
 	sendCount: number
 	autoReconnectCalls: boolean[]
 	sendNode: (frame: unknown) => Promise<string>
@@ -47,6 +48,8 @@ interface Harness {
 	creationAttempts: () => number
 	holdCreation: () => void
 	releaseCreation: () => void
+	holdLogout: () => void
+	releaseLogout: () => void
 	setFailDeviceProps: (fail: boolean) => void
 	fireConnected: () => void
 	fireLoggedOut: () => void
@@ -60,6 +63,8 @@ const makeHarness = (): Harness => {
 	let attempts = 0
 	let gate: Promise<void> | undefined
 	let releaseGate: (() => void) | undefined
+	let logoutGate: Promise<void> | undefined
+	let releaseLogoutGate: (() => void) | undefined
 	let failDeviceProps = false
 
 	const factory = createWASocketFactory({
@@ -77,6 +82,7 @@ const makeHarness = (): Harness => {
 					runStarted: false,
 					disconnected: false,
 					freed: false,
+					logoutStarted: false,
 					sendCount: 0,
 					autoReconnectCalls: [] as boolean[]
 				}
@@ -94,6 +100,8 @@ const makeHarness = (): Harness => {
 						if (failDeviceProps) throw new Error('device props failed')
 					},
 					logout: async () => {
+						state.logoutStarted = true
+						if (logoutGate) await logoutGate
 						handlers?.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } })
 					},
 					getJid: async () => undefined,
@@ -122,6 +130,7 @@ const makeHarness = (): Harness => {
 					runStarted: { get: () => state.runStarted },
 					disconnected: { get: () => state.disconnected },
 					freed: { get: () => state.freed },
+					logoutStarted: { get: () => state.logoutStarted },
 					sendCount: { get: () => state.sendCount },
 					autoReconnectCalls: { get: () => state.autoReconnectCalls }
 				})
@@ -148,6 +157,15 @@ const makeHarness = (): Harness => {
 		releaseCreation: () => {
 			gate = undefined
 			releaseGate?.()
+		},
+		holdLogout: () => {
+			logoutGate = new Promise<void>(resolve => {
+				releaseLogoutGate = resolve
+			})
+		},
+		releaseLogout: () => {
+			logoutGate = undefined
+			releaseLogoutGate?.()
 		},
 		fireConnected: () => handlers!.onEvent({ type: 'connected', data: {} }),
 		fireLoggedOut: () => handlers!.onEvent({ type: 'logged_out', data: { reason: 'test', on_connect: false } }),
@@ -1818,6 +1836,43 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			assert.equal(closes[0]?.lastDisconnect?.initiatedBy, 'local')
 			assert.equal(sock.getStatus(), 'destroyed')
 		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external disconnect during a gated logout waits for terminal completion', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.holdLogout()
+			const loggingOut = sock.logout()
+			await waitFor(() => h.clients[0]?.logoutStarted === true, 'bridge logout to start')
+
+			// Logout owns the client until its bridge call, teardown and
+			// published close finish: disconnect must join it instead of
+			// reporting done while the client is still live.
+			let settled = false
+			const disconnecting = sock.disconnect().then(() => {
+				settled = true
+			})
+			await tick()
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+			assert.equal(h.clients[0]?.freed, false)
+
+			h.releaseLogout()
+			await loggingOut
+			await disconnecting
+			assert.equal(settled, true)
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after logout')
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+		} finally {
+			h.releaseLogout()
 			await sock.end(undefined).catch(() => {})
 		}
 	})
