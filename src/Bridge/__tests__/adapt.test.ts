@@ -994,7 +994,8 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 
 		it('does not turn a sparse sha array into zero bytes', () => {
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
-			const sparseSha = new Array(32)
+			const sparseSha: unknown[] = []
+			sparseSha.length = 32
 			sparseSha[0] = 1
 			const data = {
 				chat: jid('5511', 's.whatsapp.net'),
@@ -1008,7 +1009,7 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 						Custom: {
 							direct_path: '/custom.wallpaper',
 							file_enc_sha256: sparseSha,
-							file_sha256: new Array(32).fill(7),
+							file_sha256: Array.from({ length: 32 }, () => 7),
 							dim_level: 0.5
 						}
 					}
