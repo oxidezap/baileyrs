@@ -992,6 +992,43 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			})
 		})
 
+		it('does not turn a sparse sha array into zero bytes', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const sparseSha = new Array(32)
+			sparseSha[0] = 1
+			const data = {
+				chat: jid('5511', 's.whatsapp.net'),
+				sender: jid('5511', 's.whatsapp.net'),
+				message_id: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clear_theme: false,
+				theme: {
+					color_scheme_id: 'Emerald',
+					wallpaper: {
+						Custom: {
+							direct_path: '/custom.wallpaper',
+							file_enc_sha256: sparseSha,
+							file_sha256: new Array(32).fill(7),
+							dim_level: 0.5
+						}
+					}
+				},
+				is_from_me: true
+			}
+			// A sparse array's holes are not zero bytes: the wallpaper is
+			// unusable as a whole, the valid color half still surfaces.
+			expect(adaptBridgeEvent({ type: 'chat_theme_update', data } as never)).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: false,
+				theme: { colorSchemeId: 'Emerald' },
+				isFromMe: true
+			})
+		})
+
 		it('maps business agent, assignment and username events to canonical events', () => {
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
 
