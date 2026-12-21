@@ -1414,6 +1414,65 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('a disconnect joining in the closing state before the handler surfaces the flush failure', async () => {
+		const h = makeHarness()
+		let releaseFlush!: () => void
+		const flushGate = new Promise<void>(resolve => {
+			releaseFlush = resolve
+		})
+		let flushEntered = false
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushEntered = true
+				await flushGate
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			// Same tick as the transport drop: the generation is already in
+			// `closing`, but teardown has not reached the flush or the end
+			// handler yet, so this caller joins through the closing-state
+			// branch rather than the handler-window branch.
+			let settled = false
+			const joinedRaw = sock.disconnect()
+			void joinedRaw.then(
+				() => {
+					settled = true
+				},
+				() => {
+					settled = true
+				}
+			)
+			await waitFor(() => flushEntered, 'teardown flush to start')
+			assert.equal(handlerEntered, false)
+			assert.equal(settled, false)
+			releaseFlush()
+			await assert.rejects(joinedRaw, /flush failed/)
+			assert.equal(settled, true)
+			await waitFor(() => sock.getStatus() === 'closed', 'generation to close after flush failure')
+			assert.equal(handlerEntered, true)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseFlush()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
