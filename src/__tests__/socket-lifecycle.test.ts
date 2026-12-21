@@ -586,7 +586,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('destroy() during a gated end handler records intent without waiting, then completes once', async () => {
+	it('external destroy() during a gated connection handler settles only with real completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
 		let releaseHandler!: () => void
@@ -607,19 +607,21 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			h.fireLoggedOut()
 			await waitFor(() => handlerEntered, 'connection end handler to start')
 
-			// Documented exception: during handlers, destroy() records terminal
-			// intent and resolves without waiting for the gated handler. The
-			// owner still completes the full teardown exactly once after release.
+			// External callers join the real completion: the promise stays
+			// pending while the handler (and teardown) is gated, then
+			// resolves once the owner finishes. A handler that needs intent
+			// without waiting uses its controls instead (see below).
 			let settled = false
 			const destroying = sock.destroy().then(() => {
 				settled = true
 			})
 			await tick()
 			await tick()
-			assert.equal(settled, true)
+			assert.equal(settled, false)
 
 			releaseHandler()
 			await destroying
+			assert.equal(settled, true)
 			// Outside the handler window a later call joins/reports the real completion.
 			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler release')
 			await sock.destroy()
@@ -711,7 +713,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('destroy() during a gated handler with a failing flush rejects on confirmation after the window', async () => {
+	it('destroy() during a gated handler with a failing flush rejects on confirmation', async () => {
 		const h = makeHarness()
 		const failingStore = {
 			...useMemoryStore(),
@@ -747,12 +749,26 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			h.fireDisconnected()
 			await waitFor(() => handlerEntered, 'connection end handler to start')
 
-			// Documented exception: resolves on recorded intent, not completion.
-			await sock.destroy()
+			// External destroy joins the real completion, so the flush
+			// failure surfaces on this very promise once the gate opens.
+			let settled = false
+			const destroyingRaw = sock.destroy()
+			void destroyingRaw.then(
+				() => {
+					settled = true
+				},
+				() => {
+					settled = true
+				}
+			)
+			await tick()
+			await tick()
+			assert.equal(settled, false)
 			releaseHandler()
 
+			await assert.rejects(destroyingRaw, /flush failed/)
 			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler release')
-			// Confirmation outside the window surfaces the original flush failure.
+			// The cached promise keeps reporting the same failure afterwards.
 			await assert.rejects(sock.destroy(), /flush failed/)
 			await assert.rejects(sock.end(undefined), /flush failed/)
 			assert.equal(socketEnds, 1)
@@ -764,7 +780,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('destroy() after an await inside a handler records intent and escalates the cycle', async () => {
+	it('requestDestroy() after an await inside a handler records intent and escalates the cycle', async () => {
 		const h = makeHarness()
 		let policyCalls = 0
 		const sock = await makeSocket(h, {
@@ -780,11 +796,11 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		})
 		let requested = false
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async () => {
+		sock.registerConnectionEndHandler(async (_error, controls) => {
 			if (requested) return
 			requested = true
 			await workGate
-			await sock.destroy()
+			controls.requestDestroy()
 		})
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
@@ -805,15 +821,15 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
-	it('destroy() awaited from a connection end handler does not deadlock and still ends terminally', async () => {
+	it('requestDestroy() from a connection end handler ends terminally without joining itself', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
 		let reentered = false
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async () => {
+		sock.registerConnectionEndHandler(async (_error, controls) => {
 			if (reentered) return
 			reentered = true
-			await sock.destroy()
+			controls.requestDestroy()
 		})
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
@@ -824,8 +840,7 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 				sock.disconnect(),
 				new Promise((_, reject) => setTimeout(() => reject(new Error('destroy in handler deadlocked')), 4_000))
 			])
-			await tick()
-			assert.equal(sock.getStatus(), 'destroyed')
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after handler request')
 			assert.equal(socketEnds, 1)
 			assert.equal(h.clients[0]?.freed, true)
 			await assert.rejects(sock.connect(), /destroyed/)
@@ -1008,8 +1023,8 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		const updates: Partial<ConnectionState>[] = []
 		sock.ev.on('connection.update', update => updates.push(update))
 		let socketEnds = 0
-		sock.registerConnectionEndHandler(async () => {
-			await sock.destroy()
+		sock.registerConnectionEndHandler(async (_error, controls) => {
+			controls.requestDestroy()
 		})
 		sock.registerSocketEndHandler(() => {
 			socketEnds++
@@ -1059,7 +1074,16 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 				(error: Error) => error.message
 			)
 			await waitFor(() => handlerEntered, 'connection end handler to start during discard')
-			const destroying = sock.destroy()
+			// External destroy joins the real completion: it must stay pending
+			// while the discard handler is still gated, unlike an in-handler
+			// request which records intent and returns immediately.
+			let externalSettled = false
+			const destroying = sock.destroy().then(() => {
+				externalSettled = true
+			})
+			await tick()
+			await tick()
+			assert.equal(externalSettled, false)
 			releaseHandler()
 			await waitFor(
 				() => sock.getStatus() === 'destroyed',

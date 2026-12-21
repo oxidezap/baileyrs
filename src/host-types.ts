@@ -129,6 +129,11 @@ export type HostReconnectContext = {
 
 export type HostReconnectPolicy = (context: HostReconnectContext) => number | false
 
+export interface HostConnectionEndControls {
+	requestDestroy: () => void
+	requestDisconnect: () => void
+}
+
 export type HostSocketConfig = {
 	auth: HostAuthenticationState
 	logger?: ILogger
@@ -328,7 +333,9 @@ type HostWASocketBase = {
 	destroy: (error?: Error) => Promise<void>
 	getStatus: () => HostSocketStatus
 	readonly status: HostSocketStatus
-	registerConnectionEndHandler: (handler: (error: Error | undefined) => void | Promise<void>) => void
+	registerConnectionEndHandler: (
+		handler: (error: Error | undefined, controls: HostConnectionEndControls) => void | Promise<void>
+	) => void
 	sendMessage(jid: string, content: HostAnyMessageContent, options?: HostMessageGenerationOptions): Promise<WAMessage>
 	logout: (...args: unknown[]) => Promise<void>
 	query: (...args: unknown[]) => Promise<unknown>
