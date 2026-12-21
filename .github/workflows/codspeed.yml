@@ -113,12 +113,14 @@ jobs:
           codspeed run -m simulation --skip-upload --profile-folder "$RUNNER_TEMP/ab/b3-profile" -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b3.log"
           grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b3.log"
 
-      - name: Verify per-leg simulation artifacts for auth/create
+      - name: Extract auth/create Ir totals from simulation dumps
         run: |
           python3 - "$RUNNER_TEMP/ab" "$RUNNER_TEMP" <<'PY'
-          import glob, os, re, sys
+          import glob, os, sys
           root, tmp = sys.argv[1], sys.argv[2]
+          target_uri = 'benchmarks/local/storage.bench.ts::auth/create fresh host state::auth/create fresh host state'
           legs = ['h1', 'h2', 'b1', 'b2', 'h3', 'b3']
+          signatures = set()
           ok = True
           for leg in legs:
               measured = False
@@ -131,19 +133,42 @@ jobs:
               except OSError:
                   pass
               outs = sorted(glob.glob(os.path.join(root, leg + '-profile', '**', '*.out'), recursive=True))
-              good_outs = 0
-              total_bytes = 0
+              matched_parts = 0
+              ir_total = 0
+              leg_ok = True
               for path in outs:
+                  trigger = None
+                  events = None
                   try:
-                      total_bytes += os.path.getsize(path)
-                      with open(path, errors='replace') as fh:
-                          head = fh.read(65536)
+                      fh = open(path, errors='replace')
                   except OSError:
+                      leg_ok = False
                       continue
-                  if 'events:' in head and re.search(r'^\d+ \d+', head, re.M):
-                      good_outs += 1
-              valid = measured and good_outs > 0 and total_bytes > 0
-              print(f'leg {leg}: measured={measured} callgrind_files={len(outs)} cost_files={good_outs} bytes={total_bytes} valid={valid}')
+                  with fh:
+                      for line in fh:
+                          if line.startswith('part:'):
+                              trigger = None
+                              events = None
+                          elif line.startswith('desc: Trigger: Client Request: '):
+                              trigger = line.removeprefix('desc: Trigger: Client Request: ').rstrip('\n')
+                          elif line.startswith('events: '):
+                              events = line.removeprefix('events: ').split()
+                          elif line.startswith('totals: ') and trigger == target_uri:
+                              values = line.removeprefix('totals: ').split()
+                              if not events or 'Ir' not in events or len(values) != len(events):
+                                  leg_ok = False
+                                  continue
+                              try:
+                                  ir = int(values[events.index('Ir')])
+                              except ValueError:
+                                  leg_ok = False
+                                  continue
+                              signatures.add(' '.join(events))
+                              matched_parts += 1
+                              ir_total += ir
+              valid = measured and leg_ok and matched_parts > 0 and ir_total > 0
+              print(f'leg {leg}: measured={measured} callgrind_files={len(outs)} matched_parts={matched_parts} Ir={ir_total} valid={valid}')
               ok = ok and valid
-          sys.exit(0 if ok else 1)
+          print(f'events signatures={len(signatures)}: {sorted(signatures)}')
+          sys.exit(0 if ok and len(signatures) == 1 else 1)
           PY
