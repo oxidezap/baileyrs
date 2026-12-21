@@ -408,6 +408,13 @@ const createWASocketFactoryInner = (
 				runningEndHandlers = false
 			}
 
+			// Terminal teardown is the one release point for the
+			// socket-owned native backend; generation cycles keep it.
+			if (terminal) {
+				nativeStoreOwner?.free()
+				nativeStoreOwner = undefined
+			}
+
 			if (firstFlushError) throw firstFlushError
 		},
 
@@ -490,6 +497,8 @@ const createWASocketFactoryInner = (
 	// `end()` to drain the debounced `saveCreds` timer — `auth.store?.flush?.()`
 	// covers the explicit-store path but not this one.
 	let autoWrappedStore: { flush?: () => Promise<void> } | undefined
+	/** Socket-owned native backend handle, created once for a native-memory socket and freed at terminal teardown. */
+	let nativeStoreOwner: { free(): void } | undefined
 	// Managed-socket lifecycle. With `autoConnect: false` the socket owns its
 	// connection: it starts idle, `connect()` builds a fresh bridge client
 	// generation per connection (a bridge client cannot be re-run), and a
@@ -1062,7 +1071,15 @@ const createWASocketFactoryInner = (
 		// sockets therefore always pass the host-backed store, which the
 		// socket closure reuses for every generation.
 		const useNativeMemory = autoConnect && auth.store ? isNativeMemoryStore(auth.store) : false
-		let bridgeStore = useNativeMemory ? null : (auth.store ?? null)
+		// Default native sockets pass one socket-owned handle in the
+		// existing store slot so every generation shares the same
+		// in-WASM backend. Bridges without the export keep today's
+		// ephemeral null store; no state crosses this boundary.
+		let bridgeStore: unknown = useNativeMemory ? null : (auth.store ?? null)
+		if (useNativeMemory && runtime.bridge.NativeStoreOwner) {
+			nativeStoreOwner ??= new runtime.bridge.NativeStoreOwner()
+			bridgeStore = nativeStoreOwner
+		}
 		if (!bridgeStore && !useNativeMemory && auth.creds && auth.keys) {
 			if (!runtime.wrapLegacyStore) throw new Error('legacy auth requires the Node runtime')
 			const legacyState = { creds: auth.creds, keys: auth.keys }
@@ -1087,7 +1104,7 @@ const createWASocketFactoryInner = (
 			makeTransport({ ...fullConfig, setTimeout: runtime.setTimeout, clearTimeout: runtime.clearTimeout }),
 			makeHttpClient(fullConfig),
 			eventHandlers,
-			bridgeStore,
+			bridgeStore as Parameters<typeof runtime.bridge.createWhatsAppClient>[3],
 			resolveRecentMessageCacheConfig(fullConfig.cache, fullConfig.recentMessageCache) ?? null,
 			fullConfig.version,
 			fullConfig.wantedPreKeyCount ?? null,

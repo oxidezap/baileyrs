@@ -37,6 +37,18 @@ export type HostAuthenticationState = {
 	store: HostStoreCallbacks
 }
 
+/**
+ * Opaque socket-owned native backend handle. Bridges that export the
+ * class let one socket share a single in-WASM backend across client
+ * generations; bridges without it keep the ephemeral per-client
+ * backend. No state is accessible through this surface.
+ */
+export interface HostNativeStoreOwner {
+	free(): void
+}
+
+export type HostNativeStoreOwnerCtor = new () => HostNativeStoreOwner
+
 export type HostBridgeRuntime = Pick<
 	typeof HostBridge,
 	| 'createWhatsAppClient'
@@ -54,7 +66,7 @@ export type HostBridgeRuntime = Pick<
 	| 'sha256'
 	| 'aesGcm256Encrypt'
 	| 'aesGcm256Decrypt'
->
+> & { NativeStoreOwner?: HostNativeStoreOwnerCtor }
 export type HostMediaCryptoRuntime = Pick<
 	HostBridgeRuntime,
 	'hkdf' | 'sha256' | 'aesGcm256Encrypt' | 'aesGcm256Decrypt'
