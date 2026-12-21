@@ -1120,6 +1120,83 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('a synchronous handler returning destroy intent escalates the cycle', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
+		let socketEnds = 0
+		const handler: ConnectionEndHandler = () => ({ destroy: true })
+		sock.registerConnectionEndHandler(handler)
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed after sync intent')
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external disconnect during a gated handler surfaces the flush failure on join', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			// No terminal intent here: generation completion is the
+			// contract, and the flush failure behind it must surface on
+			// this joined call exactly like on the other join branch.
+			let settled = false
+			const disconnectingRaw = sock.disconnect()
+			void disconnectingRaw.then(
+				() => {
+					settled = true
+				},
+				() => {
+					settled = true
+				}
+			)
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+			releaseHandler()
+			await assert.rejects(disconnectingRaw, /flush failed/)
+			assert.equal(settled, true)
+			await waitFor(() => sock.getStatus() === 'closed', 'generation to close after flush failure')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
