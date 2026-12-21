@@ -248,17 +248,17 @@ export type ReconnectContext = {
 export type ReconnectPolicy = (context: ReconnectContext) => number | false
 
 /**
- * Intent-only controls handed to connection end handlers. They record
- * shutdown intent synchronously and return void, so a handler can request
- * terminal or disconnect intent without awaiting the teardown that is
- * waiting for it to return. Public `destroy()`/`disconnect()` promises are
- * for callers outside a handler and settle only with real completion.
+ * Intent a connection end handler returns to the dispatcher. Returning an
+ * intent is the only way a handler affects shutdown: there is no retained
+ * capability object to call later, and a stale handler invoked outside its
+ * generation changes nothing. Public `destroy()`/`disconnect()` promises
+ * are for callers outside a handler and settle only with real completion.
  */
-export interface ConnectionEndControls {
+export interface ConnectionEndIntent {
 	/** Record terminal intent: after handlers settle, the socket ends for good. */
-	requestDestroy: () => void
+	destroy?: boolean
 	/** Record disconnect intent: finish this generation, then stay closed until `connect()`. */
-	requestDisconnect: () => void
+	disconnect?: boolean
 }
 
-export type ConnectionEndHandler = (error: Error | undefined, controls: ConnectionEndControls) => void | Promise<void>
+export type ConnectionEndHandler = (error: Error | undefined) => void | Promise<void | ConnectionEndIntent>

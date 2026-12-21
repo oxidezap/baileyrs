@@ -34,8 +34,8 @@ import type {
 	WAMessage,
 	WAMessageKey,
 	WAPresence,
-	ConnectionEndControls,
 	ConnectionEndHandler,
+	ConnectionEndIntent,
 	DisconnectInitiator,
 	ReconnectPolicy,
 	SocketStatus
@@ -263,30 +263,30 @@ const createWASocketFactoryInner = (
 	}
 
 	/**
-	 * Intent-only controls for connection end handlers. They record terminal
-	 * or disconnect intent synchronously and return void, so a handler can
-	 * request shutdown without joining the teardown waiting for it — the
-	 * public destroy()/disconnect() promises are for callers outside a
-	 * handler and settle only with the real completion.
+	 * Apply one connection handler's returned intent. There is no retained
+	 * capability object: intent exists only as the return value of the
+	 * active invocation, so nothing a handler kept can act on a later
+	 * generation. Destroy intent is a superset of disconnect intent.
 	 */
-	const connectionEndControls: ConnectionEndControls = {
-		requestDestroy: () => {
+	const applyConnectionEndIntent = (intent: void | ConnectionEndIntent) => {
+		if (!intent) return
+		if (intent.disconnect) {
+			cancelReconnectTimer()
+			stopReconnecting = true
+			disconnectSeq++
+		}
+		if (intent.destroy) {
 			destroying = true
 			stopReconnecting = true
 			cancelReconnectTimer()
 			if (status !== 'destroyed') status = 'closing'
-		},
-		requestDisconnect: () => {
-			cancelReconnectTimer()
-			stopReconnecting = true
-			disconnectSeq++
 		}
 	}
 
 	const runConnectionEndHandlers = async (error: Error | undefined) => {
 		for (const handler of connectionEndHandlers) {
 			try {
-				await handler(error, connectionEndControls)
+				applyConnectionEndIntent(await handler(error))
 			} catch (handlerError) {
 				logger.error({ err: handlerError }, 'error in socket end handler')
 			}
@@ -1486,10 +1486,20 @@ const createWASocketFactoryInner = (
 		if (destroying) return destroy()
 		if (terminalLogout) return
 		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
-		// Intent is already recorded above. While handlers run this resolves
-		// without joining: the teardown is waiting for them, and the recorded
-		// stop-reconnecting intent is honored once they settle.
-		if (runningEndHandlers) return
+		// Legacy socket handlers keep the intent-only behaviour: they cannot
+		// join the teardown awaiting them. In the connection-handler window
+		// (no terminal intent yet) this call instead joins the generation
+		// completion, so it never reports done while handlers still run.
+		if (runningSocketEndHandlers) return
+		if (runningEndHandlers) {
+			if (closingPromise) await closingPromise.catch(() => {})
+			// Terminal intent may have landed while joining (a handler
+			// returning destroy intent as the generation settled): this
+			// disconnect then joins the terminal completion instead of
+			// reporting generation completion with resources still in use.
+			if (destroying) return destroy()
+			return
+		}
 
 		if (status === 'idle' || status === 'closed' || status === 'destroyed') {
 			settleConnect(reason)
@@ -1602,8 +1612,7 @@ const createWASocketFactoryInner = (
 		// Every other caller — including one arriving while connection
 		// handlers run — joins the real completion below, so this promise
 		// settles only after flush, handlers and client release finish.
-		// Connection handlers that need intent without waiting use the
-		// controls they are handed instead of awaiting destroy().
+		// Connection handlers return intent instead of awaiting destroy().
 		if (runningSocketEndHandlers) return Promise.resolve()
 		if (destroyPromise) return destroyPromise
 		destroyPromise = (async () => {
