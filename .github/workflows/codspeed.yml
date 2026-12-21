@@ -116,28 +116,32 @@ jobs:
       - name: Export raw auth/create metrics
         run: |
           python3 - "$RUNNER_TEMP/ab" <<'PY'
-          import glob, json, sys
+          import glob, json, os, sys
           root = sys.argv[1]
-          hits = []
-          for path in sorted(glob.glob(root + '/**/*.json', recursive=True)):
-              try:
-                  data = json.load(open(path))
-              except Exception:
-                  continue
-              stack = [data]
-              while stack:
-                  cur = stack.pop()
-                  if isinstance(cur, dict):
-                      name = str(cur.get('name', ''))
-                      if 'auth/create fresh host state' in name:
-                          nums = {k: v for k, v in cur.items() if isinstance(v, (int, float))}
-                          hits.append((path, name, nums))
-                      stack.extend(cur.values())
-                  elif isinstance(cur, list):
-                      stack.extend(cur)
-          for path, name, nums in hits:
-              print(path, name, {k: v for k, v in nums.items() if v})
-          nonzero = any(any(v > 0 for v in nums.values()) for _, _, nums in hits)
-          print(f'auth/create entries={len(hits)} nonzero={nonzero}')
-          sys.exit(0 if nonzero else 1)
+          legs = ['h1', 'h2', 'b1', 'b2', 'h3', 'b3']
+          ok = True
+          for leg in legs:
+              hits = []
+              for path in sorted(glob.glob(os.path.join(root, leg + '-profile', '**', '*.json'), recursive=True)):
+                  try:
+                      data = json.load(open(path))
+                  except Exception:
+                      continue
+                  stack = [data]
+                  while stack:
+                      cur = stack.pop()
+                      if isinstance(cur, dict):
+                          name = str(cur.get('name', ''))
+                          if 'auth/create fresh host state' in name and isinstance(cur.get('stats'), dict):
+                              hits.append((path, cur['stats']))
+                          stack.extend(cur.values())
+                      elif isinstance(cur, list):
+                          stack.extend(cur)
+              good = [h for h in hits if h[1].get('mean_ns', 0) > 0 and h[1].get('rounds', 0) > 0]
+              for path, stats in hits:
+                  print(leg, path, 'mean_ns=', stats.get('mean_ns'), 'median_ns=', stats.get('median_ns'), 'rounds=', stats.get('rounds'))
+              print(f'leg {leg}: auth/create entries={len(hits)} valid={len(good)}')
+              if not good:
+                  ok = False
+          sys.exit(0 if ok else 1)
           PY
