@@ -90,6 +90,8 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	void socket.groupAcceptInvite('invite')
 	void socket.communityFetchLinkedGroups('120@g.us')
 	void socket.newsletterFollow('123@newsletter')
+	void socket.setChatTheme('15550000001@s.whatsapp.net', { colorSchemeId: 'Emerald' })
+	void socket.clearChatTheme('15550000001@s.whatsapp.net')
 	void socket.user?.name
 	void socket.authState.creds.registered
 	void socket.isConnected
