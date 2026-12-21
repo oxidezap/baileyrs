@@ -257,7 +257,18 @@ export const makeBridgeClientOwner = (opts: BridgeClientOwnerOptions): BridgeCli
 			// Back to `starting`, not `closed`: a later `close()` must still run
 			// teardown for everything the socket owns beyond the client.
 			state = { phase: 'starting' }
-			await trackRelease(client)
+			// The tracked shadow never rejects, so `settled()` keeps its
+			// best-effort drain; this discard itself surfaces a release
+			// failure (the final flush) to callers that joined the
+			// generation, after the client has been freed either way.
+			const releasePromise = release(client)
+			const running = releasePromise
+				.catch(err => {
+					logger.error({ err }, 'failed to release the bridge client')
+				})
+				.finally(() => pendingReleases.delete(running))
+			pendingReleases.add(running)
+			await releasePromise
 		},
 
 		settled: drainReleases

@@ -45,6 +45,7 @@ export type HostAuthenticationState = {
  */
 export interface HostNativeStoreOwner {
 	free(): void
+	[Symbol.dispose](): void
 }
 
 export type HostNativeStoreOwnerCtor = new () => HostNativeStoreOwner
@@ -66,7 +67,20 @@ export type HostBridgeRuntime = Pick<
 	| 'sha256'
 	| 'aesGcm256Encrypt'
 	| 'aesGcm256Decrypt'
-> & { NativeStoreOwner?: HostNativeStoreOwnerCtor }
+> & {
+	NativeStoreOwner?: HostNativeStoreOwnerCtor
+	createWhatsAppClientWithNativeStore?: (
+		nativeStoreOwner: HostNativeStoreOwner,
+		transport: HostBridge.JsTransportCallbacks,
+		httpClient: HostBridge.JsHttpClientConfig,
+		onEvent?: Parameters<typeof HostBridge.createWhatsAppClient>[2],
+		cache?: HostBridge.CacheConfig | null,
+		version?: readonly [number, number, number] | null,
+		wantedPreKeyCount?: number | null,
+		dangerSkipCertChainVerify?: boolean | null,
+		policies?: HostBridge.ClientPolicies | null
+	) => Promise<HostBridge.WasmWhatsAppClient>
+}
 export type HostMediaCryptoRuntime = Pick<
 	HostBridgeRuntime,
 	'hkdf' | 'sha256' | 'aesGcm256Encrypt' | 'aesGcm256Decrypt'

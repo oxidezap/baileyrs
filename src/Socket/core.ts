@@ -1,5 +1,6 @@
 import type {
 	ClientPolicies,
+	JsStoreCallbacks,
 	WasmWhatsAppClient,
 	DevicePlatformType,
 	RunCompletionResult,
@@ -458,9 +459,9 @@ const createWASocketFactoryInner = (
 			// closing-session ratchet writes it enqueues arrived after that
 			// flush — with nothing left to persist them. Cheap enough to just
 			// drain again.
+			let lateFlushError: unknown
 			if (disconnected) {
-				const lateFlushError = await flushStores()
-				if (lateFlushError) logger.error({ err: lateFlushError }, 'failed to flush after the final disconnect')
+				lateFlushError = await flushStores()
 			}
 
 			// Unregister before freeing: `free()` is swallowed, so ordering it
@@ -472,6 +473,12 @@ const createWASocketFactoryInner = (
 			} catch {
 				/* ignore */
 			}
+			// The flush failure reaches discard() callers only after the
+			// client is freed above: best effort stays best effort for
+			// the release itself, but a generation completion joined
+			// through `closingPromise` must not resolve as if the last
+			// writes were persisted.
+			if (lateFlushError !== undefined) throw lateFlushError
 		}
 	})
 
@@ -731,7 +738,13 @@ const createWASocketFactoryInner = (
 		const seq = generationSeq
 		status = 'closing'
 		let endError: Error | undefined
-		const done = (async () => {
+		// Deferred by a microtask so `closingPromise` below is assigned
+		// before any connection end handler runs: an async body would
+		// otherwise execute eagerly to its first await — through the
+		// discard branch's handler invocation — and a handler calling
+		// `destroy()` synchronously would bypass the join and start a
+		// second teardown for the same generation.
+		const done = Promise.resolve().then(async () => {
 			try {
 				if (mode === 'cycle') await owner.cycle(error)
 				else {
@@ -826,7 +839,7 @@ const createWASocketFactoryInner = (
 				}
 			}, delay)
 			if (endError) throw endError
-		})()
+		})
 		closingPromise = done
 		// `.then(clear, clear)`, not `.finally`: the derived branch handles a
 		// rejection instead of leaving an unobserved rejected promise behind.
@@ -1076,7 +1089,7 @@ const createWASocketFactoryInner = (
 		// existing store slot so every generation shares the same
 		// in-WASM backend. Bridges without the export keep today's
 		// ephemeral null store; no state crosses this boundary.
-		let bridgeStore = useNativeMemory ? null : (auth.store ?? null)
+		let bridgeStore: JsStoreCallbacks | null = useNativeMemory ? null : (auth.store ?? null)
 		if (useNativeMemory && runtime.bridge.NativeStoreOwner && runtime.bridge.createWhatsAppClientWithNativeStore) {
 			nativeStoreOwner ??= new runtime.bridge.NativeStoreOwner()
 		}
@@ -1135,7 +1148,7 @@ const createWASocketFactoryInner = (
 						transport,
 						httpClient,
 						eventHandlers,
-						bridgeStore as Parameters<typeof runtime.bridge.createWhatsAppClient>[3],
+						bridgeStore,
 						cacheConfig,
 						fullConfig.version,
 						fullConfig.wantedPreKeyCount ?? null,
@@ -1410,7 +1423,7 @@ const createWASocketFactoryInner = (
 				)
 			}
 			// Join teardown without allowing its failure to reject initPromise.
-			return owner.discard()
+			return owner.discard().catch(() => {})
 		})
 
 	/**

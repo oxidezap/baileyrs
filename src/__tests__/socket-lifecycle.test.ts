@@ -1284,6 +1284,83 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('a disconnect joining a failed-init discard surfaces the flush failure', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false
+		} as never)
+		let handlerRuns = 0
+		let handlerEntered = false
+		let releaseHandler: (() => void) | undefined
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		sock.registerConnectionEndHandler(async () => {
+			handlerRuns++
+			handlerEntered = true
+			await handlerGate
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const outcome = sock.connect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => handlerEntered, 'discard handler to run')
+			const disconnecting = sock.disconnect()
+			releaseHandler?.()
+			await assert.rejects(disconnecting, /flush failed/)
+			assert.match(await outcome, /Bridge client failed to initialize/)
+			assert.equal(handlerRuns, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('destroy called synchronously from a discard handler joins the assigned generation promise', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		let handlerRuns = 0
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(() => {
+			handlerRuns++
+			void sock.destroy().catch(() => {})
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const outcome = sock.connect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(
+				() => sock.getStatus() === 'destroyed',
+				'socket to reach destroyed after synchronous destroy during discard'
+			)
+			assert.match(await outcome, /Socket destroyed|Bridge client failed/)
+			assert.equal(handlerRuns, 1)
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('a synchronous handler returning destroy intent escalates the cycle', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })

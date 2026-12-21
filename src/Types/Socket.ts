@@ -259,7 +259,12 @@ export type ReconnectPolicy = (context: ReconnectContext) => number | false
  * intent-only inside a handler; connection handlers return intent instead
  * of awaiting `destroy()`/`disconnect()` — and the same limitation applies
  * to awaiting `end()`/`logout()` from inside a connection handler, which
- * join the teardown that is waiting for that handler to return.
+ * join the teardown that is waiting for that handler to return. The same
+ * ordering applies to connection updates: a handler that awaits
+ * `waitForConnectionUpdate` for the close this teardown will publish
+ * deadlocks, because that close is only published after the handler
+ * returns, so handlers must not await connection updates without a
+ * timeout of their own.
  */
 export interface ConnectionEndIntent {
 	/** Record terminal intent: after handlers settle, the socket ends for good. */
