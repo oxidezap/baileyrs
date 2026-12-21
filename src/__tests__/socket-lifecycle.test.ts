@@ -1197,6 +1197,223 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('a second disconnect joined during a manual disconnect surfaces the same flush failure', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			const first = assert.rejects(sock.disconnect(), /flush failed/)
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			// The manual disconnect owns this generation end; a second caller
+			// joining it from inside the handler window must observe the same
+			// flush failure, not a swallowed success.
+			let secondSettled = false
+			const secondRaw = sock.disconnect()
+			void secondRaw.then(
+				() => {
+					secondSettled = true
+				},
+				() => {
+					secondSettled = true
+				}
+			)
+			await tick()
+			await tick()
+			assert.equal(secondSettled, false)
+			releaseHandler()
+			await first
+			await assert.rejects(secondRaw, /flush failed/)
+			assert.equal(secondSettled, true)
+			await waitFor(() => sock.getStatus() === 'closed', 'generation to close after flush failure')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('terminal intent does not mask the generation flush failure', async () => {
+		const h = makeHarness()
+		let flushCalls = 0
+		const transientStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				flushCalls++
+				if (flushCalls === 1) throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(transientStore)), store: transientStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+			return { destroy: true }
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			let settled = false
+			const disconnectingRaw = sock.disconnect()
+			void disconnectingRaw.then(
+				() => {
+					settled = true
+				},
+				() => {
+					settled = true
+				}
+			)
+			await tick()
+			await tick()
+			assert.equal(settled, false)
+			releaseHandler()
+			// The generation flush failed even though the terminal close
+			// afterwards flushed fine: the joined caller still sees the
+			// failure, and the terminal cleanup still completed.
+			await assert.rejects(disconnectingRaw, /flush failed/)
+			assert.equal(settled, true)
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed')
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.ok(flushCalls >= 2, 'terminal close flushed again after the generation failure')
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a close listener reconnect does not erase the joined flush failure', async () => {
+		const h = makeHarness()
+		const failingStore = {
+			...useMemoryStore(),
+			flush: async () => {
+				throw new Error('flush failed')
+			}
+		}
+		const auth = { ...(await createAuthenticationState(failingStore)), store: failingStore }
+		const sock = h.factory({
+			auth,
+			logger,
+			waWebSocketUrl: 'ws://127.0.0.1:1',
+			autoConnect: false,
+			reconnect: false
+		} as never)
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		let reconnectAttempted = false
+		sock.ev.on('connection.update', update => {
+			if (update.connection === 'close' && !reconnectAttempted) {
+				reconnectAttempted = true
+				void sock.connect().catch(() => {})
+			}
+		})
+		try {
+			await connectAndOpen(sock, h, 0)
+			h.fireDisconnected()
+			await waitFor(() => handlerEntered, 'connection end handler to start')
+
+			const disconnectingRaw = sock.disconnect()
+			void disconnectingRaw.then(
+				() => {},
+				() => {}
+			)
+			await tick()
+			await tick()
+			releaseHandler()
+			await assert.rejects(disconnectingRaw, /flush failed/)
+
+			// The listener's reconnect still starts its own generation and
+			// opens normally; the old generation's failure stays with the
+			// callers that joined that generation.
+			await waitFor(() => h.clients.length === 2, 'listener reconnect to mint a new client')
+			h.fireConnected()
+			await waitFor(() => sock.getStatus() === 'open', 'reconnected socket to open')
+		} finally {
+			releaseHandler()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('an open transition arriving after startup cancellation does not reopen the socket', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		try {
+			h.holdCreation()
+			const connecting = sock.connect()
+			const connectOutcome = connecting.then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => h.creationAttempts() === 1, 'client creation to be entered')
+
+			const disconnecting = sock.disconnect()
+			// The handshake completes while the cancelled startup is still
+			// being joined: the stale open must not flip the socket back to
+			// open or resolve the cancelled connect attempt.
+			h.fireConnected()
+			h.releaseCreation()
+			await disconnecting
+
+			assert.match(await connectOutcome, /Disconnected/)
+			assert.equal(sock.getStatus(), 'closed')
+
+			await connectAndOpen(sock, h, 1)
+			assert.equal(await sock.sendNode({ tag: 'iq', attrs: {} }), 'sent:client-2')
+		} finally {
+			h.releaseCreation()
+			await sock.end(undefined)
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
