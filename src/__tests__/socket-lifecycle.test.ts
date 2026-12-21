@@ -1002,6 +1002,81 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('destroy requested from a connection handler during failed-init discard settles terminally', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let socketEnds = 0
+		sock.registerConnectionEndHandler(async () => {
+			await sock.destroy()
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const outcome = sock.connect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(
+				() => sock.getStatus() === 'destroyed',
+				'socket to reach destroyed after handler-requested destroy during discard'
+			)
+			assert.match(await outcome, /Socket destroyed|Bridge client failed/)
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+		} finally {
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('external destroy during failed-init discard settles terminally', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, { autoConnect: false })
+		const updates: Partial<ConnectionState>[] = []
+		sock.ev.on('connection.update', update => updates.push(update))
+		let socketEnds = 0
+		let releaseHandler!: () => void
+		const handlerGate = new Promise<void>(resolve => {
+			releaseHandler = resolve
+		})
+		let handlerEntered = false
+		sock.registerConnectionEndHandler(async () => {
+			handlerEntered = true
+			await handlerGate
+		})
+		sock.registerSocketEndHandler(() => {
+			socketEnds++
+		})
+		try {
+			h.setFailDeviceProps(true)
+			const outcome = sock.connect().then(
+				() => '<resolved>',
+				(error: Error) => error.message
+			)
+			await waitFor(() => handlerEntered, 'connection end handler to start during discard')
+			const destroying = sock.destroy()
+			releaseHandler()
+			await waitFor(
+				() => sock.getStatus() === 'destroyed',
+				'socket to reach destroyed after external destroy during discard'
+			)
+			await destroying
+			assert.match(await outcome, /Socket destroyed|Bridge client failed/)
+			assert.equal(socketEnds, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(updates.filter(update => update.connection === 'close').length, 1)
+		} finally {
+			releaseHandler()
+			h.setFailDeviceProps(false)
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('app-initiated logout publishes a locally initiated close', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false })
