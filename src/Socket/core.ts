@@ -1433,13 +1433,18 @@ const createWASocketFactoryInner = (
 		if (!runningEndHandlers) await terminalClose.published()
 	}
 
-	// One logout completion per socket, cached like destroy()'s: later
-	// callers — including a disconnect() that arrives while the bridge
-	// logout call is still in flight — join this same run instead of
-	// settling while the client is still live.
+	// The first run is the completion disconnect() joins while a logout
+	// is in flight. Every logout() call still executes a fresh run, as
+	// legacy: a handler awaiting logout() must settle through the
+	// guarded end() inside its own run instead of joining the teardown
+	// awaiting that handler. Tradeoff, unchanged from legacy: a second
+	// external logout() during a gated handler likewise settles through
+	// its fresh run without joining, so disconnect() — not logout() —
+	// is the barrier that waits for the first logout's completion.
 	const logout = (msg?: string): Promise<void> => {
-		logoutPromise ??= runLogout(msg)
-		return logoutPromise
+		const run = runLogout(msg)
+		logoutPromise ??= run
+		return run
 	}
 
 	const registerSocketEndHandler = (handler: (error: Error | undefined) => void | Promise<void>) => {
