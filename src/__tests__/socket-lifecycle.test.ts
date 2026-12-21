@@ -1726,6 +1726,54 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('destroy() settles after the close publication when a server close claimed it first', async () => {
+		const h = makeHarness()
+		const sock = await makeSocket(h, {})
+		const order: string[] = []
+		sock.ev.on('connection.update', update => {
+			if (update.connection === 'close') order.push('published')
+		})
+		let releaseSocket!: () => void
+		const socketGate = new Promise<void>(resolve => {
+			releaseSocket = resolve
+		})
+		let socketEntered = false
+		sock.registerSocketEndHandler(async () => {
+			socketEntered = true
+			await socketGate
+		})
+		try {
+			await waitFor(() => h.clients[0]?.runStarted === true, 'client to start')
+			h.fireConnected()
+			await tick()
+			await tick()
+
+			// The server close claims the single publication first; its
+			// teardown is gated in the socket handler, holding the publish.
+			h.fireLoggedOut()
+			await waitFor(() => socketEntered, 'socket end handler to start')
+
+			const destroying = sock.destroy().then(() => {
+				order.push('destroy-resolved')
+			})
+			await tick()
+			await tick()
+			assert.deepEqual(order, [])
+
+			releaseSocket()
+			await Promise.race([
+				destroying,
+				new Promise((_, reject) => setTimeout(() => reject(new Error('destroy deadlocked on publication')), 4_000))
+			])
+			assert.deepEqual(order, ['published', 'destroy-resolved'])
+			await waitFor(() => sock.getStatus() === 'destroyed', 'socket to reach destroyed')
+			assert.equal(h.clients[0]?.freed, true)
+		} finally {
+			releaseSocket()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('external disconnect during a gated handler that requested destroy waits for terminal completion', async () => {
 		const h = makeHarness()
 		const sock = await makeSocket(h, { autoConnect: false, reconnect: false })
