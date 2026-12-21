@@ -1728,7 +1728,10 @@ const createWASocketFactoryInner = (
 					// report the close twice. Either way this destroy settles
 					// only after that single publication: the reporter's own
 					// teardown chain never awaits this promise, and its
-					// watchdog bounds the wait if teardown hangs.
+					// watchdog bounds the wait if teardown hangs. A close
+					// listener must not await destroy() either: it runs
+					// inside this publication, so it may only call it
+					// without awaiting.
 					terminalClose.reportNow(() => publishSafely(makeClosePublish(reason, 'local')))
 					await terminalClose.published()
 				}
