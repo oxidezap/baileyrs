@@ -373,8 +373,8 @@ const createWASocketFactoryInner = (
 			//
 			// The flag marks execution inside a handler. Legacy socket
 			// handlers keep the upstream intent-only behaviour; connection
-			// handlers record intent through their controls; external
-			// lifecycle callers join the real completion (see destroy()).
+			// handlers return intent; external lifecycle callers join the
+			// real completion (see destroy()).
 			runningEndHandlers = true
 			try {
 				// Per-connection cleanups run on every generation end, cycle
@@ -523,12 +523,6 @@ const createWASocketFactoryInner = (
 	let closingPromise: Promise<void> | undefined
 	/** The in-flight `destroy()`, so concurrent and later callers join the real teardown. */
 	let destroyPromise: Promise<void> | undefined
-	/**
-	 * The last generation teardown failure (flush), kept so a caller who
-	 * joined that generation end from inside the handler window observes
-	 * the same rejection as a caller who joined it from outside.
-	 */
-	let generationEndError: Error | undefined
 	/** Bumped per generation; stale async completions compare against it before acting. */
 	let generationSeq = 0
 	/** Bumped on every `disconnect()` intent; a queued `connect()` compares its entry value after joining teardown. */
@@ -666,6 +660,10 @@ const createWASocketFactoryInner = (
 	// and resets the reconnect attempt counter, mirroring upstream.
 	ev.on('connection.update', update => {
 		if (update.connection === 'open') {
+			// A handshake completing after `disconnect()` cancelled this
+			// generation must not reopen it or settle its connect attempt:
+			// the cancellation already owns this generation's outcome.
+			if (generationCancelled) return
 			if (!destroying) status = 'open'
 			reconnectAttempt = 0
 			settleConnect()
@@ -680,7 +678,12 @@ const createWASocketFactoryInner = (
 	 * fresh generation follows. The first caller wins — `status` flips to
 	 * `closing` synchronously, so a racing terminal event from the same
 	 * generation (dispatcher and run completion both fire) is ignored.
-	 * Never rejects.
+	 * Settles with the teardown failure (flush) after publication and
+	 * reconnect scheduling, so callers that joined this generation through
+	 * `closingPromise` observe it bound to this generation's own promise —
+	 * never through shared state a later generation could clear. Detached
+	 * callers catch it (see the call sites); the internal clear branch
+	 * handles it, so it never surfaces unobserved.
 	 */
 	const handleManagedGenerationEnd = (error: Error, publish: () => void, mode: 'cycle' | 'discard'): Promise<void> => {
 		if (
@@ -696,6 +699,7 @@ const createWASocketFactoryInner = (
 		}
 		const seq = generationSeq
 		status = 'closing'
+		let endError: Error | undefined
 		const done = (async () => {
 			try {
 				if (mode === 'cycle') await owner.cycle(error)
@@ -715,12 +719,15 @@ const createWASocketFactoryInner = (
 					await owner.discard()
 				}
 			} catch (err) {
-				generationEndError = err instanceof Error ? err : new Error(String(err))
+				endError = err instanceof Error ? err : new Error(String(err))
 				logger.error({ err }, 'failed to tear down the socket generation')
 			}
 			initialized = false
 			generationInFlight = false
-			if (generationSeq !== seq || terminalLogout) return
+			if (generationSeq !== seq || terminalLogout) {
+				if (endError) throw endError
+				return
+			}
 			if (destroying) {
 				// Terminal intent landed while this cycle ran (a racing
 				// destroy()/end() from a handler or outside): escalate through
@@ -733,6 +740,7 @@ const createWASocketFactoryInner = (
 				// runs to completion in the background, and `destroying`
 				// keeps any new generation from starting meanwhile.
 				void destroy(error).catch(() => {})
+				if (endError) throw endError
 				return
 			}
 			status = 'closed'
@@ -740,7 +748,10 @@ const createWASocketFactoryInner = (
 			// A close listener may have called `connect()`: that generation
 			// owns the lifecycle from here, and consulting the policy again
 			// would schedule a second one behind it.
-			if (destroying || terminalLogout || generationSeq !== seq) return
+			if (destroying || terminalLogout || generationSeq !== seq) {
+				if (endError) throw endError
+				return
+			}
 
 			const statusCode = statusCodeOf(error)
 			let delay: number | false = false
@@ -760,6 +771,7 @@ const createWASocketFactoryInner = (
 			if (delay === false) {
 				reconnectAttempt = 0
 				settleConnect(error)
+				if (endError) throw endError
 				return
 			}
 			reconnectAttempt += 1
@@ -775,6 +787,7 @@ const createWASocketFactoryInner = (
 					startGeneration()
 				}
 			}, delay)
+			if (endError) throw endError
 		})()
 		closingPromise = done
 		// `.then(clear, clear)`, not `.finally`: the derived branch handles a
@@ -1290,11 +1303,14 @@ const createWASocketFactoryInner = (
 				// publish the close, and let the policy decide. Returning its
 				// promise keeps the cleanup inside this generation's initPromise.
 				if (!autoConnect && !terminalLogout && !destroying) {
+					// The generation promise carries a teardown failure to
+					// callers that joined it through `closingPromise`; this
+					// starter promise never rejects, as documented above.
 					return handleManagedGenerationEnd(
 						error,
 						makeClosePublish(error, initiatorForStatusCode(statusCodeOf(error))),
 						'discard'
-					)
+					).catch(() => {})
 				}
 				reportTerminalClose(error, () =>
 					ev.emit('connection.update', {
@@ -1319,7 +1335,6 @@ const createWASocketFactoryInner = (
 		initError = undefined
 		generationInFlight = true
 		generationCancelled = false
-		generationEndError = undefined
 		// A fresh generation never inherits a previous one's initiator intent.
 		pendingInitiator = undefined
 		status = 'connecting'
@@ -1486,8 +1501,8 @@ const createWASocketFactoryInner = (
 		cancelReconnectTimer()
 		stopReconnecting = true
 		disconnectSeq++
-		// Terminal intent already landed (e.g. a connection handler's
-		// requestDestroy()): this disconnect joins the terminal completion
+		// Terminal intent already landed (e.g. a connection handler
+		// returned destroy intent): this disconnect joins the terminal completion
 		// instead of reporting generation completion while terminal
 		// resources are still in use. Generation completion without
 		// terminal intent still settles at the cycle below.
@@ -1500,16 +1515,36 @@ const createWASocketFactoryInner = (
 		// completion, so it never reports done while handlers still run.
 		if (runningSocketEndHandlers) return
 		if (runningEndHandlers) {
-			if (closingPromise) await closingPromise.catch(() => {})
+			// Join this generation's own promise: its rejection is bounded
+			// to this generation, whichever teardown route (managed or
+			// manual) produced it and whether or not a later generation
+			// has already started by the time this caller observes it.
+			const closing = closingPromise
+			let closingError: unknown
+			let hasClosingError = false
+			if (closing) {
+				try {
+					await closing
+				} catch (err) {
+					closingError = err
+					hasClosingError = true
+				}
+			}
 			// Terminal intent may have landed while joining (a handler
 			// returning destroy intent as the generation settled): this
 			// disconnect then joins the terminal completion instead of
 			// reporting generation completion with resources still in use.
-			if (destroying) return destroy()
-			// The generation teardown failed (flush) while this caller was
-			// joined to it from inside the window: surface the same failure
-			// an outside-window joined caller sees, not a false success.
-			if (generationEndError) throw generationEndError
+			// The generation failure stays observable after that join.
+			if (destroying) {
+				try {
+					await destroy()
+				} catch (err) {
+					if (!hasClosingError) throw err
+				}
+				if (hasClosingError) throw closingError
+				return
+			}
+			if (hasClosingError) throw closingError
 			return
 		}
 
