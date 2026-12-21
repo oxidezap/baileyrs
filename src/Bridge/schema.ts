@@ -1154,14 +1154,17 @@ const adaptStarUpdate = (data: BridgeData<'star_update'>): CanonicalEvent | null
 
 const asSha256 = (value: unknown): Uint8Array | undefined => {
 	if (value instanceof Uint8Array) return value.length === 32 ? value : undefined
-	if (
-		Array.isArray(value) &&
-		value.length === 32 &&
-		value.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)
-	) {
-		return Uint8Array.from(value)
+	if (!Array.isArray(value) || value.length !== 32) return undefined
+	// Index every slot explicitly: Array.prototype.every skips holes in
+	// a sparse array, which would otherwise turn the missing bytes into
+	// invented zeros via Uint8Array.from.
+	const bytes = new Uint8Array(32)
+	for (let i = 0; i < 32; i++) {
+		const byte = value[i]
+		if (typeof byte !== 'number' || !Number.isInteger(byte) || byte < 0 || byte > 255) return undefined
+		bytes[i] = byte
 	}
-	return undefined
+	return bytes
 }
 
 /** ARGB is a u32; anything else makes the wallpaper unusable. */
