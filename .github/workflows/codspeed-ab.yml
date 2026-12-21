@@ -1,0 +1,121 @@
+name: CodSpeed same-host A/B (manual)
+
+# One-off experiment, dispatch-only: this workflow has no push or
+# pull_request trigger, so dispatching it runs only the codspeed-ab
+# job below — never the normal CodSpeed matrix. It measures the
+# simulation instrument with --skip-upload, so nothing is published
+# to CodSpeed under any identifier. Both SHAs are literal constants
+# in env (no dispatch inputs, no arbitrary refs).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+  AB_BASE_SHA: 61803c24c04ee6423d146098bc654c20a57e4e46
+  AB_HEAD_SHA: 459ae66ae81a87324e9dcd5d73b26c2d8816fd87
+
+jobs:
+  codspeed-ab:
+    name: CodSpeed same-host A/B (manual)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Fingerprint host and tools
+        run: |
+          uname -a
+          grep -m1 'model name' /proc/cpuinfo || true
+          node -v
+          npm -v
+          echo "base=$AB_BASE_SHA"
+          echo "head=$AB_HEAD_SHA"
+
+      - name: Install pinned CodSpeed CLI
+        run: |
+          curl -fsSL "https://codspeed.io/v5.8.0/install.sh" -o "$RUNNER_TEMP/codspeed-install.sh"
+          echo "30e6fdab9d113dbd636243848ab15a162ba731c56b4833174bc5c31f9d601c0c  $RUNNER_TEMP/codspeed-install.sh" | sha256sum -c -
+          bash "$RUNNER_TEMP/codspeed-install.sh" --quiet
+          codspeed --version
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AB_HEAD_SHA }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - run: npm ci --ignore-scripts
+
+      - name: Bench warmup (head, discarded)
+        run: codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts
+
+      - name: Bench leg H1 (head)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h1.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h1.log"
+
+      - name: Bench leg H2 (head, A/A repeat)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h2.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h2.log"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AB_BASE_SHA }}
+          persist-credentials: false
+
+      - run: npm ci --ignore-scripts
+
+      - name: Bench leg B1 (base)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b1.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b1.log"
+
+      - name: Bench leg B2 (base, B/B repeat)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b2.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b2.log"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AB_HEAD_SHA }}
+          persist-credentials: false
+
+      - run: npm ci --ignore-scripts
+
+      - name: Bench leg H3 (head, interleaved)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-h3.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-h3.log"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AB_BASE_SHA }}
+          persist-credentials: false
+
+      - run: npm ci --ignore-scripts
+
+      - name: Bench leg B3 (base, interleaved)
+        run: |
+          set -o pipefail
+          codspeed run -m simulation --skip-upload -- npm run bench -- benchmarks/local/storage.bench.ts 2>&1 | tee "$RUNNER_TEMP/ab-b3.log"
+          grep -q "auth/create fresh host state" "$RUNNER_TEMP/ab-b3.log"
+
+      - name: Summarize auth/create rows
+        run: |
+          for leg in h1 h2 b1 b2 h3 b3; do
+            echo "== $leg"
+            grep "auth/create fresh host state" "$RUNNER_TEMP/ab-$leg.log" || true
+          done
