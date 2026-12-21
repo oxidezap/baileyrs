@@ -223,12 +223,16 @@ const createWASocketFactoryInner = (
 	/** True once `init()` has finished wiring the client and started its read loop. */
 	let initialized = false
 	/**
-	 * True while either handler list runs. Only `end()` reads it: legacy
-	 * `end()` stays intent-only inside a handler, while `destroy()` and
-	 * `disconnect()` never branch on it and always join real completion
-	 * for their callers (handlers must not await those two from inside).
+	 * Handler-phase flags. The combined flag gates `connect()` and the
+	 * handler-window joins of `disconnect()`/`logout()`. The socket flag
+	 * exists for `end()` only: legacy socket handlers keep its
+	 * intent-only early return on main, while an external `end()` during
+	 * the new connection-handler phase must join real completion. They
+	 * mark teardown phase, never caller identity: `destroy()` and
+	 * `disconnect()` do not branch on any of them.
 	 */
 	let runningEndHandlers = false
+	let runningSocketEndHandlers = false
 
 	/**
 	 * Consumer teardown hooks, plus the socket's own. Declared here rather than
@@ -370,8 +374,8 @@ const createWASocketFactoryInner = (
 			// consumer's teardown hook, and a corrupt-on-shutdown auth store is
 			// exactly when they most need to run.
 			//
-			// The flag marks execution inside a handler, for `end()` only:
-			// legacy handlers keep its intent-only behaviour, connection
+			// The flags mark execution inside handlers. Legacy socket
+			// handlers keep `end()`'s intent-only behaviour, connection
 			// handlers return intent, and destroy()/disconnect() callers
 			// always join the real completion (see Types/Socket.ts).
 			runningEndHandlers = true
@@ -387,12 +391,17 @@ const createWASocketFactoryInner = (
 				// generation cycle must leave them (and their once-only
 				// resources) untouched for the next connection.
 				if (terminal) {
-					for (const handler of socketEndHandlers) {
-						try {
-							await handler(error)
-						} catch (handlerError) {
-							logger.error({ err: handlerError }, 'error in socket end handler')
+					runningSocketEndHandlers = true
+					try {
+						for (const handler of socketEndHandlers) {
+							try {
+								await handler(error)
+							} catch (handlerError) {
+								logger.error({ err: handlerError }, 'error in socket end handler')
+							}
 						}
+					} finally {
+						runningSocketEndHandlers = false
 					}
 				}
 			} finally {
@@ -1245,16 +1254,19 @@ const createWASocketFactoryInner = (
 	 */
 	const end = (error: Error | undefined): Promise<void> => {
 		// Intent lands first, unconditionally: a call arriving while end
-		// handlers run must not lose the terminal shutdown. Inside that window
-		// the call then resolves without joining — the teardown is waiting for
-		// the handler, and handing it that promise would deadlock. The owner
-		// completes the recorded intent once handlers settle; outside the
-		// window callers join the real teardown below.
+		// handlers run must not lose the terminal shutdown. Inside the
+		// legacy socket-handler phase the call then resolves without
+		// joining — the teardown is waiting for that handler, and handing
+		// it that promise would deadlock. In the new connection-handler
+		// phase there is no legacy early return: external callers join
+		// the real teardown below, and new handlers return intent
+		// instead of awaiting this method. The owner completes the
+		// recorded intent once handlers settle.
 		destroying = true
 		stopReconnecting = true
 		cancelReconnectTimer()
 		if (status !== 'destroyed') status = 'closing'
-		if (runningEndHandlers) return Promise.resolve()
+		if (runningSocketEndHandlers) return Promise.resolve()
 		return owner
 			.close(error)
 			.finally(() => initPromise)
