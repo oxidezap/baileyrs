@@ -498,6 +498,26 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 		}
 	})
 
+	it('a terminal end before adoption frees the socket-owned native handle once', async () => {
+		const h = makeHarness()
+		const auth = await createAuthenticationState(useMemoryStore({ native: true }))
+		h.holdCreation()
+		const sock = h.factory({ auth, logger, waWebSocketUrl: 'ws://127.0.0.1:1' } as never)
+		try {
+			await waitFor(() => h.creationAttempts() === 1, 'creation to be entered')
+			assert.equal(h.nativeOwners.created, 1)
+			const destroying = sock.destroy()
+			h.releaseCreation()
+			await destroying
+			assert.equal(h.nativeOwners.freed, 1)
+			assert.equal(h.clients[0]?.freed, true)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			h.releaseCreation()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
 	it('disconnect() rejects with the flush failure after publishing the close', async () => {
 		const h = makeHarness()
 		const failingStore = {
