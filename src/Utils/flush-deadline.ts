@@ -14,7 +14,8 @@ const origins = new WeakMap<Promise<unknown>, FlushFailures>()
 
 /** Keep the original backend operations visible through a drain wrapper. */
 export const trackFlushFailures = <T>(operation: Promise<T>, errors: FlushFailures): Promise<T> => {
-	origins.set(operation, errors)
+	const tracked: Promise<unknown> = operation
+	origins.set(tracked, errors)
 	return operation
 }
 
@@ -48,7 +49,8 @@ export const flushDeadlineError = (label: string, errors: FlushFailures): Error 
 	const timeout = new StoreFlushTimeoutError(label)
 	const previous = [...errors.values()]
 	// The deadline is its own failed barrier, distinct from backend callbacks.
-	errors.set(Promise.resolve(), timeout)
+	const deadline: Promise<unknown> = Promise.resolve()
+	errors.set(deadline, timeout)
 	return previous.length ? new AggregateError([...previous, timeout], timeout.message, { cause: timeout }) : timeout
 }
 

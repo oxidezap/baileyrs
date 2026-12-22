@@ -73,7 +73,9 @@ export const hydrateHostAuthCreds = async (
 	store: HostStoreCallbacks,
 	creds: HostAuthenticationState['creds']
 ): Promise<void> => {
-	const [payload, accountPayload] = await Promise.all([store.get('device', 'device'), store.get('device', 'account')])
+	const device = store.get('device', 'device')
+	const account = store.get('device', 'account')
+	const [payload, accountPayload] = await Promise.all([Promise.resolve(device), Promise.resolve(account)])
 	if (!payload) {
 		if (accountPayload) creds.account = proto.ADVSignedDeviceIdentity.decode(accountPayload)
 		return

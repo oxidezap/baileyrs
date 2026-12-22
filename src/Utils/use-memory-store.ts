@@ -44,11 +44,9 @@ export function useMemoryStore(options: { native?: boolean } = {}): NonNullable<
 			}
 			const rows: AtomicRowView = {
 				get: read,
-				has: rawKey => read(rawKey) !== undefined,
 				set(rawKey, value) {
 					staged.set(rawKey, value)
 					writes.push([rawKey, value])
-					return rows
 				},
 				delete(rawKey) {
 					const existed = read(rawKey) !== undefined

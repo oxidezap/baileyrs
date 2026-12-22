@@ -13,14 +13,39 @@ export type AtomicRows = Map<string, Uint8Array>
  */
 export interface AtomicRowView {
 	get(key: string): Uint8Array | undefined
-	has(key: string): boolean
-	set(key: string, value: Uint8Array): unknown
+	set(key: string, value: Uint8Array): void
 	delete(key: string): boolean
 	deletePrefix(store: string, prefix: string): void
 }
 export const rowKey = (store: string, key: string): string => JSON.stringify([store, key])
 // Canonical row keys encode a JSON tuple. The closing quote and bracket end the key.
 export const rowPrefix = (store: string, prefix: string): string => rowKey(store, prefix).slice(0, -2)
+
+export class AtomicMapView implements AtomicRowView {
+	private readonly rows: AtomicRows
+
+	constructor(rows: AtomicRows) {
+		this.rows = rows
+	}
+
+	get(key: string): Uint8Array | undefined {
+		return this.rows.get(key)
+	}
+
+	set(key: string, value: Uint8Array): void {
+		this.rows.set(key, value)
+	}
+
+	delete(key: string): boolean {
+		return this.rows.delete(key)
+	}
+
+	deletePrefix(store: string, prefix: string): void {
+		const encodedPrefix = rowPrefix(store, prefix)
+		for (const key of this.rows.keys()) if (key.startsWith(encodedPrefix)) this.rows.delete(key)
+	}
+}
+
 const encode = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value))
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value))
 
@@ -71,7 +96,7 @@ export const encodeTokenRow = (row: TokenRow): Uint8Array =>
 		`{"token":${JSON.stringify(row.token)},"token_timestamp":${row.token_timestamp},"sender_timestamp":${row.sender_timestamp ?? 'null'}}`
 	)
 
-const readIndex = (rows: AtomicRows | AtomicRowView, key: string): Set<string> => {
+const readIndex = (rows: AtomicRowView, key: string): Set<string> => {
 	const bytes = rows.get(rowKey('meta', key))
 	const value = bytes ? decode(bytes) : []
 	if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new TypeError(`invalid ${key} index`)
@@ -80,7 +105,7 @@ const readIndex = (rows: AtomicRows | AtomicRowView, key: string): Set<string> =
 
 /** The caller supplies a real transaction covering all reads and writes. */
 export const atomicCallbacks = (
-	transaction: (change: (rows: AtomicRows | AtomicRowView) => void) => Promise<void>
+	transaction: (change: (rows: AtomicRowView) => void) => Promise<void>
 ): AtomicStoreCallbacks => ({
 	commitPatch(name, state, removed, added, maintainIndex) {
 		const snapshot = Uint8Array.from(state)
@@ -106,12 +131,7 @@ export const atomicCallbacks = (
 			return [key, Uint8Array.from(bytes)] as const
 		})
 		await transaction(rows => {
-			if (rows instanceof Map) {
-				const encodedPrefix = rowPrefix('mutation_mac', prefix)
-				for (const key of rows.keys()) if (key.startsWith(encodedPrefix)) rows.delete(key)
-			} else {
-				rows.deletePrefix('mutation_mac', prefix)
-			}
+			rows.deletePrefix('mutation_mac', prefix)
 			for (const [key, bytes] of replacement) rows.set(rowKey('mutation_mac', key), bytes)
 			rows.set(rowKey('sync_version', name), version)
 			if (maintainIndex) {

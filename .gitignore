@@ -21,6 +21,7 @@ coverage
 .claude/
 auth
 benchmark-results/
+.scriptc/
 
 # Node profiler artifacts from local CodSpeed runs.
 jit-*.dump

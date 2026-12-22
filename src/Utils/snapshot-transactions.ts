@@ -52,9 +52,10 @@ export const createSnapshotTransactions = (
 	let tail: Promise<unknown> = Promise.resolve()
 	const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
 		const result = tail.then(() => withProcessFileLock(folder, `.${snapshotName}.lock`, work))
-		inFlight.add(result)
+		const tracked: Promise<unknown> = result
+		inFlight.add(tracked)
 		void result.then(
-			() => inFlight.delete(result),
+			() => inFlight.delete(tracked),
 			() => {} // Retain failure until a flush observes it.
 		)
 		tail = result.catch(() => {})
