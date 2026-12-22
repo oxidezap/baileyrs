@@ -57,6 +57,7 @@ interface Harness {
 	holdDeviceProps: () => void
 	releaseDeviceProps: () => void
 	setFailDeviceProps: (fail: boolean) => void
+	setFailCreation: (fail: boolean) => void
 	fireConnected: () => void
 	fireLoggedOut: () => void
 	fireDisconnected: () => void
@@ -84,6 +85,7 @@ const makeHarness = (): Harness => {
 	let devicePropsGate: Promise<void> | undefined
 	let releaseDevicePropsGate: (() => void) | undefined
 	let failDeviceProps = false
+	let failCreation = false
 
 	const factory = createWASocketFactory({
 		...nodeRuntime,
@@ -97,6 +99,7 @@ const makeHarness = (): Harness => {
 			initWasmEngine() {},
 			async createWhatsAppClient(...args: unknown[]) {
 				attempts++
+				if (failCreation) throw new Error('creation failed')
 				handlers = args[2] as { onEvent: (event: unknown) => void }
 				stores.push(args[3])
 				if (gate) await gate
@@ -179,6 +182,9 @@ const makeHarness = (): Harness => {
 		creationAttempts: () => attempts,
 		setFailDeviceProps: fail => {
 			failDeviceProps = fail
+		},
+		setFailCreation: fail => {
+			failCreation = fail
 		},
 		holdCreation: () => {
 			gate = new Promise<void>(resolve => {
@@ -514,6 +520,22 @@ describe('managed socket lifecycle', { timeout: 10_000 }, () => {
 			assert.equal(sock.getStatus(), 'destroyed')
 		} finally {
 			h.releaseCreation()
+			await sock.end(undefined).catch(() => {})
+		}
+	})
+
+	it('a factory rejection before adoption does not orphan the native handle after destroy', async () => {
+		const h = makeHarness()
+		const auth = await createAuthenticationState(useMemoryStore({ native: true }))
+		h.setFailCreation(true)
+		const sock = h.factory({ auth, logger, waWebSocketUrl: 'ws://127.0.0.1:1' } as never)
+		try {
+			await waitFor(() => h.nativeOwners.freed === 1, 'native handle to be freed after failed startup')
+			assert.equal(h.nativeOwners.created, 1)
+			assert.equal(h.clients.length, 0)
+			assert.equal(sock.getStatus(), 'destroyed')
+		} finally {
+			h.setFailCreation(false)
 			await sock.end(undefined).catch(() => {})
 		}
 	})
