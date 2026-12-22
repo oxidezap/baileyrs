@@ -807,26 +807,11 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
 			}
 		})
-
-		it('keeps chat theme and contact note events out of Baileys events', () => {
-			// A chat theme rides a protocol message with no Baileys event,
-			// and contact notes have no upstream event either. Both stay
-			// acknowledged as noop, with no payload field copied across.
+		it('keeps contact note events out of Baileys events', () => {
+			// Contact notes have no upstream event. Shared chat themes are
+			// the Baileyrs extension below and do surface, typed.
 			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
 			const events = [
-				{
-					type: 'chat_theme_update',
-					data: {
-						chat: jid('5511', 's.whatsapp.net'),
-						sender: jid('5511', 's.whatsapp.net'),
-						message_id: 'MSG-1',
-						timestamp: 1_734_000_000,
-						setting_timestamp_ms: 1_734_000_000_000,
-						clear_theme: false,
-						theme: { color_scheme_id: 'Emerald', wallpaper: null },
-						is_from_me: true
-					}
-				},
 				{
 					type: 'note_edit_update',
 					data: {
@@ -842,6 +827,207 @@ describe('adaptBridgeEvent — anti-corruption layer', () => {
 			for (const event of events) {
 				expect(adaptBridgeEvent(event)).toEqual({ type: 'noop', bridgeType: event.type })
 			}
+
+			expect(
+				adaptBridgeEvent({
+					type: 'chat_theme_update',
+					data: {
+						chat: jid('5511', 's.whatsapp.net'),
+						sender: jid('5511', 's.whatsapp.net'),
+						message_id: 'MSG-1',
+						timestamp: 1_734_000_000,
+						setting_timestamp_ms: 1_734_000_000_000,
+						clear_theme: false,
+						theme: { color_scheme_id: 'Emerald', wallpaper: null },
+						is_from_me: true
+					}
+				})
+			).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				settingTimestampMs: 1_734_000_000_000,
+				clearTheme: false,
+				theme: { colorSchemeId: 'Emerald' },
+				isFromMe: true
+			})
+		})
+
+		it('drops incomplete or ambiguous chat theme payloads instead of inventing updates', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const base = {
+				chat: jid('5511', 's.whatsapp.net'),
+				sender: jid('5511', 's.whatsapp.net'),
+				message_id: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clear_theme: false,
+				theme: { color_scheme_id: 'Emerald', wallpaper: null },
+				is_from_me: true
+			}
+			const adapt = (data: Record<string, unknown>) => adaptBridgeEvent({ type: 'chat_theme_update', data } as never)
+			const dropped = null
+
+			// message_id is required by the official payload contract: a
+			// missing or empty id drops the update instead of inventing ''.
+			const { message_id: _omitId, ...withoutId } = base
+			expect(adapt(withoutId)).toEqual(dropped)
+			expect(adapt({ ...base, message_id: '' })).toEqual(dropped)
+			// clear_theme is a required boolean; absent means incomplete.
+			const { clear_theme: _omitClear, ...withoutClear } = base
+			expect(adapt(withoutClear)).toEqual(dropped)
+
+			// On a clear the official contract carries no theme, even when
+			// the setting also carried halves.
+			expect(adapt({ ...base, clear_theme: true })).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: true,
+				isFromMe: true
+			})
+
+			const solid = {
+				background_light_argb: 0xffffffff,
+				background_dark_argb: 0xff000000,
+				doodle_enabled: true
+			}
+			const themeResult = (theme?: Record<string, unknown>) => ({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: false,
+				...(theme ? { theme } : {}),
+				isFromMe: true
+			})
+			// A valid single-variant wallpaper surfaces unchanged.
+			expect(adapt({ ...base, theme: { color_scheme_id: 'Emerald', wallpaper: { Solid: solid } } })).toEqual(
+				themeResult({
+					colorSchemeId: 'Emerald',
+					wallpaper: {
+						kind: 'solid',
+						backgroundLightArgb: 0xffffffff,
+						backgroundDarkArgb: 0xff000000,
+						doodleEnabled: true
+					}
+				})
+			)
+			// Two variants in one payload are ambiguous under the proto
+			// oneof: no wallpaper is taken from it, the color half stands.
+			expect(
+				adapt({
+					...base,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: { Solid: solid, Stock: { stock_image_id: '00002' } }
+					}
+				})
+			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
+			// Out-of-range ARGB and dim values make the wallpaper unusable
+			// instead of surfacing as a valid variant.
+			expect(
+				adapt({
+					...base,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: { Solid: { ...solid, background_light_argb: -1 } }
+					}
+				})
+			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
+			expect(
+				adapt({
+					...base,
+					theme: {
+						color_scheme_id: 'Emerald',
+						wallpaper: { Stock: { stock_image_id: '00002', dim_level: 2 } }
+					}
+				})
+			).toEqual(themeResult({ colorSchemeId: 'Emerald' }))
+		})
+
+		it('drops a non-clear chat theme update with no usable half', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const base = {
+				chat: jid('5511', 's.whatsapp.net'),
+				sender: jid('5511', 's.whatsapp.net'),
+				message_id: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clear_theme: false,
+				is_from_me: true
+			}
+			const adapt = (data: Record<string, unknown>) => adaptBridgeEvent({ type: 'chat_theme_update', data } as never)
+
+			// No theme at all, an empty theme, and a theme whose only half
+			// is unusable all carry nothing a consumer can apply: drop
+			// instead of emitting a pseudo-update. Explicit clears and
+			// partial themes with one valid half still surface.
+			expect(adapt({ ...base })).toEqual(null)
+			expect(adapt({ ...base, theme: {} })).toEqual(null)
+			expect(adapt({ ...base, theme: { wallpaper: { Stock: { stock_image_id: '00002', dim_level: 2 } } } })).toEqual(
+				null
+			)
+			expect(adapt({ ...base, theme: { color_scheme_id: 'Emerald' } })).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: false,
+				theme: { colorSchemeId: 'Emerald' },
+				isFromMe: true
+			})
+			expect(adapt({ ...base, clear_theme: true })).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: true,
+				isFromMe: true
+			})
+		})
+
+		it('does not turn a sparse sha array into zero bytes', () => {
+			const jid = (user: string, server: string) => ({ user, server, agent: 0, device: 0, integrator: 0 })
+			const sparseSha: unknown[] = []
+			sparseSha.length = 32
+			sparseSha[0] = 1
+			const data = {
+				chat: jid('5511', 's.whatsapp.net'),
+				sender: jid('5511', 's.whatsapp.net'),
+				message_id: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clear_theme: false,
+				theme: {
+					color_scheme_id: 'Emerald',
+					wallpaper: {
+						Custom: {
+							direct_path: '/custom.wallpaper',
+							file_enc_sha256: sparseSha,
+							file_sha256: Array.from({ length: 32 }, () => 7),
+							dim_level: 0.5
+						}
+					}
+				},
+				is_from_me: true
+			}
+			// A sparse array's holes are not zero bytes: the wallpaper is
+			// unusable as a whole, the valid color half still surfaces.
+			expect(adaptBridgeEvent({ type: 'chat_theme_update', data } as never)).toEqual({
+				type: 'chatThemeUpdate',
+				chatJid: '5511@s.whatsapp.net',
+				senderJid: '5511@s.whatsapp.net',
+				messageId: 'MSG-1',
+				timestamp: 1_734_000_000,
+				clearTheme: false,
+				theme: { colorSchemeId: 'Emerald' },
+				isFromMe: true
+			})
 		})
 
 		it('maps business agent, assignment and username events to canonical events', () => {

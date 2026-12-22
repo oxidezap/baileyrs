@@ -265,6 +265,16 @@ const SHAPED: Record<string, (random: Random) => Record<string, unknown>> = {
 		change: random.bool() ? 'Remove' : { Upsert: { sub_list_id: random.pick([-1, 0, 97]) } },
 		from_full_sync: random.bool()
 	}),
+	chat_theme_update: random => ({
+		chat: bridgeJid(random),
+		sender: bridgeJid(random),
+		message_id: generateString(random),
+		timestamp: generateNumber(random),
+		setting_timestamp_ms: random.bool(0.5) ? generateNumber(random) : undefined,
+		clear_theme: random.bool(),
+		theme: { color_scheme_id: 'Emerald', wallpaper: null },
+		is_from_me: random.bool()
+	}),
 	chat_presence: random => ({
 		source: sourceBlock(random),
 		// Anything but these two drops the event, so they are the overwhelming draw.

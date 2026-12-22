@@ -32,6 +32,7 @@ import { isJidGroup } from '../WABinary/jid-utils.ts'
 import type {
 	CanonicalCallAction,
 	CanonicalCallActionType,
+	CanonicalChatWallpaper,
 	CanonicalEvent,
 	CanonicalGroupAction,
 	CanonicalGroupParticipant,
@@ -631,9 +632,61 @@ const ADAPTERS = {
 			...(asJidString(data?.lid) ? { lid: asJidString(data?.lid) } : {})
 		}
 	},
-	// A shared chat theme rides a protocol message rc14's proto does not
-	// declare, and the bridge keeps no theme state to surface instead.
-	chat_theme_update: () => ({ type: 'noop', bridgeType: 'chat_theme_update' }),
+	// Shared chat themes have no upstream Baileys event. This typed
+	// surface is additive: the underlying protocol message still flows
+	// through the normal message path untouched.
+	chat_theme_update: data => {
+		if (!isObject(data)) return null
+		const chatJid = asJidString(data.chat)
+		const senderJid = asJidString(data.sender)
+		const timestamp = asUnixSeconds(data.timestamp)
+		// The official payload contract requires message_id and both
+		// booleans: an incomplete payload is dropped, never completed
+		// with an invented id or a defaulted flag.
+		const messageId = asString(data.message_id)
+		const clearTheme = asBool(data.clear_theme)
+		const isFromMe = asBool(data.is_from_me)
+		if (
+			!chatJid ||
+			!senderJid ||
+			timestamp === undefined ||
+			!messageId ||
+			clearTheme === undefined ||
+			isFromMe === undefined
+		) {
+			return null
+		}
+		const rawTheme = isObject(data.theme) ? data.theme : undefined
+		const colorSchemeId = asString(rawTheme?.color_scheme_id)?.trim() || undefined
+		const wallpaper = adaptChatWallpaper(rawTheme?.wallpaper)
+		// On a clear the official contract carries no theme, even when
+		// the setting also carried halves.
+		const theme = clearTheme
+			? undefined
+			: colorSchemeId || wallpaper
+				? {
+						...(colorSchemeId ? { colorSchemeId } : {}),
+						...(wallpaper ? { wallpaper } : {})
+					}
+				: undefined
+		// A non-clear update with no usable half carries nothing a
+		// consumer can apply, so it is dropped rather than emitted as a
+		// pseudo-update. Partial themes and explicit clears still surface.
+		if (!clearTheme && !theme) return null
+		const settingTimestampMs =
+			typeof data.setting_timestamp_ms === 'string' ? data.setting_timestamp_ms : asNumber(data.setting_timestamp_ms)
+		return {
+			type: 'chatThemeUpdate',
+			chatJid,
+			senderJid,
+			messageId,
+			timestamp,
+			...(settingTimestampMs !== undefined ? { settingTimestampMs } : {}),
+			clearTheme,
+			...(theme ? { theme } : {}),
+			isFromMe
+		}
+	},
 	// Business agent roster and chat assignment are public events since
 	// 7.2 (`agent.update` and `chat-assignment.update`). A null agent is a
 	// hard removal, which upstream reports with an unknown device id and
@@ -1096,6 +1149,120 @@ const adaptStarUpdate = (data: BridgeData<'star_update'>): CanonicalEvent | null
 		fromMe: asBoolOr(data.from_me, false),
 		participantJid: asJidString(data.participant_jid),
 		starred: asBoolOr(action?.starred, false)
+	}
+}
+
+const asSha256 = (value: unknown): Uint8Array | undefined => {
+	if (value instanceof Uint8Array) return value.length === 32 ? value : undefined
+	if (!Array.isArray(value) || value.length !== 32) return undefined
+	// Index every slot explicitly: Array.prototype.every skips holes in
+	// a sparse array, which would otherwise turn the missing bytes into
+	// invented zeros via Uint8Array.from.
+	const bytes = new Uint8Array(32)
+	for (let i = 0; i < 32; i++) {
+		const byte = value[i]
+		if (typeof byte !== 'number' || !Number.isInteger(byte) || byte < 0 || byte > 255) return undefined
+		bytes[i] = byte
+	}
+	return bytes
+}
+
+/** ARGB is a u32; anything else makes the wallpaper unusable. */
+const asArgb = (value: unknown): number | undefined => {
+	const n = asNumber(value)
+	return n !== undefined && Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : undefined
+}
+
+/** Absent dim is undefined; a present out-of-range dim is null (unusable). */
+const asDimLevel = (value: unknown): number | undefined | null => {
+	if (value === undefined || value === null) return undefined
+	const n = asNumber(value)
+	return n !== undefined && n >= 0 && n <= 1 ? n : null
+}
+
+const adaptChatWallpaper = (raw: unknown): CanonicalChatWallpaper | undefined => {
+	if (!isObject(raw)) return undefined
+	// The wallpaper is a proto oneof: exactly one variant key is the
+	// supported canonical shape. More than one is ambiguous and no
+	// variant is taken from it.
+	const variants = Object.keys(raw)
+	if (variants.length !== 1) return undefined
+	const variant = variants[0]
+	const body = isObject(raw[variant!]) ? (raw[variant!] as Record<string, unknown>) : undefined
+	if (!body) return undefined
+	switch (variant) {
+		case 'Default': {
+			const doodle = asBool(body.doodle_enabled)
+			return doodle === undefined ? undefined : { kind: 'default', doodleEnabled: doodle }
+		}
+		case 'Solid': {
+			const backgroundLightArgb = asArgb(body.background_light_argb)
+			const backgroundDarkArgb = asArgb(body.background_dark_argb)
+			const doodleEnabled = asBool(body.doodle_enabled)
+			const doodleLightArgb =
+				body.doodle_light_argb === undefined || body.doodle_light_argb === null
+					? undefined
+					: asArgb(body.doodle_light_argb)
+			const doodleDarkArgb =
+				body.doodle_dark_argb === undefined || body.doodle_dark_argb === null
+					? undefined
+					: asArgb(body.doodle_dark_argb)
+			if (
+				backgroundLightArgb === undefined ||
+				backgroundDarkArgb === undefined ||
+				doodleEnabled === undefined ||
+				(body.doodle_light_argb != null && doodleLightArgb === undefined) ||
+				(body.doodle_dark_argb != null && doodleDarkArgb === undefined)
+			) {
+				return undefined
+			}
+			return {
+				kind: 'solid',
+				backgroundLightArgb,
+				backgroundDarkArgb,
+				doodleEnabled,
+				...(doodleLightArgb !== undefined ? { doodleLightArgb } : {}),
+				...(doodleDarkArgb !== undefined ? { doodleDarkArgb } : {})
+			}
+		}
+		case 'Stock': {
+			const stockImageId = asString(body.stock_image_id)?.trim()
+			const dimLevel = asDimLevel(body.dim_level)
+			if (!stockImageId || dimLevel === null) return undefined
+			return {
+				kind: 'stock',
+				stockImageId,
+				...(dimLevel !== undefined ? { dimLevel } : {})
+			}
+		}
+		case 'Animated': {
+			const animatedWallpaperId = asString(body.animated_wallpaper_id)?.trim()
+			const dimLevel = asDimLevel(body.dim_level)
+			if (!animatedWallpaperId || dimLevel === null) return undefined
+			return {
+				kind: 'animated',
+				animatedWallpaperId,
+				...(dimLevel !== undefined ? { dimLevel } : {})
+			}
+		}
+		case 'Custom': {
+			// Only the encrypted-media reference crosses: the media key
+			// is never copied into the canonical or public event.
+			const directPath = asString(body.direct_path)
+			const fileEncSha256 = asSha256(body.file_enc_sha256)
+			const fileSha256 = asSha256(body.file_sha256)
+			const dimLevel = asDimLevel(body.dim_level)
+			if (!directPath || !fileEncSha256 || !fileSha256 || dimLevel === null) return undefined
+			return {
+				kind: 'custom',
+				directPath,
+				fileEncSha256,
+				fileSha256,
+				...(dimLevel !== undefined ? { dimLevel } : {})
+			}
+		}
+		default:
+			return undefined
 	}
 }
 

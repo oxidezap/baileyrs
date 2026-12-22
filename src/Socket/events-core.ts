@@ -1052,6 +1052,18 @@ const DISPATCHERS: DispatcherMap = {
 		}
 		ctx.ev.emit('call', [callEvt])
 	},
+	chatThemeUpdate: (evt, { ctx }) => {
+		ctx.ev.emit('chat-theme.update', {
+			chatJid: evt.chatJid,
+			senderJid: evt.senderJid,
+			messageId: evt.messageId,
+			timestamp: new Date(evt.timestamp * 1000),
+			...(evt.settingTimestampMs !== undefined ? { settingTimestampMs: evt.settingTimestampMs } : {}),
+			clearTheme: evt.clearTheme,
+			...(evt.theme ? { theme: evt.theme } : {}),
+			isFromMe: evt.isFromMe
+		})
+	},
 
 	// ── Raw passthrough ──
 	dirtyState: (evt, { callbacks }) => callbacks?.onDirtyState?.(evt),

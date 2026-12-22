@@ -57,6 +57,7 @@ import { assertNodeErrorFree } from '../WABinary/generic-utils.ts'
 import type { proto } from '../WAProto/runtime.ts'
 import { makeBlockingMethods } from './blocking.ts'
 import { makeBusinessDirectoryMethods, makeBusinessMethods } from './business.ts'
+import { makeChatThemeMethods } from './chat-theme.ts'
 import { makeChatActionMethods } from './chat-actions.ts'
 import { makeContactMethods } from './contacts.ts'
 import { makeCommunityMethods } from './communities.ts'
@@ -1240,6 +1241,7 @@ const createWASocketFactoryInner = (
 		...makeBusinessDirectoryMethods(ctx, signalRepository),
 		...makeNewsletterMethods(ctx),
 		...makeBusinessMethods(ctx),
+		...makeChatThemeMethods(ctx),
 		...makeServerQueryMethods(ctx),
 		downloadMedia: async <T extends MediaDownloadType>(
 			message: WAMessage,
