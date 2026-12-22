@@ -17,7 +17,7 @@
 import { createCipheriv, createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
 import type { BinaryNode } from '../Types/index.ts'
-import { compareOutcomes, runOutcome, showOutcome } from './harness/compare.ts'
+import { compareOutcomes, runOutcomeAsync, showOutcome } from './harness/compare.ts'
 import type { Divergence } from './harness/divergence.ts'
 import { fuzz } from './harness/runner.ts'
 import type { Random } from './harness/random.ts'
@@ -1045,6 +1045,45 @@ const TARGETS: readonly PureTarget[] = [
 		// and none carries only faithful ones.
 		tag: args => (stanzaCarriesUnreadablePayload(args[0]) ? 'malformed payload' : 'well-formed payloads')
 	},
+	{
+		// Well-formed generated nodes only. The local side delegates to the
+		// bridge codec and refuses 501 while the pinned bridge lacks it —
+		// tracked as an open divergence, not excused here.
+		name: 'encodeBinaryNode',
+		generate: random => [generateBinaryNode(random)],
+		runs: 250
+	},
+	{
+		// Bytes come only from upstream's own legitimate encoder applied to a
+		// generated node, so both decoders receive a well-formed frame. The
+		// local side is async (bridge delegation); upstream's is async too.
+		name: 'decodeBinaryNode',
+		generate: random => {
+			const encode = upstream.encodeBinaryNode as (node: BinaryNode) => Uint8Array
+			try {
+				return [encode(generateBinaryNode(random))]
+			} catch {
+				return [encode({ tag: 'message', attrs: { id: '1' }, content: 'x' })]
+			}
+		},
+		runs: 250
+	},
+	{
+		// Benign synthetic identity fixture: serialization of byte fields the
+		// caller already holds, with and without the signature key. No keys
+		// are generated and nothing is signed.
+		name: 'encodeSignedDeviceIdentity',
+		generate: random => [
+			{
+				details: random.bytes(random.int(0, 8)),
+				accountSignatureKey: random.bytes(random.int(0, 4)),
+				accountSignature: random.bytes(random.int(0, 8)),
+				deviceSignature: random.bytes(random.int(0, 8))
+			},
+			random.bool()
+		],
+		runs: 250
+	},
 
 	// ---- src/Utils/crypto.ts (the deterministic half) ----------------------
 	// Sizes are generated off-spec on purpose: a 31-byte AES key has to fail the
@@ -1442,15 +1481,15 @@ describe('pure helper differential — baileyrs vs baileys', () => {
 				// nobody asked.
 				shrinkRoot: false,
 				generate: target.generate,
-				check: args => {
+				check: async args => {
 					// Each side gets its own copy: several of these helpers mutate their
 					// first argument, and that mutation is as much a contract as the
 					// return value — so both are compared.
 					const localArgs = clone(args) as unknown[]
 					const upstreamArgs = clone(args) as unknown[]
 
-					const localOutcome = runOutcome(() => localFunction(...localArgs))
-					const upstreamOutcome = runOutcome(() => upstreamFunction(...upstreamArgs))
+					const localOutcome = await runOutcomeAsync(() => localFunction(...localArgs))
+					const upstreamOutcome = await runOutcomeAsync(() => upstreamFunction(...upstreamArgs))
 
 					const findings: Divergence[] = []
 

@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { runOutcome, runOutcomeAsync, showOutcome } from '../compare.ts'
 import {
 	applyAllowlist,
 	classifyDecodeParityDifference,
@@ -270,6 +271,52 @@ describe('fuzz harness — known-divergence allowlist', () => {
 			staleEntries(outcome.used, registry).map(entry => entry.id),
 			['unused']
 		)
+	})
+
+	it('retains a Boom status in a throw outcome only when the error carries one', async () => {
+		const refusal = () => {
+			throw Object.assign(
+				new Error('binary node codec is not available yet: the installed bridge does not expose it'),
+				{
+					output: { statusCode: 501 }
+				}
+			)
+		}
+		assert.equal(
+			showOutcome(runOutcome(refusal)),
+			'<throw Error (status 501): binary node codec is not available yet: the installed bridge does not expose it>'
+		)
+		assert.equal(
+			showOutcome(
+				await runOutcomeAsync(async () => {
+					throw new Error('plain')
+				})
+			),
+			'<throw Error: plain>'
+		)
+	})
+
+	it('excuses only the exact 501 binary-codec refusal, not near misses', async () => {
+		const { KNOWN_DIVERGENCES } = await import('../divergence.ts')
+		const registry = KNOWN_DIVERGENCES.filter(entry => entry.id === 'binary-codec-bridge-unavailable')
+		assert.equal(registry.length, 1, 'the entry under test is still in the registry')
+		const exact =
+			'<throw Error (status 501): binary node codec is not available yet: the installed bridge does not expose it>'
+		const run = (target: string, local: unknown, upstream: unknown = 'value') =>
+			applyAllowlist([{ target, input: [], local, upstream }], new Date('2026-01-01'), registry)
+
+		assert.deepEqual(run('pure:encodeBinaryNode', exact).openHits, ['binary-codec-bridge-unavailable'])
+		assert.equal(run('pure:decodeBinaryNode', exact).unexcused.length, 0)
+		const nearMisses = [
+			'<throw Error (status 500): binary node codec is not available yet: the installed bridge does not expose it>',
+			'<throw Error (status 501): internal codec failure>',
+			'<throw Error: binary node codec is not available yet: the installed bridge does not expose it>'
+		]
+		for (const local of nearMisses) {
+			assert.equal(run('pure:encodeBinaryNode', local).unexcused.length, 1, local)
+		}
+		// Both sides throwing is a different difference, even with an exact refusal.
+		assert.equal(run('pure:encodeBinaryNode', exact, exact).unexcused.length, 1)
 	})
 
 	it('separates entries that are still open from the ones that are intended', () => {
