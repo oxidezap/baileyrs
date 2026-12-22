@@ -34,6 +34,7 @@ import type {
 	BaileysEventMap,
 	BinaryNode,
 	ConnectionState,
+	DisconnectInitiator,
 	WACallEvent,
 	WACallUpdateType,
 	WAMessage,
@@ -304,6 +305,14 @@ interface EventCallbacks {
 	 * event becomes terminal. Absent callback means the default, enabled.
 	 */
 	isAutoReconnectEnabled?: () => boolean
+	/**
+	 * Who initiated the close being published, when the socket factory knows
+	 * (`disconnect()` and `destroy()` are local). Consumed once per close.
+	 * Absent means the close carries no initiator, as before managed sockets.
+	 */
+	takeDisconnectInitiator?: () => DisconnectInitiator | undefined
+	/** Whether this is a managed socket whose closes always name an initiator. */
+	isManagedSocket?: () => boolean
 }
 
 interface DispatchCtx {
@@ -364,10 +373,21 @@ const emitClose = (
 	clearHistorySyncPausedTimeout(historySync, runtime)
 
 	const error = new Boom(reason, { statusCode, data })
+	const takenInitiator = callbacks?.takeDisconnectInitiator?.()
+	const initiatedBy =
+		takenInitiator ??
+		(callbacks?.isManagedSocket?.()
+			? statusCode === DisconnectReason.loggedOut ||
+				statusCode === DisconnectReason.forbidden ||
+				statusCode === DisconnectReason.connectionReplaced ||
+				statusCode === DisconnectReason.multideviceMismatch
+				? 'server'
+				: 'transport'
+			: undefined)
 	const publish = () =>
 		ctx.ev.emit('connection.update', {
 			connection: 'close',
-			lastDisconnect: { error, date: new Date() }
+			lastDisconnect: { error, date: new Date(), ...(initiatedBy ? { initiatedBy } : {}) }
 		} as Partial<ConnectionState>)
 
 	if (callbacks?.onTerminalClose) {
@@ -442,6 +462,12 @@ const emitConnectionUpdate = (ctx: SocketContext, update: Partial<ConnectionStat
 const DISPATCHERS: DispatcherMap = {
 	// ── Connection lifecycle ──
 	connected: (_, { ctx }) => {
+		// A handshake completing after disconnect() cancelled this
+		// generation, or after terminal shutdown (end/destroy) started,
+		// must not surface as public `open` (or announce presence on the
+		// client being torn down): suppress it here, before dispatch,
+		// not only in the socket's internal listener.
+		if (ctx.isGenerationCancelled?.() || ctx.isDestroying?.()) return
 		// Mirror upstream chats.js on open: announce presence from a listener
 		// that runs before the caller's, so a caller's presence wins. The
 		// bridge automatic policy may announce available too. Sending it here

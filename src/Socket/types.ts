@@ -22,6 +22,19 @@ export interface SocketContext extends ClientOperations {
 	 * as `onUnexpectedError`, so the two are one reporter rather than two.
 	 */
 	reportUnexpectedError: (err: unknown, msg: string) => void
+	/**
+	 * True while the current generation was cancelled by `disconnect()`
+	 * during startup. Dispatchers consult it before emitting `open` so a
+	 * stale handshake completion never reaches public listeners.
+	 */
+	isGenerationCancelled?: () => boolean
+	/**
+	 * True once terminal shutdown (`end()`/`destroy()`/terminal close)
+	 * has started. Dispatchers consult it together with the cancellation
+	 * check before emitting `open`, so a late handshake completion never
+	 * surfaces publicly during teardown.
+	 */
+	isDestroying?: () => boolean
 }
 
 /** Convert a bridge Jid struct to a string */

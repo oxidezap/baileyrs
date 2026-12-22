@@ -42,6 +42,18 @@ const rejectsMalformedHostConfig = (auth: HostAuthenticationState): void => {
 	void misspelledOption
 }
 
+const acceptsManagedLifecycleHostConfig = (auth: HostAuthenticationState): HostSocketConfig => ({
+	auth,
+	autoConnect: false,
+	reconnect: context => {
+		const initiatedBy: 'local' | 'server' | 'transport' = context.initiatedBy
+		void initiatedBy
+		void context.statusCode
+		void context.attempt
+		void context.isLoggedIn
+		return false
+	}
+})
 // The legacy main-entrypoint upload stays MediaType-only, so a callback
 // written against MediaType (the waUploadToServer pattern) still assigns
 // under strictFunctionTypes. Sticker packs use stickerPackUpload instead.
@@ -85,6 +97,12 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 	void socket.sendMessage('status@broadcast', { text: 'status' }, { broadcast: true })
 	void content
 	void options
+	void socket.connect()
+	void socket.disconnect()
+	void socket.destroy()
+	void socket.getStatus()
+	void socket.status
+	socket.registerConnectionEndHandler(() => {})
 	void socket.groupLeave('120@g.us')
 	void socket.groupInviteCode('120@g.us')
 	void socket.groupAcceptInvite('invite')
@@ -118,6 +136,7 @@ const acceptsCompleteHostSocketSurface = (socket: HostWASocket, priorMessage: WA
 describe('host socket declarations', () => {
 	it('include the complete callable operation surface', () => {
 		assert.equal(typeof acceptsCompleteHostSocketSurface, 'function')
+		assert.equal(typeof acceptsManagedLifecycleHostConfig, 'function')
 		assert.equal(typeof acceptsLegacyMainUpload, 'function')
 		assert.equal(typeof acceptsCustomRuntimeCrypto, 'function')
 		assert.equal(typeof rejectsMalformedHostConfig, 'function')

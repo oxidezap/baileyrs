@@ -14,6 +14,7 @@ import type { AuthenticationState, LIDMapping, SignalAuthState } from './Auth.ts
 import type { GroupMetadata } from './GroupMetadata.ts'
 import type { MediaConnInfo, WAMessageKey } from './Message.ts'
 import type { SignalRepositoryWithLIDStore } from './Signal.ts'
+import type { DisconnectInitiator } from './State.ts'
 
 export type WAVersion = [number, number, number]
 export type WABrowserDescription = [string, string, string]
@@ -159,6 +160,20 @@ export type SocketConfig = {
 	enableRecentMessageCache: boolean
 	/** Mark the client online after connecting. */
 	markOnlineOnConnect: boolean
+	/**
+	 * Connect as soon as the socket is created. Defaults to true. Set false
+	 * to create the socket idle and call `await sock.connect()` yourself;
+	 * such a socket stays usable across disconnects and reconnects by
+	 * itself according to `reconnect`.
+	 */
+	autoConnect?: boolean
+	/**
+	 * Reconnect policy for sockets created with `autoConnect: false`.
+	 * Ignored otherwise. True or omitted uses the default policy, false
+	 * never reconnects by itself, a function returns the delay in ms
+	 * before the next attempt or false to stop.
+	 */
+	reconnect?: boolean | ReconnectPolicy
 	/** Retry policy for compatibility key-store transactions. */
 	transactionOpts: { maxCommitRetries: number; delayBetweenTriesMs: number }
 	/** Request full history synchronization. */
@@ -215,3 +230,49 @@ export type SocketConfig = {
 		pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
 	) => SignalRepositoryWithLIDStore
 }
+
+export type ReconnectContext = {
+	/** the error that closed the connection */
+	error: Error | undefined
+	/** the Boom status code of `error`, if any (see `DisconnectReason`) */
+	statusCode: number | undefined
+	/** who ended the connection */
+	initiatedBy: DisconnectInitiator
+	/** 1 for the first reconnect after a connection opened or `connect()` was called */
+	attempt: number
+	/** whether the account is paired (`creds.me` is set) */
+	isLoggedIn: boolean
+}
+
+/** Returns the delay in ms before reconnecting, or `false` to stay disconnected. */
+export type ReconnectPolicy = (context: ReconnectContext) => number | false
+
+/**
+ * Intent a connection end handler returns to the dispatcher. Returning an
+ * intent is the only way a handler affects shutdown: there is no retained
+ * capability object to call later, and a stale handler invoked outside its
+ * generation changes nothing. Public `destroy()`/`disconnect()` promises
+ * are for callers outside a handler and settle only with real completion:
+ * neither method distinguishes its caller, so awaiting either from inside
+ * a handler waits on the teardown awaiting that handler. Legacy socket
+ * end handlers that need shutdown intent use `end()`, which stays
+ * intent-only inside a handler; connection handlers return intent instead
+ * of awaiting `destroy()`/`disconnect()` — and the same limitation applies
+ * to awaiting `end()`/`logout()` from inside a connection handler, which
+ * join the teardown that is waiting for that handler to return. The same
+ * ordering applies to connection updates: a handler that awaits
+ * `waitForConnectionUpdate` for the close this teardown will publish
+ * deadlocks, because that close is only published after the handler
+ * returns, so handlers must not await connection updates without a
+ * timeout of their own.
+ */
+export interface ConnectionEndIntent {
+	/** Record terminal intent: after handlers settle, the socket ends for good. */
+	destroy?: boolean
+	/** Record disconnect intent: finish this generation, then stay closed until `connect()`. */
+	disconnect?: boolean
+}
+
+export type ConnectionEndHandler = (
+	error: Error | undefined
+) => void | ConnectionEndIntent | Promise<void | ConnectionEndIntent>

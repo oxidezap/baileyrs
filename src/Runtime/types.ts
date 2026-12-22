@@ -41,6 +41,23 @@ export interface BridgeRuntime {
 		dangerSkipCertChainVerify?: boolean | null,
 		policies?: ClientPolicies | null
 	): Promise<WasmWhatsAppClient>
+	/**
+	 * Optional socket-owned native backend handle constructor, present
+	 * only on bridges exporting it. Absent keeps the ephemeral
+	 * per-client native backend exactly as before.
+	 */
+	NativeStoreOwner?: new () => { free(): void }
+	createWhatsAppClientWithNativeStore?(
+		nativeStoreOwner: { free(): void },
+		transport: JsTransportCallbacks,
+		httpClient: JsHttpClientConfig,
+		onEvent?: WhatsAppEventCallbacks | null,
+		cache?: CacheConfig | null,
+		version?: readonly [number, number, number] | null,
+		wantedPreKeyCount?: number | null,
+		dangerSkipCertChainVerify?: boolean | null,
+		policies?: ClientPolicies | null
+	): Promise<WasmWhatsAppClient>
 	initWasmEngine(logger?: unknown, crypto?: unknown): void
 	hkdf: typeof bridgeHkdf
 	sha256: typeof bridgeSha256

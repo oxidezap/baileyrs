@@ -196,6 +196,21 @@ export class WebSocketClient extends EventEmitter {
 		return this.emitter ? this.emitter.getMaxListeners() : super.getMaxListeners()
 	}
 
+	/**
+	 * Reset the facade for the next connection generation of a managed
+	 * socket. A generation's `close()` settles the phase at `closed`; without
+	 * this the next generation's `close()` would join that settled promise
+	 * instead of disconnecting its own client, and `readyState` would keep
+	 * reporting CLOSED under a live connection. Unlike `connect()`, this
+	 * never asks the bridge client to connect: the generation's own run loop
+	 * owns the real connection.
+	 */
+	reopen(): void {
+		if (this.closeState.phase === 'closed') {
+			this.closeState = { phase: 'open' }
+		}
+	}
+
 	connect(): void {
 		const client = this.getClient()
 		if (!client || client.isConnected()) return

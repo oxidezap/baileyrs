@@ -1,4 +1,6 @@
 import type {
+	ClientPolicies,
+	JsStoreCallbacks,
 	WasmWhatsAppClient,
 	DevicePlatformType,
 	RunCompletionResult,
@@ -33,12 +35,18 @@ import type {
 	WABusinessProfile,
 	WAMessage,
 	WAMessageKey,
-	WAPresence
+	WAPresence,
+	ConnectionEndHandler,
+	ConnectionEndIntent,
+	DisconnectInitiator,
+	ReconnectPolicy,
+	SocketStatus
 } from '../Types/index.ts'
 import type Long from 'long'
 import { DisconnectReason, WA_PRESENCES } from '../Types/index.ts'
 import { assertArgumentDomain } from '../Utils/argument-domain.ts'
 import { Boom } from '../Utils/boom.ts'
+import { defaultReconnectPolicy } from '../Utils/reconnect.ts'
 import { makeEventBuffer } from '../Utils/event-buffer.ts'
 import {
 	_registerActiveBridgeClient,
@@ -217,8 +225,17 @@ const createWASocketFactoryInner = (
 	let user: { id?: string; lid?: string } | undefined
 	/** True once `init()` has finished wiring the client and started its read loop. */
 	let initialized = false
-	/** True while the socket's end handlers run — see `end`. */
+	/**
+	 * Handler-phase flags. The combined flag gates `connect()` and the
+	 * handler-window joins of `disconnect()`/`logout()`. The socket flag
+	 * exists for `end()` only: legacy socket handlers keep its
+	 * intent-only early return on main, while an external `end()` during
+	 * the new connection-handler phase must join real completion. They
+	 * mark teardown phase, never caller identity: `destroy()` and
+	 * `disconnect()` do not branch on any of them.
+	 */
 	let runningEndHandlers = false
+	let runningSocketEndHandlers = false
 
 	/**
 	 * Consumer teardown hooks, plus the socket's own. Declared here rather than
@@ -226,6 +243,61 @@ const createWASocketFactoryInner = (
 	 * before anything fills it.
 	 */
 	const socketEndHandlers: Array<(error: Error | undefined) => void | Promise<void>> = []
+
+	/**
+	 * Consumer hooks that run on every connection generation end, before the
+	 * close is published. Declared beside the socket end handlers so the
+	 * owner teardown below can run both lists.
+	 */
+	const connectionEndHandlers: Array<ConnectionEndHandler> = []
+
+	/**
+	 * Internal per-connection cleanups (the history-sync pause timer, the
+	 * live call contexts). Unlike consumer socket end handlers these belong
+	 * to one generation, so they run on every cycle as well as terminally.
+	 */
+	const connectionCleanups: Array<() => void> = []
+
+	const runConnectionCleanups = () => {
+		for (const cleanup of connectionCleanups) {
+			try {
+				cleanup()
+			} catch (err) {
+				logger.error({ err }, 'error in socket connection cleanup')
+			}
+		}
+	}
+
+	/**
+	 * Apply one connection handler's returned intent. There is no retained
+	 * capability object: intent exists only as the return value of the
+	 * active invocation, so nothing a handler kept can act on a later
+	 * generation. Destroy intent is a superset of disconnect intent.
+	 */
+	const applyConnectionEndIntent = (intent: void | ConnectionEndIntent) => {
+		if (!intent) return
+		if (intent.disconnect) {
+			cancelReconnectTimer()
+			stopReconnecting = true
+			disconnectSeq++
+		}
+		if (intent.destroy) {
+			destroying = true
+			stopReconnecting = true
+			cancelReconnectTimer()
+			if (status !== 'destroyed') status = 'closing'
+		}
+	}
+
+	const runConnectionEndHandlers = async (error: Error | undefined) => {
+		for (const handler of connectionEndHandlers) {
+			try {
+				applyConnectionEndIntent(await handler(error))
+			} catch (handlerError) {
+				logger.error({ err: handlerError }, 'error in socket end handler')
+			}
+		}
+	}
 
 	/**
 	 * Drain both auth stores, returning the FIRST failure rather than throwing
@@ -264,7 +336,7 @@ const createWASocketFactoryInner = (
 		 * teardown that landed mid-init still has a transport to close and a
 		 * store to drain.
 		 */
-		teardown: async (client, error) => {
+		teardown: async (client, error, terminal) => {
 			try {
 				await ws.close()
 			} catch {
@@ -305,22 +377,45 @@ const createWASocketFactoryInner = (
 			// consumer's teardown hook, and a corrupt-on-shutdown auth store is
 			// exactly when they most need to run.
 			//
-			// The flag makes a re-entrant `end()` from inside one of them a
-			// no-op instead of a deadlock: shared cleanup used both directly and
-			// as an end hook would otherwise be handed the very promise that is
-			// waiting for it to return, and nothing would ever settle — no
-			// release, and no terminal close until the watchdog.
+			// The flags mark execution inside handlers. Legacy socket
+			// handlers keep `end()`'s intent-only behaviour, connection
+			// handlers return intent, and destroy()/disconnect() callers
+			// always join the real completion (see Types/Socket.ts).
 			runningEndHandlers = true
 			try {
-				for (const handler of socketEndHandlers) {
+				// Per-connection cleanups run on every generation end, cycle
+				// included: a timer armed by a partial sync must not fire
+				// into the closed gap or the next connection.
+				runConnectionCleanups()
+				// Connection handlers run on every generation that had a client:
+				// a managed cycle as well as the terminal close.
+				if (client) await runConnectionEndHandlers(error)
+				// Socket end handlers belong to the terminal close only. A
+				// generation cycle must leave them (and their once-only
+				// resources) untouched for the next connection.
+				if (terminal) {
+					runningSocketEndHandlers = true
 					try {
-						await handler(error)
-					} catch (handlerError) {
-						logger.error({ err: handlerError }, 'error in socket end handler')
+						for (const handler of socketEndHandlers) {
+							try {
+								await handler(error)
+							} catch (handlerError) {
+								logger.error({ err: handlerError }, 'error in socket end handler')
+							}
+						}
+					} finally {
+						runningSocketEndHandlers = false
 					}
 				}
 			} finally {
 				runningEndHandlers = false
+			}
+
+			// Terminal teardown is the one release point for the
+			// socket-owned native backend; generation cycles keep it.
+			if (terminal) {
+				nativeStoreOwner?.free()
+				nativeStoreOwner = undefined
 			}
 
 			if (firstFlushError) throw firstFlushError
@@ -365,9 +460,9 @@ const createWASocketFactoryInner = (
 			// closing-session ratchet writes it enqueues arrived after that
 			// flush — with nothing left to persist them. Cheap enough to just
 			// drain again.
+			let lateFlushError: unknown
 			if (disconnected) {
-				const lateFlushError = await flushStores()
-				if (lateFlushError) logger.error({ err: lateFlushError }, 'failed to flush after the final disconnect')
+				lateFlushError = await flushStores()
 			}
 
 			// Unregister before freeing: `free()` is swallowed, so ordering it
@@ -379,6 +474,12 @@ const createWASocketFactoryInner = (
 			} catch {
 				/* ignore */
 			}
+			// The flush failure reaches discard() callers only after the
+			// client is freed above: best effort stays best effort for
+			// the release itself, but a generation completion joined
+			// through `closingPromise` must not resolve as if the last
+			// writes were persisted.
+			if (lateFlushError !== undefined) throw lateFlushError
 		}
 	})
 
@@ -405,10 +506,78 @@ const createWASocketFactoryInner = (
 	// `end()` to drain the debounced `saveCreds` timer — `auth.store?.flush?.()`
 	// covers the explicit-store path but not this one.
 	let autoWrappedStore: { flush?: () => Promise<void> } | undefined
-	// Mirrors the engine's `enable_auto_reconnect`, which defaults to on. Only
-	// `sock.setAutoReconnect()` moves it, and the dispatcher reads it to tell a
-	// transient drop from a terminal one.
-	let autoReconnectEnabled = true
+	/** Socket-owned native backend handle, created once for a native-memory socket and freed at terminal teardown. */
+	let nativeStoreOwner: { free(): void } | undefined
+	// Managed-socket lifecycle. With `autoConnect: false` the socket owns its
+	// connection: it starts idle, `connect()` builds a fresh bridge client
+	// generation per connection (a bridge client cannot be re-run), and a
+	// generation end cycles the owner back to `starting` instead of ending
+	// the socket. The default (`autoConnect: true`) keeps the legacy
+	// one-shot behaviour where the first terminal close destroys the socket.
+	const autoConnect = fullConfig.autoConnect !== false
+	// Mirrors the engine's `enable_auto_reconnect`. Default sockets leave it
+	// on and the engine retries transient drops itself. Managed sockets
+	// start with it off: every drop must reach the managed close path so the
+	// reconnect policy governs it, including `reconnect: false`. Only
+	// `sock.setAutoReconnect()` moves it from there, and the dispatcher
+	// reads it to tell a transient drop from a generation end.
+	let autoReconnectEnabled = autoConnect
+	const reconnectPolicy: ReconnectPolicy | false = !autoConnect
+		? fullConfig.reconnect === false
+			? false
+			: typeof fullConfig.reconnect === 'function'
+				? fullConfig.reconnect
+				: defaultReconnectPolicy
+		: false
+	if (autoConnect && fullConfig.reconnect !== undefined) {
+		logger.warn('the reconnect option only applies to sockets created with autoConnect: false; ignoring it')
+	}
+	let status: SocketStatus = autoConnect ? 'connecting' : 'idle'
+	/** Set once `end()`, `destroy()`, or a terminal close starts: no further generation may start. */
+	let destroying = false
+	/** Set by `disconnect()`/`destroy()`: the policy is not consulted until `connect()` runs again. */
+	let stopReconnecting = false
+	let reconnectAttempt = 0
+	let reconnectTimer: unknown
+	let pendingConnect: { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } | undefined
+	/** The generation teardown currently in flight, if any. `connect()` joins it before starting. */
+	let closingPromise: Promise<void> | undefined
+	/** The in-flight `destroy()`, so concurrent and later callers join the real teardown. */
+	let destroyPromise: Promise<void> | undefined
+	/** The in-flight `logout()`, so a joined `disconnect()` waits for the same terminal completion. */
+	let logoutPromise: Promise<void> | undefined
+	/**
+	 * Capture and join the in-flight generation cleanup, if any. Returns
+	 * undefined synchronously when none is pending so callers keep their
+	 * synchronous fallthrough; cleanup failures are swallowed here
+	 * because each terminal entry's own teardown outcome governs its
+	 * caller, exactly as the inline joins did.
+	 */
+	const joinGenerationCleanup = (): Promise<void> | undefined => {
+		const closing = closingPromise
+		return closing ? closing.catch(() => {}) : undefined
+	}
+	/** Bumped per generation; stale async completions compare against it before acting. */
+	let generationSeq = 0
+	/** Bumped on every `disconnect()` intent; a queued `connect()` compares its entry value after joining teardown. */
+	let disconnectSeq = 0
+	/** True while a generation's `init()` (including its failure handling) has not settled. */
+	let generationInFlight = false
+	/**
+	 * Set by `disconnect()` while a generation is still starting. `init()`
+	 * checks it between awaits and bails before `run()`, and `disconnect()`
+	 * joins `initPromise` so no startup outlives the disconnect.
+	 */
+	let generationCancelled = false
+	/** Initiator for the next published close, when this factory initiated it (`disconnect()`/`destroy()`). */
+	let pendingInitiator: DisconnectInitiator | undefined
+	/**
+	 * A `logout()` in progress keeps the legacy terminal path even on a
+	 * managed socket: its close is claimed by the terminal-close reporter,
+	 * exactly as before managed sockets existed.
+	 */
+	let terminalLogout = false
+
 	/** Owns reporting the terminal close: once, after teardown, never not at all. */
 	const terminalClose = makeTerminalCloseReporter({
 		logger,
@@ -439,8 +608,248 @@ const createWASocketFactoryInner = (
 		}
 		return new Boom(message, { statusCode, data: { runCompletion: completion } })
 	}
-	const reportTerminalClose = (error: Error, publish: () => void) =>
-		terminalClose.reportAfter(() => owner.close(error).finally(() => initPromise), publish)
+	const reportTerminalClose = (error: Error, publish: () => void) => {
+		destroying = true
+		stopReconnecting = true
+		if (reconnectTimer !== undefined) {
+			runtime.clearTimeout(reconnectTimer)
+			reconnectTimer = undefined
+		}
+		if (status !== 'destroyed') status = 'closing'
+		terminalClose.reportAfter(async () => {
+			// Join any generation cleanup already in flight (cycle or
+			// failed-init discard) before closing the owner: that cleanup
+			// is the single authority for this generation's handlers, and
+			// starting terminal teardown beside it would run them twice.
+			const pendingCleanup = joinGenerationCleanup()
+			if (pendingCleanup) await pendingCleanup
+			try {
+				await owner.close(error).finally(() => initPromise)
+			} finally {
+				status = 'destroyed'
+				settleConnect(error)
+			}
+		}, publish)
+	}
+
+	const statusCodeOf = (error: Error): number | undefined => {
+		const output = (error as { output?: { statusCode?: unknown } }).output
+		return typeof output?.statusCode === 'number' ? output.statusCode : undefined
+	}
+
+	/** The initiator a managed close carries when this factory did not initiate it. */
+	const initiatorForStatusCode = (statusCode: number | undefined): DisconnectInitiator =>
+		statusCode === DisconnectReason.loggedOut ||
+		statusCode === DisconnectReason.forbidden ||
+		statusCode === DisconnectReason.connectionReplaced ||
+		statusCode === DisconnectReason.multideviceMismatch
+			? 'server'
+			: 'transport'
+
+	const settleConnect = (error?: Error) => {
+		const pending = pendingConnect
+		pendingConnect = undefined
+		if (!pending) return
+		if (error) pending.reject(error)
+		else pending.resolve()
+	}
+
+	/** The in-flight `connect()` promise, created on first use. Existing attempts keep theirs. */
+	const ensurePendingConnect = (): Promise<void> => {
+		if (!pendingConnect) {
+			let resolve!: () => void
+			let reject!: (error: Error) => void
+			const promise = new Promise<void>((res, rej) => {
+				resolve = res
+				reject = rej
+			})
+			// A caller who never awaits this attempt must not crash the
+			// process when it rejects; awaiting callers still see the error.
+			promise.catch(() => {})
+			pendingConnect = { promise, resolve, reject }
+		}
+		return pendingConnect.promise
+	}
+
+	const cancelReconnectTimer = () => {
+		if (reconnectTimer !== undefined) {
+			runtime.clearTimeout(reconnectTimer)
+			reconnectTimer = undefined
+		}
+	}
+
+	/** Publish a generation close without letting a throwing listener escape teardown. */
+	const publishSafely = (publish: () => void) => {
+		try {
+			publish()
+		} catch (err) {
+			logger.error({ err }, 'connection.update listener threw on the socket close')
+		}
+	}
+
+	const makeClosePublish = (error: Error, initiatedBy: DisconnectInitiator) => () =>
+		ev.emit('connection.update', {
+			connection: 'close',
+			lastDisconnect: { error, date: new Date(), initiatedBy }
+		} as Partial<ConnectionState>)
+
+	// Track the open transition centrally: it settles a pending `connect()`
+	// and resets the reconnect attempt counter, mirroring upstream.
+	ev.on('connection.update', update => {
+		if (update.connection === 'open') {
+			// A handshake completing after `disconnect()` cancelled this
+			// generation, or after terminal shutdown started, must not
+			// reopen it or settle its connect attempt as success: the
+			// cancellation/shutdown already owns this generation's
+			// outcome, and their completions reject the pending attempt.
+			if (generationCancelled || destroying) return
+			status = 'open'
+			reconnectAttempt = 0
+			settleConnect()
+		} else if (update.connection === 'connecting' && status === 'open') {
+			status = 'connecting'
+		}
+	})
+
+	/**
+	 * End one managed generation: cycle (or discard) the bridge client,
+	 * publish the close, then let the reconnect policy decide whether a
+	 * fresh generation follows. The first caller wins — `status` flips to
+	 * `closing` synchronously, so a racing terminal event from the same
+	 * generation (dispatcher and run completion both fire) is ignored.
+	 * Settles with the teardown failure (flush) after publication and
+	 * reconnect scheduling, so callers that joined this generation through
+	 * `closingPromise` observe it bound to this generation's own promise —
+	 * never through shared state a later generation could clear. Detached
+	 * callers catch it (see the call sites); the internal clear branch
+	 * handles it, so it never surfaces unobserved.
+	 */
+	const handleManagedGenerationEnd = (error: Error, publish: () => void, mode: 'cycle' | 'discard'): Promise<void> => {
+		if (
+			destroying ||
+			terminalLogout ||
+			status === 'closing' ||
+			status === 'closed' ||
+			status === 'reconnecting' ||
+			status === 'idle' ||
+			status === 'destroyed'
+		) {
+			return Promise.resolve()
+		}
+		const seq = generationSeq
+		status = 'closing'
+		let endError: Error | undefined
+		// Deferred by a microtask so `closingPromise` below is assigned
+		// before any connection end handler runs: an async body would
+		// otherwise execute eagerly to its first await — through the
+		// discard branch's handler invocation — and a handler calling
+		// `destroy()` synchronously would bypass the join and start a
+		// second teardown for the same generation.
+		const done = Promise.resolve().then(async () => {
+			try {
+				if (mode === 'cycle') await owner.cycle(error)
+				else {
+					// A failed attempt that already adopted a client still owes
+					// its connection cleanups: discard frees the client without
+					// teardown, which is the only other place handlers run.
+					if (owner.peek()) {
+						runningEndHandlers = true
+						try {
+							runConnectionCleanups()
+							await runConnectionEndHandlers(error)
+						} finally {
+							runningEndHandlers = false
+						}
+					}
+					await owner.discard()
+				}
+			} catch (err) {
+				endError = err instanceof Error ? err : new Error(String(err))
+				logger.error({ err }, 'failed to tear down the socket generation')
+			}
+			initialized = false
+			generationInFlight = false
+			if (generationSeq !== seq || terminalLogout) {
+				if (endError) throw endError
+				return
+			}
+			if (destroying) {
+				// Terminal intent landed while this cycle ran (a racing
+				// destroy()/end() from a handler or outside): escalate through
+				// destroy() so socket handlers, the terminal publish and the
+				// once-only close still happen exactly once instead of the
+				// cycle silently returning to a reconnectable state. Detached:
+				// destroy() joins end(), whose finally awaits initPromise —
+				// this very generation end on the discard path — so awaiting
+				// it here would deadlock against itself. The teardown still
+				// runs to completion in the background, and `destroying`
+				// keeps any new generation from starting meanwhile.
+				void destroy(error).catch(() => {})
+				if (endError) throw endError
+				return
+			}
+			status = 'closed'
+			publishSafely(publish)
+			// A close listener may have called `connect()`: that generation
+			// owns the lifecycle from here, and consulting the policy again
+			// would schedule a second one behind it.
+			if (destroying || terminalLogout || generationSeq !== seq) {
+				if (endError) throw endError
+				return
+			}
+
+			const statusCode = statusCodeOf(error)
+			let delay: number | false = false
+			if (!stopReconnecting && reconnectPolicy) {
+				try {
+					delay = reconnectPolicy({
+						error,
+						statusCode,
+						initiatedBy: initiatorForStatusCode(statusCode),
+						attempt: reconnectAttempt + 1,
+						isLoggedIn: Boolean(auth.creds.me?.id ?? user?.id)
+					})
+				} catch (err) {
+					logger.error({ err }, 'reconnect policy threw; not reconnecting')
+				}
+			}
+			// The policy itself may have recorded stop intent while it ran
+			// (a disconnect()/destroy() call inside it lands before any
+			// timer exists to cancel): a delay returned after that must
+			// not arm a timer or resurrect the reconnecting status.
+			if (delay !== false && (destroying || terminalLogout || stopReconnecting || generationSeq !== seq)) {
+				delay = false
+			}
+			if (delay === false) {
+				reconnectAttempt = 0
+				settleConnect(error)
+				if (endError) throw endError
+				return
+			}
+			reconnectAttempt += 1
+			status = 'reconnecting'
+			logger.info({ attempt: reconnectAttempt, delayMs: delay, statusCode }, 'reconnecting')
+			// Referenced on purpose, unlike auxiliary timers: a managed bot
+			// whose only pending work is this reconnect must not let the
+			// process exit before the attempt fires. It is cleared on
+			// fire, cancel, disconnect and destroy, so it cannot leak.
+			reconnectTimer = runtime.setTimeout(() => {
+				reconnectTimer = undefined
+				if (!stopReconnecting && !destroying && status === 'reconnecting') {
+					startGeneration()
+				}
+			}, delay)
+			if (endError) throw endError
+		})
+		closingPromise = done
+		// `.then(clear, clear)`, not `.finally`: the derived branch handles a
+		// rejection instead of leaving an unobserved rejected promise behind.
+		const clearClosing = () => {
+			if (closingPromise === done) closingPromise = undefined
+		}
+		void done.then(clearClosing, clearClosing)
+		return done
+	}
 	/**
 	 * Held in a reporter rather than captured, because `sock.onUnexpectedError`
 	 * is an assignable property: a consumer that replaces it has to be the one
@@ -457,6 +866,8 @@ const createWASocketFactoryInner = (
 		randomBytes: runtime.randomBytes,
 		ws,
 		reportUnexpectedError: unexpectedErrors.report,
+		isGenerationCancelled: () => generationCancelled,
+		isDestroying: () => destroying,
 		getUser: () => user,
 		getMe: () => {
 			const me = auth.creds.me
@@ -473,7 +884,7 @@ const createWASocketFactoryInner = (
 		if (initError) return Promise.reject(initError)
 		// Teardown retains the client through closing to disconnect the transport.
 		// Ordinary operations must stop being admitted when close() is called.
-		if (owner.isClosing()) {
+		if (owner.isClosing() || destroying) {
 			return Promise.reject(new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
 		}
 
@@ -488,13 +899,27 @@ const createWASocketFactoryInner = (
 			if (ready) return Promise.resolve(wrapBridgeClient(ready))
 		}
 
+		// A managed socket between generations (idle, closed, or waiting on
+		// the reconnect timer) has no startup to queue behind: the settled
+		// `initPromise` is a previous generation's, and awaiting it would
+		// only rediscover there is no client.
+		if (!autoConnect && !generationInFlight) {
+			return Promise.reject(new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
+		}
+
 		return initPromise.then(() => {
 			if (initError) throw initError
 			// Closing may have started while initialization was pending.
 			// This gate does not track admitted operations. Bridge 0.21.1 tolerates
 			// free() during ordinary calls, but not during disconnect(); release
 			// still awaits that drain before freeing the client.
-			if (owner.isClosing()) {
+			if (owner.isClosing() || destroying) {
+				throw new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
+			}
+			// The generation this call queued behind ended while it waited
+			// (a managed init failure, say): there is no client to hand out
+			// and none coming until `connect()` runs again.
+			if (!initialized && !generationInFlight) {
 				throw new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
 			}
 
@@ -518,7 +943,7 @@ const createWASocketFactoryInner = (
 	const appStatePatchMutex = makeMutex()
 	const notificationMutex = makeMutex()
 	const activeCallContexts = new Map<string, { peer: string; callCreator: string }>()
-	socketEndHandlers.push(() => activeCallContexts.clear())
+	connectionCleanups.push(() => activeCallContexts.clear())
 	const groupMethods = makeGroupMethods(ctx)
 	const communityMethods = makeCommunityMethods(ctx, groupMethods)
 	const refreshParticipating = makeParticipatingRefreshHandler(ctx, {
@@ -567,6 +992,13 @@ const createWASocketFactoryInner = (
 			 * on the same auth folder.
 			 */
 			onTerminalClose: (error, publish) => {
+				// A managed socket ends only the generation: the client cycles,
+				// the close publishes, and the reconnect policy decides what
+				// follows. The socket itself stays alive for `connect()`.
+				if (!autoConnect && !terminalLogout && !destroying) {
+					void handleManagedGenerationEnd(error, publish, 'cycle').catch(() => {})
+					return
+				}
 				// `owner.close()`, not `end()`. `end()` short-circuits when called
 				// from inside an end handler — it has to, or the handler awaits the
 				// teardown waiting for it — and a terminal event raised from one of
@@ -578,11 +1010,17 @@ const createWASocketFactoryInner = (
 				reportTerminalClose(error, publish)
 			},
 			isAutoReconnectEnabled: () => autoReconnectEnabled,
+			isManagedSocket: () => !autoConnect,
+			takeDisconnectInitiator: () => {
+				const initiator = pendingInitiator
+				pendingInitiator = undefined
+				return initiator
+			},
 			// Timers the dispatcher armed outlive the events that armed them, and
 			// only the terminal-close path clears them. Ending the socket any other
 			// way — `sock.end()`, an `await using` scope exiting — has to as well,
 			// or one fires from a socket whose client is already freed.
-			onCleanup: cleanup => socketEndHandlers.push(cleanup)
+			onCleanup: cleanup => connectionCleanups.push(cleanup)
 		},
 		{
 			...makeHistoryRuntime(runtime),
@@ -597,7 +1035,7 @@ const createWASocketFactoryInner = (
 		// Announce startup before awaiting storage, and allow callers to attach
 		// listeners first. A slow or failed hydration still has a lifecycle.
 		runtime.queueMicrotask(() => {
-			if (owner.isClosing()) return
+			if (owner.isClosing() || generationCancelled) return
 			ev.emit('connection.update', {
 				connection: 'connecting',
 				receivedPendingNotifications: false,
@@ -642,8 +1080,20 @@ const createWASocketFactoryInner = (
 		// `ev.on('creds.update', saveCreds)` listener handles persistence —
 		// matches the lifecycle hook every upstream-Baileys setup already
 		// wires, so migration needs zero changes to the auth block.
-		const useNativeMemory = auth.store ? isNativeMemoryStore(auth.store) : false
-		let bridgeStore = useNativeMemory ? null : (auth.store ?? null)
+		// The native memory backend lives inside one bridge client, so a
+		// managed socket (which frees and replaces that client per
+		// connection) would lose its paired session on reconnect. Managed
+		// sockets therefore always pass the host-backed store, which the
+		// socket closure reuses for every generation.
+		const useNativeMemory = autoConnect && auth.store ? isNativeMemoryStore(auth.store) : false
+		// Default native sockets pass one socket-owned handle in the
+		// existing store slot so every generation shares the same
+		// in-WASM backend. Bridges without the export keep today's
+		// ephemeral null store; no state crosses this boundary.
+		let bridgeStore: JsStoreCallbacks | null = useNativeMemory ? null : (auth.store ?? null)
+		if (useNativeMemory && runtime.bridge.NativeStoreOwner && runtime.bridge.createWhatsAppClientWithNativeStore) {
+			nativeStoreOwner ??= new runtime.bridge.NativeStoreOwner()
+		}
 		if (!bridgeStore && !useNativeMemory && auth.creds && auth.keys) {
 			if (!runtime.wrapLegacyStore) throw new Error('legacy auth requires the Node runtime')
 			const legacyState = { creds: auth.creds, keys: auth.keys }
@@ -664,26 +1114,49 @@ const createWASocketFactoryInner = (
 		}
 		if (useNativeMemory) logger.debug('auth: using socket-local native memory backend')
 
-		const created = await runtime.bridge.createWhatsAppClient(
-			makeTransport({ ...fullConfig, setTimeout: runtime.setTimeout, clearTimeout: runtime.clearTimeout }),
-			makeHttpClient(fullConfig),
-			eventHandlers,
-			bridgeStore,
-			resolveRecentMessageCacheConfig(fullConfig.cache, fullConfig.recentMessageCache) ?? null,
-			fullConfig.version,
-			fullConfig.wantedPreKeyCount ?? null,
-			// Passed through exactly as configured, never normalized by truthiness:
-			// the bridge only honours a literal `true` here and rejects any
-			// other truthy value at construction, so a `!!`/ternary-style
-			// coercion could promote a malformed opt-out into an opt-in.
-			// Absent stays strict.
-			fullConfig.dangerSkipCertChainVerify,
-			{
-				...makeHistorySyncAdmission(shouldSyncHistoryMessage),
-				additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
-				presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
-			}
-		)
+		const transport = makeTransport({
+			...fullConfig,
+			setTimeout: runtime.setTimeout,
+			clearTimeout: runtime.clearTimeout
+		})
+		const httpClient = makeHttpClient(fullConfig)
+		const cacheConfig = resolveRecentMessageCacheConfig(fullConfig.cache, fullConfig.recentMessageCache) ?? null
+		// Passed through exactly as configured, never normalized by truthiness:
+		// the bridge only honours a literal `true` here and rejects any
+		// other truthy value at construction, so a `!!`/ternary-style
+		// coercion could promote a malformed opt-out into an opt-in.
+		// Absent stays strict.
+		const dangerSkipCertChainVerify = fullConfig.dangerSkipCertChainVerify
+		const policies: ClientPolicies = {
+			...makeHistorySyncAdmission(shouldSyncHistoryMessage),
+			additionalStaticMediaHosts: fullConfig.additionalStaticMediaHosts,
+			presencePolicy: fullConfig.markOnlineOnConnect === false ? 'manual' : 'automatic'
+		}
+		const created =
+			nativeStoreOwner && runtime.bridge.createWhatsAppClientWithNativeStore
+				? await runtime.bridge.createWhatsAppClientWithNativeStore(
+						nativeStoreOwner,
+						transport,
+						httpClient,
+						eventHandlers,
+						cacheConfig,
+						fullConfig.version,
+						fullConfig.wantedPreKeyCount ?? null,
+						dangerSkipCertChainVerify,
+						policies
+					)
+				: await runtime.bridge.createWhatsAppClient(
+						transport,
+						httpClient,
+						eventHandlers,
+						bridgeStore,
+						cacheConfig,
+						fullConfig.version,
+						fullConfig.wantedPreKeyCount ?? null,
+						dangerSkipCertChainVerify,
+						policies
+					)
+
 		// `end()` can land while the client is still being built — a `sock.end()`
 		// or `await using` right after `makeWASocket()` does exactly that. When
 		// it has, `adopt` frees this client and tells us to stop: nothing else
@@ -701,6 +1174,10 @@ const createWASocketFactoryInner = (
 		// initialization work cannot outlive async disposal.
 		if (owner.isClosing()) await created.getJid().catch(() => undefined)
 		if (!owner.adopt(created)) return owner.settled()
+
+		// A previous generation closed the transport facade; reopen it for
+		// this one. The run loop below, not `ws.connect()`, owns connecting.
+		ws.reopen()
 
 		// Fallback for standalone helpers like `downloadContentFromMessage`
 		// that carry no socket reference. Registered wrapped so those helpers
@@ -721,7 +1198,7 @@ const createWASocketFactoryInner = (
 		if (fullConfig.pushName) {
 			await created.setInitialPushName(fullConfig.pushName)
 		}
-		if (owner.isClosing()) return
+		if (owner.isClosing() || generationCancelled) return
 
 		const [osName, browserName] = fullConfig.browser
 
@@ -731,14 +1208,14 @@ const createWASocketFactoryInner = (
 			platformType: browserToPlatformType(browserName),
 			...fullConfig.deviceProps
 		})
-		if (owner.isClosing()) return
+		if (owner.isClosing() || generationCancelled) return
 
 		const [jid, lid, account] = await Promise.all([
 			created.getJid(),
 			created.getLid(),
 			created.getAccount().catch(() => undefined)
 		])
-		if (owner.isClosing()) return
+		if (owner.isClosing() || generationCancelled) return
 
 		if (jid) {
 			user = { id: jid, lid: lid ?? undefined }
@@ -753,7 +1230,7 @@ const createWASocketFactoryInner = (
 		// Baileys PR #2201. Required for the server to deliver view_once payloads.
 		if (browserName === 'Android') {
 			await created.setClientProfile({ preset: 'android', osVersion: osName })
-			if (owner.isClosing()) return
+			if (owner.isClosing() || generationCancelled) return
 		}
 
 		if (isRawNodeForwardingEnabled(ws)) {
@@ -762,7 +1239,7 @@ const createWASocketFactoryInner = (
 
 		// Same race as above: teardown already owns and releases this client, so
 		// starting the read loop now would run against a handle about to go.
-		if (owner.isClosing()) return
+		if (owner.isClosing() || generationCancelled) return
 
 		// `run()` deliberately returns immediately so callers can use the
 		// client while supervision owns its background task. Registering the
@@ -779,6 +1256,14 @@ const createWASocketFactoryInner = (
 					// later socket using the same auth state.
 					if (owner.isClosing() || owner.peek() !== observedClient) return
 					const error = runCompletionError(completion)
+					if (!autoConnect && !terminalLogout && !destroying) {
+						void handleManagedGenerationEnd(
+							error,
+							makeClosePublish(error, initiatorForStatusCode(statusCodeOf(error))),
+							'cycle'
+						).catch(() => {})
+						return
+					}
 					reportTerminalClose(error, () =>
 						ev.emit('connection.update', {
 							connection: 'close',
@@ -791,6 +1276,19 @@ const createWASocketFactoryInner = (
 					const closeError = new Boom('Connection run ended without a completion result', {
 						statusCode: DisconnectReason.connectionClosed
 					})
+					if (!autoConnect && !terminalLogout && !destroying) {
+						void handleManagedGenerationEnd(
+							closeError,
+							makeClosePublish(closeError, initiatorForStatusCode(statusCodeOf(closeError))),
+							'cycle'
+						).catch(() => {})
+						try {
+							logger.error({ err: error }, 'bridge run completion observation failed')
+						} catch {
+							// A consumer logger cannot prevent the generation cleanup above.
+						}
+						return
+					}
 					reportTerminalClose(closeError, () =>
 						ev.emit('connection.update', {
 							connection: 'close',
@@ -826,14 +1324,43 @@ const createWASocketFactoryInner = (
 	 * construction below) nor masks the teardown error.
 	 */
 	const end = (error: Error | undefined): Promise<void> => {
-		// Called from inside an end handler, the teardown is already running and
-		// is waiting for that handler to return. Handing back its promise would
-		// have the handler await itself.
-		if (runningEndHandlers) return Promise.resolve()
-		return owner.close(error).finally(() => initPromise)
+		// Intent lands first, unconditionally: a call arriving while end
+		// handlers run must not lose the terminal shutdown. Inside the
+		// legacy socket-handler phase the call then resolves without
+		// joining — the teardown is waiting for that handler, and handing
+		// it that promise would deadlock. In the new connection-handler
+		// phase there is no legacy early return: external callers join
+		// the real teardown below, and new handlers return intent
+		// instead of awaiting this method. The owner completes the
+		// recorded intent once handlers settle.
+		destroying = true
+		stopReconnecting = true
+		cancelReconnectTimer()
+		if (status !== 'destroyed') status = 'closing'
+		if (runningSocketEndHandlers) return Promise.resolve()
+		return (async () => {
+			// Join any generation cleanup already in flight (cycle or
+			// failed-init discard) before closing the owner, as destroy()
+			// does: that cleanup is the single authority for this
+			// generation's handlers, and external callers settle only
+			// after it and the terminal teardown both complete.
+			const pendingCleanup = joinGenerationCleanup()
+			if (pendingCleanup) await pendingCleanup
+			return owner
+				.close(error)
+				.finally(() => initPromise)
+				.finally(() => {
+					status = 'destroyed'
+					// Fulfillment means the connection opened: an end with no
+					// supplied error still rejects a pending attempt, it must
+					// not resolve it on a destroyed socket.
+					settleConnect(error ?? new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
+				})
+		})()
 	}
 
 	let initError: Error | undefined
+	let initPromise: Promise<void> = Promise.resolve()
 	// Started only once `end` exists. `init()`'s synchronous prefix reaches
 	// `await createWhatsAppClient(...)` before the bridge can dispatch anything,
 	// so today nothing can call `onTerminalClose` — and therefore `end` — that
@@ -841,38 +1368,88 @@ const createWASocketFactoryInner = (
 	// rule the code enforces: dispatch a terminal close any sooner and line 401
 	// becomes a `ReferenceError` inside a bridge callback, where no `try/catch`
 	// of ours can reach it. Ordering it here makes the dependency structural.
-	const initPromise = init().catch(err => {
-		// A failure caused by an explicit shutdown must keep its existing
-		// Connection Closed behavior and must not publish a second lifecycle.
-		if (owner.isClosing()) return owner.discard()
-		initError = new Boom('Bridge client failed to initialize: ' + (err instanceof Error ? err.message : String(err)), {
-			statusCode: 500,
-			decorate: { cause: err }
-		})
-		try {
-			logger.error({ err }, 'failed to initialize bridge client')
-		} catch {
-			// A consumer logger cannot prevent the half-built-client
-			// cleanup below — and an unguarded throw here surfaces as an
-			// unhandled rejection on a chain the caller never sees.
-		}
-
-		// Initialization can fail before run() installs its completion observer.
-		// Report that failure through the same once-only lifecycle as a run exit.
-		// Keep this detached: the reporter joins initPromise after teardown, so
-		// awaiting it here would make initialization wait for itself.
-		if (!owner.isClosing()) {
-			const error = initError
-			reportTerminalClose(error, () =>
-				ev.emit('connection.update', {
-					connection: 'close',
-					lastDisconnect: { error, date: new Date() }
-				} as Partial<ConnectionState>)
+	const runInit = () =>
+		init().catch(err => {
+			// A failure caused by an explicit shutdown must keep its existing
+			// Connection Closed behavior and must not publish a second lifecycle.
+			if (owner.isClosing()) return owner.discard()
+			if (generationCancelled) {
+				// The disconnect that cancelled this generation is awaiting
+				// initPromise and then cycles the owner. Leaving an adopted
+				// client in place lets that cycle run the full generation
+				// teardown (handlers, flush, release); discarding here
+				// would return the owner to starting and skip it entirely.
+				return owner.peek() ? Promise.resolve() : owner.discard()
+			}
+			initError = new Boom(
+				'Bridge client failed to initialize: ' + (err instanceof Error ? err.message : String(err)),
+				{
+					statusCode: 500,
+					decorate: { cause: err }
+				}
 			)
+			try {
+				logger.error({ err }, 'failed to initialize bridge client')
+			} catch {
+				// A consumer logger cannot prevent the half-built-client
+				// cleanup below — and an unguarded throw here surfaces as an
+				// unhandled rejection on a chain the caller never sees.
+			}
+
+			// Initialization can fail before run() installs its completion observer.
+			// Report that failure through the same once-only lifecycle as a run exit.
+			// Keep this detached: the reporter joins initPromise after teardown, so
+			// awaiting it here would make initialization wait for itself.
+			if (!owner.isClosing()) {
+				const error = initError
+				// A managed generation that failed to start ends like any other
+				// generation: discard the half-built client (no socket teardown),
+				// publish the close, and let the policy decide. Returning its
+				// promise keeps the cleanup inside this generation's initPromise.
+				if (!autoConnect && !terminalLogout && !destroying) {
+					// The generation promise carries a teardown failure to
+					// callers that joined it through `closingPromise`; this
+					// starter promise never rejects, as documented above.
+					return handleManagedGenerationEnd(
+						error,
+						makeClosePublish(error, initiatorForStatusCode(statusCodeOf(error))),
+						'discard'
+					).catch(() => {})
+				}
+				reportTerminalClose(error, () =>
+					ev.emit('connection.update', {
+						connection: 'close',
+						lastDisconnect: { error, date: new Date() }
+					} as Partial<ConnectionState>)
+				)
+			}
+			// Join teardown without allowing its failure to reject initPromise.
+			return owner.discard().catch(() => {})
+		})
+
+	/**
+	 * Start one bridge client generation. Function declaration so the
+	 * reconnect timer and `connect()` below can reach it regardless of the
+	 * textual order the construction sequence imposes.
+	 */
+	function startGeneration() {
+		generationSeq++
+		const seq = generationSeq
+		initialized = false
+		initError = undefined
+		generationInFlight = true
+		generationCancelled = false
+		// A fresh generation never inherits a previous one's initiator intent.
+		pendingInitiator = undefined
+		status = 'connecting'
+		initPromise = runInit()
+		const clearInFlight = () => {
+			if (generationSeq === seq) generationInFlight = false
 		}
-		// Join teardown without allowing its failure to reject initPromise.
-		return owner.discard()
-	})
+		void initPromise.then(clearInFlight, clearInFlight)
+	}
+
+	if (autoConnect) startGeneration()
 
 	/**
 	 * Idempotent shutdown that later callers can actually await — the socket
@@ -883,7 +1460,11 @@ const createWASocketFactoryInner = (
 	 * auth folder.
 	 */
 
-	const logout = async (msg?: string) => {
+	const runLogout = async (msg?: string) => {
+		terminalLogout = true
+		// Recorded before the bridge call so its loggedOut dispatch (and
+		// our fallback below) publish as locally initiated, not server.
+		pendingInitiator = 'local'
 		user = undefined
 		const logoutError = new Boom(msg || 'Logged out', { statusCode: DisconnectReason.loggedOut })
 
@@ -928,15 +1509,17 @@ const createWASocketFactoryInner = (
 			// arriving while `end()` ran would otherwise be followed by this
 			// stale decision, giving consumers two closes for one logout.
 			if (mayNeedFallback && !terminalClose.hasReported()) {
-				terminalClose.reportNow(() =>
+				terminalClose.reportNow(() => {
+					pendingInitiator = undefined
 					ev.emit('connection.update', {
 						connection: 'close',
 						lastDisconnect: {
 							error: logoutError,
-							date: new Date()
+							date: new Date(),
+							initiatedBy: 'local'
 						}
 					} as Partial<ConnectionState>)
-				)
+				})
 			}
 		}
 
@@ -951,8 +1534,313 @@ const createWASocketFactoryInner = (
 		if (!runningEndHandlers) await terminalClose.published()
 	}
 
+	// The first run is the completion disconnect() joins while a logout
+	// is in flight. Every logout() call still executes a fresh run, as
+	// legacy: a handler awaiting logout() must settle through the
+	// guarded end() inside its own run instead of joining the teardown
+	// awaiting that handler. Tradeoff, unchanged from legacy: a second
+	// external logout() during a gated handler likewise settles through
+	// its fresh run without joining, so disconnect() — not logout() —
+	// is the barrier that waits for the first logout's completion.
+	const logout = (msg?: string): Promise<void> => {
+		const run = runLogout(msg)
+		logoutPromise ??= run
+		return run
+	}
+
 	const registerSocketEndHandler = (handler: (error: Error | undefined) => void | Promise<void>) => {
 		socketEndHandlers.push(handler)
+	}
+
+	const registerConnectionEndHandler = (handler: ConnectionEndHandler) => {
+		connectionEndHandlers.push(handler)
+	}
+
+	/**
+	 * Connect to WhatsApp, or join the connection attempt already running.
+	 * Resolves once the socket is open and rejects with the error that
+	 * closed the connection if it closes first and no reconnect follows.
+	 * Each call after a disconnect mints a fresh bridge client generation;
+	 * the socket, its listeners, and its handlers stay the same objects.
+	 */
+	const connect = async (): Promise<void> => {
+		// From inside a connection end handler, joining the closing
+		// generation would await the very teardown that is waiting for
+		// this handler to return. Reject explicitly instead; a close
+		// listener (published after teardown) can still reconnect.
+		if (runningEndHandlers) {
+			throw new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
+		}
+		if (destroying || terminalLogout) {
+			throw new Boom('The socket was destroyed', { statusCode: DisconnectReason.connectionClosed })
+		}
+		const disconnectSeqAtEntry = disconnectSeq
+		stopReconnecting = false
+		if (status === 'open') return
+		if (status === 'connecting') return ensurePendingConnect()
+		// Join the closing generation before registering this attempt. A
+		// `connect()` from a close listener must not share the closing
+		// generation's pending promise: that path settles it with the old
+		// close error when no reconnect follows, which would fail this new
+		// attempt even though its own connection later opens.
+		// A failed previous teardown (flush) was already delivered to its
+		// own callers; this new attempt proceeds regardless.
+		const pendingCleanup = joinGenerationCleanup()
+		if (pendingCleanup) await pendingCleanup
+		// A disconnect issued after this attempt queued wins over it: the
+		// consumer awaited a shutdown, so starting a generation now would
+		// reopen the socket behind their back.
+		if (disconnectSeq !== disconnectSeqAtEntry) {
+			throw new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
+		}
+		if (destroying || terminalLogout) {
+			throw new Boom('The socket was destroyed', { statusCode: DisconnectReason.connectionClosed })
+		}
+		// A concurrent `connect()` may have started (or opened) the generation
+		// while this call was joining the closing one.
+		const settledStatus = ((): SocketStatus => status)()
+		if (settledStatus === 'open') return
+		if (settledStatus === 'connecting') return ensurePendingConnect()
+		cancelReconnectTimer()
+		reconnectAttempt = 0
+		const promise = ensurePendingConnect()
+		startGeneration()
+		return promise
+	}
+
+	/**
+	 * Close the current connection and keep the socket: the bridge client
+	 * generation is torn down and freed, the close is published as locally
+	 * initiated, and no reconnect happens until `connect()` is called again.
+	 */
+	const disconnect = async (error?: Error): Promise<void> => {
+		// Cancellation lands first, even when this call cannot join the
+		// teardown: an external disconnect during an end handler must
+		// still stop the reconnect policy from firing after it returns.
+		cancelReconnectTimer()
+		stopReconnecting = true
+		disconnectSeq++
+		// Terminal intent already landed (e.g. a connection handler
+		// returned destroy intent): this disconnect joins the terminal completion
+		// instead of reporting generation completion while terminal
+		// resources are still in use. Generation completion without
+		// terminal intent still settles at the cycle below.
+		if (destroying) return destroy()
+		if (terminalLogout) {
+			// Logout owns the client until its bridge call, teardown and
+			// published close settle: join that same completion instead
+			// of reporting done with the client still live.
+			if (logoutPromise) await logoutPromise
+			return
+		}
+		const reason = error ?? new Boom('Disconnected', { statusCode: DisconnectReason.connectionClosed })
+		// This method never branches on who is calling: outside a handler
+		// it joins the generation completion below instead of reporting
+		// done while handlers still run. Legacy socket handlers that need
+		// intent-only shutdown use `end()` (see Types/Socket.ts) and must
+		// not await this method from inside the handler.
+		if (runningEndHandlers) {
+			// Join this generation's own promise: its rejection is bounded
+			// to this generation, whichever teardown route (managed or
+			// manual) produced it and whether or not a later generation
+			// has already started by the time this caller observes it.
+			const closing = closingPromise
+			let closingError: unknown
+			let hasClosingError = false
+			if (closing) {
+				try {
+					await closing
+				} catch (err) {
+					closingError = err
+					hasClosingError = true
+				}
+			}
+			// Terminal intent may have landed while joining (a handler
+			// returning destroy intent as the generation settled): this
+			// disconnect then joins the terminal completion instead of
+			// reporting generation completion with resources still in use.
+			// The generation failure stays observable after that join.
+			if (destroying) {
+				try {
+					await destroy()
+				} catch (err) {
+					if (!hasClosingError) throw err
+				}
+				if (hasClosingError) throw closingError
+				return
+			}
+			if (hasClosingError) throw closingError
+			return
+		}
+
+		if (status === 'idle' || status === 'closed' || status === 'destroyed') {
+			settleConnect(reason)
+			return
+		}
+		if (status === 'reconnecting') {
+			// The generation already ended and published its close; only the
+			// scheduled reconnect is cancelled.
+			status = 'closed'
+			settleConnect(reason)
+			return
+		}
+		if (status === 'closing') {
+			if (closingPromise) {
+				let closingError: unknown
+				let hasClosingError = false
+				try {
+					await closingPromise
+				} catch (err) {
+					closingError = err
+					hasClosingError = true
+				}
+				settleConnect(reason)
+				// Terminal intent may have landed while joining (the
+				// generation escalated through a detached destroy()):
+				// join that completion too, keeping this generation's
+				// failure (flush) as the reported error.
+				if (destroying) {
+					try {
+						await destroy()
+					} catch (err) {
+						if (!hasClosingError) throw err
+					}
+				}
+				if (hasClosingError) throw closingError
+				return
+			}
+			settleConnect(reason)
+			return
+		}
+
+		pendingInitiator = 'local'
+		const seq = generationSeq
+		status = 'closing'
+		generationCancelled = true
+		let cycleError: unknown
+		let hasCycleError = false
+		const done = (async () => {
+			// Join startup first. A disconnect landing mid-init cancels the
+			// generation (`init()` bails before `run()`), and joining its
+			// promise keeps the old startup from adopting or connecting a
+			// client after this disconnect has settled.
+			if (generationInFlight) await initPromise.catch(() => {})
+			try {
+				await owner.cycle(reason)
+			} catch (err) {
+				// Cleanup and publication still complete below; the failure
+				// is then thrown from this shared promise itself, so every
+				// joined caller sees it — like `end()`, a durable disconnect
+				// stays distinguishable from one whose auth writes were
+				// never persisted.
+				cycleError = err
+				hasCycleError = true
+				logger.error({ err }, 'failed to tear down the socket generation')
+			}
+			// The manual publish below carries its own 'local' initiator and
+			// bypasses the dispatcher's consumption, so the pending value
+			// must not survive into the next generation's transport close.
+			pendingInitiator = undefined
+			initialized = false
+			generationInFlight = false
+			if (generationSeq !== seq || terminalLogout) {
+				if (hasCycleError) throw cycleError
+				return
+			}
+			if (destroying) {
+				// Terminal intent landed while this cycle ran: escalate through
+				// destroy() (as the managed-generation path does) so the socket
+				// handlers and terminal publish still happen exactly once.
+				// Detached for the same reason as there: destroy()'s
+				// completion waits for this generation end to settle first.
+				void destroy(reason).catch(() => {})
+				if (hasCycleError) throw cycleError
+				return
+			}
+			status = 'closed'
+			publishSafely(makeClosePublish(reason, 'local'))
+			if (generationSeq === seq && !destroying && !terminalLogout) {
+				settleConnect(reason)
+			}
+			if (hasCycleError) throw cycleError
+		})()
+		closingPromise = done
+		const clearClosing = () => {
+			if (closingPromise === done) closingPromise = undefined
+		}
+		// `.then(clear, clear)`, not `.finally`: a rejected shared teardown
+		// must not leave an unobserved rejected branch behind.
+		void done.then(clearClosing, clearClosing)
+		try {
+			await done
+		} catch (err) {
+			// The same terminal join as the other disconnect paths, after
+			// this generation operation has settled (joining from inside
+			// it would cycle through `closingPromise`): terminal intent
+			// keeps its completion, the flush failure stays reported.
+			if (destroying) {
+				try {
+					await destroy()
+				} catch {
+					// The generation failure below governs this caller;
+					// destroy()'s own callers still see its rejection.
+				}
+			}
+			throw err
+		}
+		if (destroying) await destroy()
+	}
+
+	/**
+	 * Release the socket for good: terminal teardown (connection and socket
+	 * end handlers, store flush, client free), then a locally initiated
+	 * close if a connection existed. The socket cannot connect again.
+	 */
+	const destroy = (error?: Error): Promise<void> => {
+		const reason = error ?? new Boom('Socket destroyed', { statusCode: DisconnectReason.connectionClosed })
+		// Intent lands synchronously, before any join: a call arriving while
+		// end handlers run must not lose the terminal shutdown. This method
+		// never branches on who is calling: every caller joins the real
+		// completion below, so an external call during a gated handler
+		// waits for flush, handlers and client release to finish. Legacy
+		// socket handlers keep `end()` for intent-only shutdown and must
+		// not await this method from inside the handler (see
+		// Types/Socket.ts); connection handlers return intent instead.
+		destroying = true
+		stopReconnecting = true
+		cancelReconnectTimer()
+		const hadConnection =
+			status === 'connecting' || status === 'open' || status === 'closing' || status === 'reconnecting'
+		if (status !== 'destroyed') status = 'closing'
+		if (destroyPromise) return destroyPromise
+		destroyPromise = (async () => {
+			// A generation teardown may still be finishing (connection
+			// handlers running): let it settle first — its own destroy
+			// escalation joins this same promise — then close terminally.
+			const pendingCleanup = joinGenerationCleanup()
+			if (pendingCleanup) await pendingCleanup
+			try {
+				await owner.close(reason).finally(() => initPromise)
+			} finally {
+				status = 'destroyed'
+				settleConnect(reason)
+				if (hadConnection) {
+					// Publish through the once-only terminal claim itself. A server
+					// close that landed during teardown already claimed it and
+					// will publish its own close; publishing ours beside it would
+					// report the close twice. Either way this destroy settles
+					// only after that single publication: the reporter's own
+					// teardown chain never awaits this promise, and its
+					// watchdog bounds the wait if teardown hangs. A close
+					// listener must not await destroy() either: it runs
+					// inside this publication, so it may only call it
+					// without awaiting.
+					terminalClose.reportNow(() => publishSafely(makeClosePublish(reason, 'local')))
+					await terminalClose.published()
+				}
+			}
+		})()
+		return destroyPromise
 	}
 
 	const waitForConnectionUpdate = (
@@ -1075,6 +1963,10 @@ const createWASocketFactoryInner = (
 			const live = owner.peek()
 			return live && wrapBridgeClient(live)
 		},
+		/** Where the socket is in its life. `sock.getStatus()` reads the same value. */
+		get status(): SocketStatus {
+			return status
+		},
 		get isConnected() {
 			return owner.peek()?.isConnected() ?? false
 		},
@@ -1138,7 +2030,12 @@ const createWASocketFactoryInner = (
 		...makePreKeyMethods(ctx),
 		end,
 		logout,
+		connect,
+		disconnect,
+		destroy,
+		getStatus: () => status,
 		registerSocketEndHandler,
+		registerConnectionEndHandler,
 		waitForConnectionUpdate,
 		setAutoReconnect: (enabled: boolean) => {
 			// Mirrored locally because the dispatcher has to know: with this off,

@@ -37,6 +37,19 @@ export type HostAuthenticationState = {
 	store: HostStoreCallbacks
 }
 
+/**
+ * Opaque socket-owned native backend handle. Bridges that export the
+ * class let one socket share a single in-WASM backend across client
+ * generations; bridges without it keep the ephemeral per-client
+ * backend. No state is accessible through this surface.
+ */
+export interface HostNativeStoreOwner {
+	free(): void
+	[Symbol.dispose](): void
+}
+
+export type HostNativeStoreOwnerCtor = new () => HostNativeStoreOwner
+
 export type HostBridgeRuntime = Pick<
 	typeof HostBridge,
 	| 'createWhatsAppClient'
@@ -54,7 +67,20 @@ export type HostBridgeRuntime = Pick<
 	| 'sha256'
 	| 'aesGcm256Encrypt'
 	| 'aesGcm256Decrypt'
->
+> & {
+	NativeStoreOwner?: HostNativeStoreOwnerCtor
+	createWhatsAppClientWithNativeStore?: (
+		nativeStoreOwner: HostNativeStoreOwner,
+		transport: HostBridge.JsTransportCallbacks,
+		httpClient: HostBridge.JsHttpClientConfig,
+		onEvent?: Parameters<typeof HostBridge.createWhatsAppClient>[2],
+		cache?: HostBridge.CacheConfig | null,
+		version?: readonly [number, number, number] | null,
+		wantedPreKeyCount?: number | null,
+		dangerSkipCertChainVerify?: boolean | null,
+		policies?: HostBridge.ClientPolicies | null
+	) => Promise<HostBridge.WasmWhatsAppClient>
+}
 export type HostMediaCryptoRuntime = Pick<
 	HostBridgeRuntime,
 	'hkdf' | 'sha256' | 'aesGcm256Encrypt' | 'aesGcm256Decrypt'
@@ -117,10 +143,31 @@ type HostSocketCacheConfig = {
 	messageRetry?: HostCacheEntryConfig
 }
 
+export type HostSocketStatus = 'idle' | 'connecting' | 'open' | 'closing' | 'reconnecting' | 'closed' | 'destroyed'
+
+export type HostReconnectContext = {
+	error: Error | undefined
+	statusCode: number | undefined
+	initiatedBy: 'local' | 'server' | 'transport'
+	attempt: number
+	isLoggedIn: boolean
+}
+
+export type HostReconnectPolicy = (context: HostReconnectContext) => number | false
+
+export interface HostConnectionEndIntent {
+	destroy?: boolean
+	disconnect?: boolean
+}
+
 export type HostSocketConfig = {
 	auth: HostAuthenticationState
 	logger?: ILogger
 	waWebSocketUrl?: string | URL
+	/** `false` creates the socket idle; call `connect()` yourself to start a generation. */
+	autoConnect?: boolean
+	/** Reconnect policy for managed sockets; `false` never reconnects on its own. */
+	reconnect?: boolean | HostReconnectPolicy
 	connectTimeoutMs?: number
 	defaultQueryTimeoutMs?: number
 	keepAliveIntervalMs?: number
@@ -181,7 +228,7 @@ export type HostSocketConfig = {
 
 export type HostConnectionUpdate = {
 	connection?: 'open' | 'connecting' | 'close'
-	lastDisconnect?: { error?: Error; date: Date }
+	lastDisconnect?: { error?: Error; date: Date; initiatedBy?: 'local' | 'server' | 'transport' }
 	isNewLogin?: boolean
 	qr?: string
 	receivedPendingNotifications?: boolean
@@ -304,6 +351,17 @@ type HostWASocketBase = {
 	notificationMutex: HostMutex
 	[Symbol.asyncDispose](): Promise<void>
 	end: (error?: unknown) => Promise<void> | void
+	/** Start or join the connection attempt; resolves once open. */
+	connect: () => Promise<void>
+	/** Close the current generation and keep the socket reusable. */
+	disconnect: (error?: Error) => Promise<void>
+	/** Terminal teardown; the socket cannot connect again afterwards. */
+	destroy: (error?: Error) => Promise<void>
+	getStatus: () => HostSocketStatus
+	readonly status: HostSocketStatus
+	registerConnectionEndHandler: (
+		handler: (error: Error | undefined) => void | HostConnectionEndIntent | Promise<void | HostConnectionEndIntent>
+	) => void
 	sendMessage(jid: string, content: HostAnyMessageContent, options?: HostMessageGenerationOptions): Promise<WAMessage>
 	logout: (...args: unknown[]) => Promise<void>
 	query: (...args: unknown[]) => Promise<unknown>

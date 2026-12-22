@@ -20,6 +20,17 @@ export type SyncState = SyncStateType
 
 export type WAConnectionState = 'open' | 'connecting' | 'close'
 
+/**
+ * Where the socket is in its life, as returned by `sock.getStatus()` and
+ * `sock.status`. Managed sockets (created with `autoConnect: false`) cycle
+ * through idle, connecting, open, closing, reconnecting, and closed, and
+ * only reach destroyed through `end()`, `destroy()`, or `logout()`.
+ */
+export type SocketStatus = 'idle' | 'connecting' | 'open' | 'closing' | 'reconnecting' | 'closed' | 'destroyed'
+
+/** Who ended a connection: this process, the WhatsApp server, or the network/WebSocket. */
+export type DisconnectInitiator = 'local' | 'server' | 'transport'
+
 export const NewChatMessageCappingStatusType = Object.freeze({
 	NONE: 'NONE',
 	FIRST_WARNING: 'FIRST_WARNING',
@@ -63,6 +74,8 @@ export type ConnectionState = {
 	lastDisconnect?: {
 		error: Boom | Error | undefined
 		date: Date
+		/** Who ended the connection. Set by sockets created with `autoConnect: false` and by `disconnect()`. */
+		initiatedBy?: DisconnectInitiator
 	}
 	/** is this a new login */
 	isNewLogin?: boolean
