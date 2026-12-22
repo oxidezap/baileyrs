@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.5](https://github.com/oxidezap/baileyrs/compare/v0.4.4...v0.4.5) (2026-12-22)
+
+
+### Features
+
+* **auth:** add useSqliteAuthState over a new Baileyrs SQLite format ([#252](https://github.com/oxidezap/baileyrs/issues/252)) ([327d989](https://github.com/oxidezap/baileyrs/commit/327d989bbd1f84b6694d223b546c3873a7ce2ee9))
+* **compat:** add business directory reads to the socket ([#241](https://github.com/oxidezap/baileyrs/issues/241)) ([058f5c7](https://github.com/oxidezap/baileyrs/commit/058f5c7f133e39fd969d47d9cc2bb3e32c8aa483))
+* **compat:** add interactive, template, list, sticker pack and scheduled sends ([#237](https://github.com/oxidezap/baileyrs/issues/237)) ([5933d36](https://github.com/oxidezap/baileyrs/commit/5933d36e8c5f13f1fe652ea6c9b70163eeba82bb))
+* **compat:** add shared chat theme extension ([#250](https://github.com/oxidezap/baileyrs/issues/250)) ([aaf4d48](https://github.com/oxidezap/baileyrs/commit/aaf4d48a0edf0fd652da4f6c5c9bd3505576fb80))
+* **compat:** align query timeouts, key enumeration and legacy creds durability with 7.1 ([#235](https://github.com/oxidezap/baileyrs/issues/235)) ([83e0c15](https://github.com/oxidezap/baileyrs/commit/83e0c150fd172b5d45535073d1999b47cebac681))
+* **compat:** assign and unassign chats to business agents ([#242](https://github.com/oxidezap/baileyrs/issues/242)) ([e87b6bc](https://github.com/oxidezap/baileyrs/commit/e87b6bc0d1b04dfc6421e27324dfeabb1e68afd1))
+* **compat:** gate directory reads on synced completeness ([#249](https://github.com/oxidezap/baileyrs/issues/249)) ([3036d2f](https://github.com/oxidezap/baileyrs/commit/3036d2fd47956ef3ed974a89ea830ba04bce16ba))
+* **compat:** surface business agent, assignment and username events ([#236](https://github.com/oxidezap/baileyrs/issues/236)) ([f77808f](https://github.com/oxidezap/baileyrs/commit/f77808f8303a810566ea919a6d8da4d4923afd8c))
+
 ## [0.4.4](https://github.com/oxidezap/baileyrs/compare/v0.4.3...v0.4.4) (2026-12-19)
 
 
